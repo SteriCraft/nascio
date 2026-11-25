@@ -88,7 +88,8 @@ pub fn layout(m: &SpeciesModels, size: [i32; 3], l: &Layout) -> Vec<Placed> {
                 base: l.ground_y,
                 height,
                 rot,
-                variant: rot,
+                // Spread over the variants (which may go by age).
+                variant: (i32::from(rot) * (m.variants() - 1) / 3) as u8,
             };
             if clear_of(m, &t, l.free) {
                 out.push(t);

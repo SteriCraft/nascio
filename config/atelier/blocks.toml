@@ -72,3 +72,22 @@ density = 200.0
 top = "oak_leaves"
 side = "oak_leaves"
 bottom = "oak_leaves"
+
+# Olive (vegetation step 5): silvery grey-green leaves. TODO: no texture of its own yet, the
+# oak's stand in; once olive_log, olive_log_end and olive_leaves exist, remove the faces.
+[[block]]
+name = "olive_log"
+color = [96, 76, 54]
+top = "oak_log_end"
+side = "oak_log"
+bottom = "oak_log_end"
+
+[[block]]
+name = "olive_leaves"
+color = [122, 136, 104]
+render = "cutout"
+tint = { fixed = [132, 142, 118] }
+density = 200.0
+top = "oak_leaves"
+side = "oak_leaves"
+bottom = "oak_leaves"

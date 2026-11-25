@@ -192,6 +192,44 @@ pub struct Species {
     /// ([`lean_share`]), its direction and its bend.
     #[serde(default, skip_serializing_if = "is_default_trunk_lean_deg")]
     pub trunk_lean_deg: f64,
+    /// Spreading plants: largest age, years (0: the plants have no age; their size is drawn).
+    /// With ages, the population follows [`age_weight`], a plant grows until twice
+    /// `mature_age`, and its trunk widens with age, up to `trunk_width`.
+    #[serde(
+        default = "default_max_age",
+        skip_serializing_if = "is_default_max_age"
+    )]
+    pub max_age: f64,
+    /// With ages: end of youth, years (62 % of the full height).
+    #[serde(
+        default = "default_mature_age",
+        skip_serializing_if = "is_default_mature_age"
+    )]
+    pub mature_age: f64,
+    /// With ages: trunk two blocks wide from this age, years.
+    #[serde(
+        default = "default_wide_age",
+        skip_serializing_if = "is_default_wide_age"
+    )]
+    pub wide_age: f64,
+    /// With ages: trunk three blocks wide from this age, years.
+    #[serde(
+        default = "default_old_age",
+        skip_serializing_if = "is_default_old_age"
+    )]
+    pub old_age: f64,
+    /// With ages: share of the plants lost young, on top of old age.
+    #[serde(
+        default = "default_young_loss",
+        skip_serializing_if = "is_default_young_loss"
+    )]
+    pub young_loss: f64,
+    /// With ages: time over which the young ones are lost (`e`-folding), years.
+    #[serde(
+        default = "default_young_fade",
+        skip_serializing_if = "is_default_young_fade"
+    )]
+    pub young_fade: f64,
     /// Branched, spreading and layered crowns: different models of one height (two plants of a height may differ).
     #[serde(
         default = "default_variants",
@@ -276,6 +314,54 @@ fn is_default_trunk_lean_deg(v: &f64) -> bool {
     *v == 0.0
 }
 
+fn default_max_age() -> f64 {
+    0.0
+}
+
+fn is_default_max_age(v: &f64) -> bool {
+    *v == default_max_age()
+}
+
+fn default_mature_age() -> f64 {
+    35.0
+}
+
+fn is_default_mature_age(v: &f64) -> bool {
+    *v == default_mature_age()
+}
+
+fn default_wide_age() -> f64 {
+    90.0
+}
+
+fn is_default_wide_age(v: &f64) -> bool {
+    *v == default_wide_age()
+}
+
+fn default_old_age() -> f64 {
+    175.0
+}
+
+fn is_default_old_age(v: &f64) -> bool {
+    *v == default_old_age()
+}
+
+fn default_young_loss() -> f64 {
+    0.5
+}
+
+fn is_default_young_loss(v: &f64) -> bool {
+    *v == default_young_loss()
+}
+
+fn default_young_fade() -> f64 {
+    20.0
+}
+
+fn is_default_young_fade(v: &f64) -> bool {
+    *v == default_young_fade()
+}
+
 fn default_variants() -> i32 {
     4
 }
@@ -312,7 +398,14 @@ pub mod bounds {
     pub const LIMB_RISE: RangeInclusive<f64> = 0.0..=2.0;
     pub const CROWN_BUMP: RangeInclusive<f64> = 0.0..=4.0;
     pub const TRUNK_LEAN_DEG: RangeInclusive<f64> = 0.0..=75.0;
-    pub const VARIANTS: RangeInclusive<i32> = 1..=16;
+    pub const VARIANTS: RangeInclusive<i32> = 1..=64;
+    pub const MAX_AGE: RangeInclusive<f64> = 0.0..=1000.0;
+    pub const MATURE_AGE: RangeInclusive<f64> = 1.0..=500.0;
+    pub const WIDE_AGE: RangeInclusive<f64> = 1.0..=1000.0;
+    pub const OLD_AGE: RangeInclusive<f64> = 1.0..=1000.0;
+    pub const YOUNG_LOSS: RangeInclusive<f64> = 0.0..=0.95;
+    pub const YOUNG_FADE: RangeInclusive<f64> = 1.0..=200.0;
+
     pub const BRANCH_CROWN: RangeInclusive<f64> = 0.1..=1.5;
 }
 
@@ -350,6 +443,12 @@ impl Species {
             self.trunk_lean_deg,
             bounds::TRUNK_LEAN_DEG,
         )?;
+        range("max_age", self.max_age, bounds::MAX_AGE)?;
+        range("mature_age", self.mature_age, bounds::MATURE_AGE)?;
+        range("wide_age", self.wide_age, bounds::WIDE_AGE)?;
+        range("old_age", self.old_age, bounds::OLD_AGE)?;
+        range("young_loss", self.young_loss, bounds::YOUNG_LOSS)?;
+        range("young_fade", self.young_fade, bounds::YOUNG_FADE)?;
         range("branch_crown", self.branch_crown, bounds::BRANCH_CROWN)?;
         for (name, v, r) in [
             ("trunk_width", self.trunk_width, bounds::TRUNK_WIDTH),
@@ -405,6 +504,12 @@ pub fn default_species() -> Vec<Species> {
             limb_rise: default_limb_rise(),
             crown_bump: 0.0,
             trunk_lean_deg: 0.0,
+            max_age: default_max_age(),
+            mature_age: default_mature_age(),
+            wide_age: default_wide_age(),
+            old_age: default_old_age(),
+            young_loss: default_young_loss(),
+            young_fade: default_young_fade(),
             log: "spruce_log".into(),
             leaves: Some("spruce_leaves".into()),
         },
@@ -430,6 +535,12 @@ pub fn default_species() -> Vec<Species> {
             limb_rise: default_limb_rise(),
             crown_bump: 0.0,
             trunk_lean_deg: 0.0,
+            max_age: default_max_age(),
+            mature_age: default_mature_age(),
+            wide_age: default_wide_age(),
+            old_age: default_old_age(),
+            young_loss: default_young_loss(),
+            young_fade: default_young_fade(),
             log: "cactus".into(),
             leaves: None,
         },
@@ -460,6 +571,8 @@ pub struct SpeciesModels {
     pub trunk_width: i32,
     target: f64,
     jitter: f64,
+    /// Species with ages: the population's heights, ascending, evenly spread over the size draw.
+    by_size: Vec<i32>,
     /// Height of `models[0]`.
     min_height: i32,
     /// Models of one height.
@@ -479,7 +592,12 @@ impl SpeciesModels {
             None => None,
         };
         let h = |f: f64| ((s.height_m * f).round() as i32).max(1);
-        let (lo, hi) = (h(1.0 - s.size_jitter), h(1.0 + s.size_jitter));
+        let population = population(s);
+        let by_size: Vec<i32> = population.iter().map(|p| p.0).collect();
+        let (lo, hi) = match (by_size.first(), by_size.last()) {
+            (Some(&lo), Some(&hi)) => (lo, hi),
+            _ => (h(1.0 - s.size_jitter), h(1.0 + s.size_jitter)),
+        };
         let seed = s
             .name
             .bytes()
@@ -493,7 +611,20 @@ impl SpeciesModels {
             .flat_map(|height| (0..variants).map(move |v| (height, v)))
             .map(|(height, v)| {
                 let seed = if v == 0 { seed } else { mix64(seed ^ v as u64) };
-                build(s, height, leaves.is_some(), seed, (v, variants))
+                if population.is_empty() {
+                    return build(s, height, leaves.is_some(), seed, (v, variants));
+                }
+                // The variants share out the ages of the plants of this height.
+                let at = |h: i32| population.partition_point(|p| p.0 < h);
+                let same = match &population[at(height)..at(height + 1)] {
+                    [] => &population[..],
+                    same => same,
+                };
+                let age = same[(2 * v as usize + 1) * same.len() / (2 * variants as usize)].1;
+                // How tall the crown is does not follow the age.
+                let crown = ((mix64(seed) % variants as u64) as i32, variants);
+                let aged = at_age(s, height, age);
+                build(&aged, height, leaves.is_some(), seed, crown)
             })
             .collect();
         Some(Self {
@@ -504,6 +635,7 @@ impl SpeciesModels {
             trunk_width: s.trunk_width,
             target: s.height_m,
             jitter: s.size_jitter,
+            by_size,
             min_height: lo,
             variants,
             models,
@@ -517,9 +649,17 @@ impl SpeciesModels {
 
     /// Height of a plant whose size draw is `size` in `[0, 1)`.
     pub fn height(&self, size: f64) -> i32 {
+        if let Some(last) = self.by_size.len().checked_sub(1) {
+            return self.by_size[((size * (last + 1) as f64) as usize).min(last)];
+        }
         let f = 1.0 - self.jitter + 2.0 * self.jitter * size;
         let max = self.min_height + self.heights() - 1;
         ((self.target * f).round() as i32).clamp(self.min_height, max)
+    }
+
+    /// Number of models of one height.
+    pub fn variants(&self) -> i32 {
+        self.variants
     }
 
     /// Number of heights.
@@ -592,6 +732,67 @@ pub fn rotate(dx: i32, dz: i32, rot: u8, w: i32) -> (i32, i32) {
 /// Uniform number in `[0, 1)` from a hash.
 fn unit(h: u64) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Share of the plants that reach `age` (`0` from `max_age` on): the young die often, then old
+/// age takes them. The ages of a steady population follow it.
+fn age_weight(s: &Species, age: f64) -> f64 {
+    let young = s.young_loss * (-age / s.young_fade).det_exp() + 1.0 - s.young_loss;
+    young * (1.0 - (age / s.max_age).powi(2)).max(0.0)
+}
+
+/// `(height, age)` of an even sample of the plants of a species with ages, sorted; empty for a
+/// species without.
+fn population(s: &Species) -> Vec<(i32, f64)> {
+    if s.shape != Shape::Spreading || s.max_age <= 0.0 {
+        return Vec::new();
+    }
+    const STEPS: usize = 4000;
+    const AGES: usize = 512;
+    const SIZES: usize = 32;
+    // The ages, at even shares of the population.
+    let age_at = |k: usize| s.max_age * (k as f64 + 0.5) / STEPS as f64;
+    let total: f64 = (0..STEPS).map(|k| age_weight(s, age_at(k))).sum();
+    let mut out = Vec::with_capacity(AGES * SIZES);
+    let (mut k, mut sum) = (0, age_weight(s, age_at(0)));
+    for a in 0..AGES {
+        let want = total * (a as f64 + 0.5) / AGES as f64;
+        while sum < want && k + 1 < STEPS {
+            k += 1;
+            sum += age_weight(s, age_at(k));
+        }
+        let age = age_at(k);
+        // Growth: a quarter of the full height at first, 62 % at the end of youth, all of it at
+        // twice that age.
+        let t = age / s.mature_age;
+        let grown = (0.25 + 0.375 * t).min(1.0);
+        for j in 0..SIZES {
+            let size = 1.0 + s.size_jitter * (2.0 * (j as f64 + 0.5) / SIZES as f64 - 1.0);
+            out.push((((s.height_m * grown * size).round() as i32).max(1), age));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    out
+}
+
+/// The parameters of a plant of this height and age: a young one has a thin trunk and little
+/// wood; with age the trunk widens, the crown too, and the limbs come down to the horizontal.
+fn at_age(s: &Species, height: i32, age: f64) -> Species {
+    let mut a = s.clone();
+    let hf = f64::from(height);
+    let width = 1 + i32::from(age >= s.wide_age) + i32::from(age >= s.old_age);
+    a.trunk_width = width.min(s.trunk_width);
+    let youth = (1.0 - age / (2.0 * s.mature_age)).clamp(0.0, 1.0);
+    let old = ((age - s.wide_age) / (s.max_age - s.wide_age).max(1.0)).clamp(0.0, 1.0);
+    let radius = s.crown_radius_m * hf / s.height_m * (1.0 - 0.15 * youth + 0.2 * old);
+    // The plant has the size of its own target height (a little over it when young, for the
+    // light wood of small plants).
+    a.height_m = hf * (1.0 + 0.4 * youth);
+    a.crown_radius_m = radius * a.height_m / hf;
+    a.trunk_share = s.trunk_share * (1.0 + 0.3 * youth);
+    a.limb_rise = s.limb_rise * (1.0 + 0.5 * youth - 0.6 * old);
+    a.trunk_lean_deg = s.trunk_lean_deg * (1.0 - old);
+    a
 }
 
 /// The model of `s` at `height`.
@@ -1785,6 +1986,68 @@ mod tests {
             }
         }
         assert_ne!(steep.models, straight.models);
+    }
+
+    #[test]
+    fn aged_species_follow_their_population_and_widen() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Spreading;
+        (s.height_m, s.size_jitter, s.crown_radius_m) = (8.0, 0.25, 4.5);
+        (s.max_age, s.trunk_width, s.trunk_share, s.variants) = (200.0, 3, 0.25, 32);
+        let pop = population(&s);
+        let share = |lo: f64, hi: f64| {
+            pop.iter().filter(|p| (lo..hi).contains(&p.1)).count() as f64 / pop.len() as f64
+        };
+        for (lo, hi, want) in [
+            (0.0, 35.0, 0.334),
+            (35.0, 150.0, 0.591),
+            (150.0, 200.0, 0.075),
+        ] {
+            assert!(
+                (share(lo, hi) - want).abs() < 0.005,
+                "{lo}: {}",
+                share(lo, hi)
+            );
+        }
+        let m = SpeciesModels::new(&s, &Blocks::builtin()).expect("valid species");
+        assert_eq!((m.height(0.0), m.height(1.0)), (2, 10));
+        // Plants drawn as the game does: trunk widths in the population's shares.
+        let mut widths = [0; 3];
+        let n = 20_000;
+        for k in 0..n {
+            let d = cell_draw(11, k, 3 * k, 5, 3);
+            let model = m.model(m.height(d.size), d.variant);
+            let has = |w: i32| model.contains(&(w, 1, w, Part::Log));
+            widths[usize::from(has(1)) + usize::from(has(2))] += 1;
+        }
+        let part = widths.map(|w| f64::from(w) / n as f64);
+        assert!((part[1] - 0.30).abs() < 0.04, "{part:?}");
+        assert!((0.01..0.035).contains(&part[2]), "{part:?}");
+        // Wood in one piece.
+        for h in 2..=10 {
+            for v in 0..32 {
+                let logs: std::collections::BTreeSet<_> = m
+                    .model(h, v)
+                    .iter()
+                    .filter(|q| q.3 == Part::Log)
+                    .map(|q| (q.0, q.1, q.2))
+                    .collect();
+                let mut seen = std::collections::BTreeSet::from([(0, 0, 0)]);
+                let mut todo = vec![(0, 0, 0)];
+                while let Some((x, y, z)) = todo.pop() {
+                    for q in &logs {
+                        let d = [q.0 - x, q.1 - y, q.2 - z].map(i32::abs);
+                        if d.iter().all(|&v| v <= 1)
+                            && d.iter().sum::<i32>() <= 2
+                            && seen.insert(*q)
+                        {
+                            todo.push(*q);
+                        }
+                    }
+                }
+                assert_eq!(seen, logs, "height {h}, variant {v}");
+            }
+        }
     }
 
     #[test]

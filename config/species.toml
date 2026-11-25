@@ -97,6 +97,28 @@ variants = 8
 log = "stone_pine_log"
 leaves = "stone_pine_leaves"
 
+[[voxel.species]]
+name = "olive"
+shape = "spreading"
+ground = "soil"
+height_m = 8.0
+size_jitter = 0.25
+trunk_share = 0.27
+crown_radius_m = 4.5
+apex_share = 0.0
+trunk_width = 3
+clump_size = 0.4
+branch_min = 3
+branch_max = 4
+crown_low = 0.85
+limb_rise = 0.75
+crown_bump = 1.2
+trunk_lean_deg = 50.0
+max_age = 200.0
+variants = 32
+log = "olive_log"
+leaves = "olive_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
@@ -120,7 +142,7 @@ plants = ["spruce", "birch", "oak"]
 [[voxel.vegetation]]
 biome = "mediterranean"
 density = 0.09
-plants = ["spruce", "stone_pine"]
+plants = ["spruce", "stone_pine", "olive"]
 
 [[voxel.vegetation]]
 biome = "steppe"

@@ -179,6 +179,60 @@ pub const NUM_FIELDS: &[NumField] = &[
         set: |s, v| s.trunk_lean_deg = v,
     },
     NumField {
+        key: "max_age",
+        label: "Âge maximal (0 : sans âge)",
+        range: bounds::MAX_AGE,
+        speed: 1.0,
+        integer: false,
+        get: |s| s.max_age,
+        set: |s, v| s.max_age = v,
+    },
+    NumField {
+        key: "mature_age",
+        label: "Âge adulte",
+        range: bounds::MATURE_AGE,
+        speed: 0.5,
+        integer: false,
+        get: |s| s.mature_age,
+        set: |s, v| s.mature_age = v,
+    },
+    NumField {
+        key: "wide_age",
+        label: "Âge du tronc de 2",
+        range: bounds::WIDE_AGE,
+        speed: 0.5,
+        integer: false,
+        get: |s| s.wide_age,
+        set: |s, v| s.wide_age = v,
+    },
+    NumField {
+        key: "old_age",
+        label: "Âge du tronc de 3",
+        range: bounds::OLD_AGE,
+        speed: 0.5,
+        integer: false,
+        get: |s| s.old_age,
+        set: |s, v| s.old_age = v,
+    },
+    NumField {
+        key: "young_loss",
+        label: "Perte des jeunes",
+        range: bounds::YOUNG_LOSS,
+        speed: 0.005,
+        integer: false,
+        get: |s| s.young_loss,
+        set: |s, v| s.young_loss = v,
+    },
+    NumField {
+        key: "young_fade",
+        label: "Durée de cette perte",
+        range: bounds::YOUNG_FADE,
+        speed: 0.25,
+        integer: false,
+        get: |s| s.young_fade,
+        set: |s, v| s.young_fade = v,
+    },
+    NumField {
         key: "variants",
         label: "Variantes par hauteur",
         range: whole(bounds::VARIANTS),
@@ -200,7 +254,8 @@ pub fn used(key: &str, shape: Shape) -> bool {
             matches!(shape, Shape::Branched | Shape::Spreading | Shape::Layered)
         }
         "branch_crown" => shape == Shape::Branched,
-        "crown_low" | "limb_rise" | "crown_bump" | "trunk_lean_deg" => shape == Shape::Spreading,
+        "crown_low" | "limb_rise" | "crown_bump" | "trunk_lean_deg" | "max_age" | "mature_age"
+        | "wide_age" | "old_age" | "young_loss" | "young_fade" => shape == Shape::Spreading,
         _ => true,
     }
 }
