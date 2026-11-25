@@ -7,6 +7,7 @@
 //! A species names a shape (a model builder) and its parameters; the models are built once per
 //! species and per height ([`SpeciesModels`]).
 
+use nascio_core::fmath::DetMath;
 use nascio_world::rng::mix64;
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +56,15 @@ pub enum Shape {
     Conic,
     /// A bare column (cactus).
     Column,
+    /// Tiered spruce: a short root flare, then tiers of a wooden whorl under a layer of
+    /// cross-shaped tufts at the branch tips (some drooping), a dense upper crown and a thin
+    /// spire; the crown narrows from `crown_radius_m` at its base to nothing at the top.
+    Tiered,
+}
+
+impl Shape {
+    /// Every shape (the structure workshop lists them).
+    pub const ALL: [Shape; 3] = [Shape::Conic, Shape::Column, Shape::Tiered];
 }
 
 /// Ground a species needs.
@@ -65,6 +75,11 @@ pub enum Ground {
     Soil,
     /// Sand: desert plants.
     Sand,
+}
+
+impl Ground {
+    /// Every ground (the structure workshop lists them).
+    pub const ALL: [Ground; 2] = [Ground::Soil, Ground::Sand];
 }
 
 /// A plant species (`[[voxel.species]]`).
@@ -88,10 +103,119 @@ pub struct Species {
     pub apex_share: f64,
     /// Side of the square trunk, blocks.
     pub trunk_width: i32,
+    /// Tiered crowns: blocks from one tier to the next (a tier is a whorl and a tuft layer).
+    #[serde(
+        default = "default_tier_gap",
+        skip_serializing_if = "is_default_tier_gap"
+    )]
+    pub tier_gap: i32,
+    /// Tiered crowns: share of the height filled densely under the spire.
+    #[serde(
+        default = "default_dense_share",
+        skip_serializing_if = "is_default_dense_share"
+    )]
+    pub dense_share: f64,
+    /// Tiered crowns: tufts per metre of the rim of a tuft layer.
+    #[serde(
+        default = "default_tuft_density",
+        skip_serializing_if = "is_default_tuft_density"
+    )]
+    pub tuft_density: f64,
     /// Trunk block, and crown block (none: no crown), named as in the registry.
     pub log: String,
     #[serde(default)]
     pub leaves: Option<String>,
+}
+
+fn default_tier_gap() -> i32 {
+    2
+}
+
+fn is_default_tier_gap(v: &i32) -> bool {
+    *v == default_tier_gap()
+}
+
+fn default_dense_share() -> f64 {
+    0.33
+}
+
+fn is_default_dense_share(v: &f64) -> bool {
+    *v == default_dense_share()
+}
+
+fn default_tuft_density() -> f64 {
+    0.25
+}
+
+fn is_default_tuft_density(v: &f64) -> bool {
+    *v == default_tuft_density()
+}
+
+/// Accepted range of each numeric field of [`Species`] (what [`Species::validate`] checks).
+pub mod bounds {
+    use std::ops::RangeInclusive;
+
+    pub const HEIGHT_M: RangeInclusive<f64> = 1.0..=200.0;
+    pub const SIZE_JITTER: RangeInclusive<f64> = 0.0..=0.9;
+    pub const TRUNK_SHARE: RangeInclusive<f64> = 0.0..=1.0;
+    pub const CROWN_RADIUS_M: RangeInclusive<f64> = 0.0..=30.0;
+    pub const APEX_SHARE: RangeInclusive<f64> = 0.0..=1.0;
+    pub const TRUNK_WIDTH: RangeInclusive<i32> = 1..=super::MAX_TRUNK_WIDTH;
+    pub const TIER_GAP: RangeInclusive<i32> = 1..=8;
+    pub const DENSE_SHARE: RangeInclusive<f64> = 0.0..=1.0;
+    pub const TUFT_DENSITY: RangeInclusive<f64> = 0.0..=2.0;
+}
+
+impl Species {
+    /// Checks the parameters and that the blocks exist; the error names the first bad field.
+    pub fn validate(&self, blocks: &Blocks) -> Result<(), String> {
+        let range = |name: &str, v: f64, r: std::ops::RangeInclusive<f64>| {
+            if r.contains(&v) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{name} = {v} is outside {}..={}",
+                    r.start(),
+                    r.end()
+                ))
+            }
+        };
+        range("height_m", self.height_m, bounds::HEIGHT_M)?;
+        range("size_jitter", self.size_jitter, bounds::SIZE_JITTER)?;
+        range("trunk_share", self.trunk_share, bounds::TRUNK_SHARE)?;
+        range(
+            "crown_radius_m",
+            self.crown_radius_m,
+            bounds::CROWN_RADIUS_M,
+        )?;
+        range("apex_share", self.apex_share, bounds::APEX_SHARE)?;
+        range("dense_share", self.dense_share, bounds::DENSE_SHARE)?;
+        range("tuft_density", self.tuft_density, bounds::TUFT_DENSITY)?;
+        for (name, v, r) in [
+            ("trunk_width", self.trunk_width, bounds::TRUNK_WIDTH),
+            ("tier_gap", self.tier_gap, bounds::TIER_GAP),
+        ] {
+            if !r.contains(&v) {
+                return Err(format!(
+                    "{name} = {v} is outside {}..={}",
+                    r.start(),
+                    r.end()
+                ));
+            }
+        }
+        if self.name.trim().is_empty() {
+            return Err("name is empty".into());
+        }
+        if blocks.id(&self.log).is_none() {
+            return Err(format!("log: no block {}", self.log));
+        }
+        if let Some(l) = &self.leaves
+            && blocks.id(l).is_none()
+        {
+            return Err(format!("leaves: no block {l}"));
+        }
+        Ok(())
+    }
 }
 
 pub fn default_species() -> Vec<Species> {
@@ -106,6 +230,9 @@ pub fn default_species() -> Vec<Species> {
             crown_radius_m: 3.0,
             apex_share: 0.15,
             trunk_width: 1,
+            tier_gap: default_tier_gap(),
+            dense_share: default_dense_share(),
+            tuft_density: default_tuft_density(),
             log: "spruce_log".into(),
             leaves: Some("spruce_leaves".into()),
         },
@@ -119,6 +246,9 @@ pub fn default_species() -> Vec<Species> {
             crown_radius_m: 0.0,
             apex_share: 0.0,
             trunk_width: 1,
+            tier_gap: default_tier_gap(),
+            dense_share: default_dense_share(),
+            tuft_density: default_tuft_density(),
             log: "cactus".into(),
             leaves: None,
         },
@@ -158,21 +288,12 @@ impl SpeciesModels {
     /// Resolves and builds a species; `None` if a block is missing from the registry or a
     /// parameter is out of range.
     pub fn new(s: &Species, blocks: &Blocks) -> Option<Self> {
+        s.validate(blocks).ok()?;
         let log = blocks.id(&s.log)?;
         let leaves = match &s.leaves {
             Some(n) => Some(blocks.id(n)?),
             None => None,
         };
-        let ok = s.height_m >= 1.0
-            && s.height_m <= 200.0
-            && (0.0..=0.9).contains(&s.size_jitter)
-            && (0.0..=1.0).contains(&s.trunk_share)
-            && (0.0..=30.0).contains(&s.crown_radius_m)
-            && (0.0..=1.0).contains(&s.apex_share)
-            && (1..=MAX_TRUNK_WIDTH).contains(&s.trunk_width);
-        if !ok {
-            return None;
-        }
         let h = |f: f64| ((s.height_m * f).round() as i32).max(1);
         let (lo, hi) = (h(1.0 - s.size_jitter), h(1.0 + s.size_jitter));
         let seed = s
@@ -273,6 +394,7 @@ fn build(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock
     let w = s.trunk_width;
     let mut v = Vec::new();
     match s.shape {
+        Shape::Tiered => return build_tiered(s, height, has_crown, seed),
         Shape::Column => {
             for dy in 0..height {
                 for dz in 0..w {
@@ -287,7 +409,9 @@ fn build(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock
             let radius = s.crown_radius_m * scale;
             // Trunk up to two blocks under the tip; the crown from `base` to the tip.
             let trunk_top = (height - 3).max(0);
-            let base = ((s.trunk_share * f64::from(height)).round() as i32).clamp(1, height - 1);
+            // A one-block plant has no room for a crown (`base` past its top).
+            let base =
+                ((s.trunk_share * f64::from(height)).round() as i32).clamp(1, (height - 1).max(1));
             for dy in 0..=trunk_top {
                 for dz in 0..w {
                     for dx in 0..w {
@@ -340,6 +464,185 @@ fn build(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock
         }
     }
     v
+}
+
+/// The tiered model of `s` at `height` (see [`Shape::Tiered`]).
+fn build_tiered(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock> {
+    use std::collections::BTreeMap;
+
+    let w = s.trunk_width;
+    let h = height;
+    // The trunk's axis, and a fixed draw in [0, 1) per block and purpose.
+    let c = f64::from(w - 1) / 2.0;
+    let draw = |tag: u64, dx: i32, dy: i32, dz: i32| {
+        unit(mix64(
+            seed ^ mix64(
+                (tag << 56)
+                    ^ (u64::from(h as u32) << 40)
+                    ^ (u64::from(dy as u32) << 20)
+                    ^ (u64::from((dx + 128) as u32) << 9)
+                    ^ u64::from((dz + 128) as u32),
+            ),
+        ))
+    };
+    // Blocks by position, the log over the leaves.
+    let mut cells: BTreeMap<(i32, i32, i32), Part> = BTreeMap::new();
+    let mut put = |dx: i32, dy: i32, dz: i32, part: Part| {
+        let e = cells.entry((dx, dy, dz)).or_insert(part);
+        if part > *e {
+            *e = part;
+        }
+    };
+    let trunk = |dx: i32, dz: i32| (0..w).contains(&dx) && (0..w).contains(&dz);
+
+    // Heights: the spire on top, the trunk under it, the crown from `base`, dense from
+    // `dense_from`.
+    let spire = ((s.apex_share * f64::from(h)).round() as i32).clamp(1, (h - 1).max(1));
+    let trunk_top = (h - spire - 1).max(0);
+    let base = ((s.trunk_share * f64::from(h)).round() as i32).clamp(1, (h - 1).max(1));
+    let dense_from = (trunk_top + 1 - (s.dense_share * f64::from(h)).round() as i32).max(base);
+    let radius = s.crown_radius_m * f64::from(h) / s.height_m;
+    // Crown radius at `dy`: from `radius` at the base to nothing at the top, slightly hollow.
+    let r_at = |dy: i32| {
+        let t = f64::from(h - dy) / f64::from((h - base).max(1));
+        radius * t.clamp(0.0, 1.0).det_powf(1.15)
+    };
+
+    for dy in 0..=trunk_top {
+        for dz in 0..w {
+            for dx in 0..w {
+                put(dx, dy, dz, Part::Log);
+            }
+        }
+    }
+    // Root flare: two logs beside the trunk at the foot, one above (tall trees only).
+    if h >= 8 {
+        let sides = [(-1, 0), (w, 0), (0, -1), (0, w)];
+        let first = (draw(1, 0, 0, 0) * 4.0) as usize;
+        for (k, n) in [(0, 2), (1, 1)] {
+            for j in 0..n {
+                let (dx, dz) = sides[(first + 2 * j + k) % 4];
+                put(dx, k as i32, dz, Part::Log);
+            }
+        }
+    }
+    if !has_crown {
+        return cells
+            .into_iter()
+            .map(|((x, y, z), p)| (x, y, z, p))
+            .collect();
+    }
+    let reach = radius.ceil() as i32 + 2;
+    let dist =
+        |dx: i32, dz: i32| ((f64::from(dx) - c).powi(2) + (f64::from(dz) - c).powi(2)).sqrt();
+
+    // Lower crown: tiers of a tuft layer, a whorl above it.
+    let gap = s.tier_gap.max(1);
+    for dy in base..dense_from {
+        let r = r_at(dy);
+        let phase = (dy - base) % gap;
+        if phase == 0 {
+            // Tufts at the branch tips, `tuft_density` per metre of the layer's rim, spread
+            // around the trunk at random distances: a cross of leaves, drooping a little.
+            let n = (s.tuft_density * std::f64::consts::TAU * r).round() as i32;
+            for k in 0..n {
+                let a = std::f64::consts::TAU * (f64::from(k) + draw(2, k, dy, 0)) / f64::from(n);
+                let d = r * (0.3 + 0.7 * draw(2, k, dy, 1).sqrt());
+                let (sin, cos) = a.det_sin_cos();
+                let dx = (c + d * cos).round() as i32;
+                let dz = (c + d * sin).round() as i32;
+                if trunk(dx, dz) {
+                    continue;
+                }
+                put(dx, dy, dz, Part::Leaves);
+                for (ox, oz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    put(dx + ox, dy, dz + oz, Part::Leaves);
+                }
+                if dy > 0 {
+                    if draw(3, dx, dy, dz) < 0.8 {
+                        put(dx, dy - 1, dz, Part::Leaves);
+                    }
+                    let (ox, oz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][k as usize % 4];
+                    if draw(3, dx, dy, dz + 1) < 0.5 {
+                        put(dx + ox, dy - 1, dz + oz, Part::Leaves);
+                    }
+                }
+            }
+        } else if phase == 1 {
+            // The whorl: short wooden branches around the trunk, sparse leaves around them.
+            // Eight branches, some two blocks long, on wide layers; four short ones higher up.
+            if r >= 4.0 {
+                let wide = r >= 5.5;
+                for (ox, oz) in [
+                    (1, 0),
+                    (-1, 0),
+                    (0, 1),
+                    (0, -1),
+                    (1, 1),
+                    (1, -1),
+                    (-1, 1),
+                    (-1, -1),
+                ] {
+                    let axis = ox == 0 || oz == 0;
+                    if !wide && !axis {
+                        continue;
+                    }
+                    let long = wide && draw(4, ox, dy, oz) < if axis { 0.7 } else { 0.3 };
+                    for d in 1..=if long { 2 } else { 1 } {
+                        let dx = if ox < 0 { ox * d } else { w - 1 + ox * d };
+                        let dz = if oz < 0 { oz * d } else { w - 1 + oz * d };
+                        let dx = if ox == 0 { (w - 1) / 2 } else { dx };
+                        let dz = if oz == 0 { (w - 1) / 2 } else { dz };
+                        put(dx, dy, dz, Part::Log);
+                    }
+                }
+            }
+            for dz in -reach..w + reach {
+                for dx in -reach..w + reach {
+                    let d = dist(dx, dz);
+                    if !trunk(dx, dz) && d <= 0.8 * r && draw(5, dx, dy, dz) < 0.1 {
+                        put(dx, dy, dz, Part::Leaves);
+                    }
+                }
+            }
+        }
+    }
+    // Upper crown: a dense disc on every layer, a ragged edge, every other layer thinner.
+    for dy in dense_from..=trunk_top {
+        let r = (r_at(dy) - if (dy - dense_from) % 2 == 1 { 0.7 } else { 0.0 }).max(1.0);
+        for dz in -reach..w + reach {
+            for dx in -reach..w + reach {
+                let d = dist(dx, dz);
+                if trunk(dx, dz) || d > r + 0.45 {
+                    continue;
+                }
+                if d > r - 0.6 && d > 1.5 && draw(6, dx, dy, dz) < 0.3 {
+                    continue;
+                }
+                put(dx, dy, dz, Part::Leaves);
+            }
+        }
+    }
+    // The spire: a column of leaves, with a small cross every other block but the last two.
+    for dy in trunk_top + 1..h {
+        for dz in 0..w {
+            for dx in 0..w {
+                put(dx, dy, dz, Part::Leaves);
+            }
+        }
+        let from_top = h - 1 - dy;
+        if from_top >= 2 && from_top % 2 == 0 {
+            for (ox, oz) in [(-1, 0), (w, 0), (0, -1), (0, w)] {
+                let ox = if ox == 0 { (w - 1) / 2 } else { ox };
+                let oz = if oz == 0 { (w - 1) / 2 } else { oz };
+                put(ox, dy, oz, Part::Leaves);
+            }
+        }
+    }
+    cells
+        .into_iter()
+        .map(|((x, y, z), p)| (x, y, z, p))
+        .collect()
 }
 
 /// A plant: species (index in the terrain's table), trunk position (`x`, `z` in the caller's
@@ -456,6 +759,49 @@ mod tests {
         let mut s = default_species()[0].clone();
         s.log = "no such block".into();
         assert!(SpeciesModels::new(&s, &Blocks::builtin()).is_none());
+        assert!(
+            s.validate(&Blocks::builtin())
+                .unwrap_err()
+                .starts_with("log")
+        );
+    }
+
+    #[test]
+    fn the_smallest_plants_build_for_every_shape() {
+        let b = Blocks::builtin();
+        for shape in Shape::ALL {
+            for jitter in [0.0, 0.3, 0.9] {
+                for height in [1.0, 1.5, 2.0, 3.0] {
+                    let mut s = default_species()[0].clone();
+                    s.shape = shape;
+                    s.height_m = height;
+                    s.size_jitter = jitter;
+                    let m = SpeciesModels::new(&s, &b).expect("valid species");
+                    for size in [0.0, 0.5, 0.999] {
+                        let h = m.height(size);
+                        assert!(
+                            h >= 1 && !m.model(h).is_empty(),
+                            "{shape:?} {height} {jitter}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn out_of_range_parameters_are_named() {
+        let b = Blocks::builtin();
+        for sp in default_species() {
+            assert_eq!(sp.validate(&b), Ok(()), "{}", sp.name);
+        }
+        let mut s = default_species()[0].clone();
+        s.trunk_share = 1.5;
+        assert!(s.validate(&b).unwrap_err().starts_with("trunk_share"));
+        assert!(SpeciesModels::new(&s, &b).is_none());
+        let mut s = default_species()[0].clone();
+        s.trunk_width = 0;
+        assert!(s.validate(&b).unwrap_err().starts_with("trunk_width"));
     }
 
     #[test]

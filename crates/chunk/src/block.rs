@@ -263,6 +263,12 @@ impl Blocks {
         self.foliage[usize::from(id)]
     }
 
+    /// Marks a block as foliage or not (blocks outside [`FOLIAGE`] declared by a development
+    /// tool, such as the structure workshop).
+    pub fn set_foliage(&mut self, id: BlockId, foliage: bool) {
+        self.foliage[usize::from(id)] = foliage;
+    }
+
     /// Sets the face textures of every block (one entry per id).
     pub fn set_textures(&mut self, textures: Vec<BlockTextures>) -> anyhow::Result<()> {
         anyhow::ensure!(

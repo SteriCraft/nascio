@@ -13,5 +13,6 @@ pub mod geology;
 pub mod grid;
 pub mod noise;
 pub mod rng;
+pub mod structure;
 pub mod tectonics;
 pub mod world_io;

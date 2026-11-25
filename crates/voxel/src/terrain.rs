@@ -320,6 +320,23 @@ impl VoxelConfig {
         }
     }
 
+    /// Grass colour (linear RGB) for an annual precipitation (mm) and a mean temperature at
+    /// the surface (°C).
+    pub fn grass_tint(&self, precip_mm: f64, t_c: f64) -> [f32; 3] {
+        let dry = smoothstep(self.grass_wet_mm, self.grass_dry_mm, precip_mm) as f32;
+        let cold = smoothstep(self.grass_warm_c, self.grass_cold_c, t_c) as f32;
+        let lin = |rgb: [u8; 3]| rgb.map(|v| srgb_to_linear(f32::from(v) / 255.0));
+        let (wet, dryc, coldc) = (
+            lin(self.grass_wet),
+            lin(self.grass_dry),
+            lin(self.grass_cold),
+        );
+        std::array::from_fn(|i| {
+            let base = wet[i] + (dryc[i] - wet[i]) * dry;
+            base + (coldc[i] - base) * cold
+        })
+    }
+
     pub fn from_toml(s: &str) -> anyhow::Result<Self> {
         #[derive(Deserialize)]
         struct File {
@@ -667,17 +684,9 @@ impl Terrain {
 
     /// Grass colour (linear RGB) at `(x, z)` whose surface is at height `h`.
     pub fn grass_color(&self, x: f64, z: f64, h: f64) -> [f32; 3] {
-        let c = &self.cfg;
         let k = self.climate(x, z);
         let t = f64::from(k.t_mean_sl) - self.lapse() * h.max(0.0);
-        let dry = smoothstep(c.grass_wet_mm, c.grass_dry_mm, f64::from(k.precip)) as f32;
-        let cold = smoothstep(c.grass_warm_c, c.grass_cold_c, t) as f32;
-        let lin = |rgb: [u8; 3]| rgb.map(|v| srgb_to_linear(f32::from(v) / 255.0));
-        let (wet, dryc, coldc) = (lin(c.grass_wet), lin(c.grass_dry), lin(c.grass_cold));
-        std::array::from_fn(|i| {
-            let base = wet[i] + (dryc[i] - wet[i]) * dry;
-            base + (coldc[i] - base) * cold
-        })
+        self.cfg.grass_tint(f64::from(k.precip), t)
     }
 
     /// Display colour (linear RGB) of `block` at the top of column `(x, z)` of height `h`:

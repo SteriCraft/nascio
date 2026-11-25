@@ -1,0 +1,76 @@
+# Settings of the structure workshop (nascio-atelier). Every key is optional.
+
+[plot]
+# Size in chunks of 32 blocks [x, y, z]: 128 m x 128 m, 128 m high.
+size_chunks = [4, 4, 4]
+# First air block above the ground (grass one block below, dirt under it).
+ground_y = 20
+# Free border around the rows of trees, blocks.
+margin = 4
+# Rectangle left empty for building by hand, [x0, z0, x1, z1] blocks (x0 <= x < x1,
+# z0 <= z < z1), beside the rows and ringed with gravel: never planted, kept as it is when
+# the plot is replanted.
+free_zone = [64, 0, 128, 48]
+
+# Typical surface climate of each biome, for the grass tint of the plot (the game's formula,
+# VoxelConfig::grass_tint). Annual precipitation (mm) and mean temperature (°C).
+
+[[climate]]
+biome = "lake"
+precip_mm = 800.0
+temp_c = 8.0
+
+[[climate]]
+biome = "tundra"
+precip_mm = 300.0
+temp_c = -8.0
+
+[[climate]]
+biome = "boreal forest"
+precip_mm = 550.0
+temp_c = -1.0
+
+[[climate]]
+biome = "temperate forest"
+precip_mm = 900.0
+temp_c = 10.0
+
+[[climate]]
+biome = "mediterranean"
+precip_mm = 550.0
+temp_c = 16.0
+
+[[climate]]
+biome = "steppe"
+precip_mm = 350.0
+temp_c = 8.0
+
+[[climate]]
+biome = "hot desert"
+precip_mm = 80.0
+temp_c = 26.0
+
+[[climate]]
+biome = "cold desert"
+precip_mm = 150.0
+temp_c = 2.0
+
+[[climate]]
+biome = "savanna"
+precip_mm = 900.0
+temp_c = 25.0
+
+[[climate]]
+biome = "tropical rainforest"
+precip_mm = 2500.0
+temp_c = 26.0
+
+[[climate]]
+biome = "mangrove"
+precip_mm = 2000.0
+temp_c = 27.0
+
+[[climate]]
+biome = "marsh"
+precip_mm = 1000.0
+temp_c = 12.0

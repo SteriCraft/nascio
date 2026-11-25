@@ -14,7 +14,7 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 
 ## Visualiseur et rendu
 
-**L4. `DeviceLost` (Vulkan)** : vu une fois sur quatre lancements du visualiseur connecté, suivi d'une panique de wgpu-hal dans le swapchain. Relancer suffit. Cause non établie (pilote ou GPU). Source : `reports/chantier-5.md` §5.5.
+**L4. `DeviceLost` (Vulkan)** : vu une fois sur quatre lancements du visualiseur connecté, puis dans l'atelier (2026-11-21), suivi d'une panique de wgpu (swapchain, tampons). Relancer suffit. Cause non établie (pilote ou GPU) ; essai possible sous DX12 (`$env:WGPU_BACKEND = 'dx12'`). Source : `reports/chantier-5.md` §5.5.
 
 **L5. Le panneau F3 n'a pas la souris pendant le jeu connecté**, puisque la souris est capturée. Échap la libère.
 

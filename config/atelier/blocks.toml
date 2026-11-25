@@ -1,0 +1,12 @@
+# Blocks of the structure workshop (nascio-atelier) that the game's registry does not have
+# yet. They are appended after the game's blocks, in this order: add new blocks at the end
+# (T reloads them; removing or reordering needs a restart). The game takes them in at the
+# vegetation step 6 (docs/roadmap.md).
+#
+# [[block]]
+# name = "birch_log"        # texture files follow the game's naming rule (docs/textures.md)
+# color = [200, 196, 180]   # sRGB colour without texture
+# render = "opaque"         # opaque | cutout (leaves) | translucent (drawn as cutout for now)
+# tint = "none"             # none | "climate" (grass tint) | { fixed = [r, g, b] } (sRGB)
+# density = 600.0           # kg/m³
+# top = "birch_log_top"     # optional texture stems per face: top, side, bottom

@@ -4388,6 +4388,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "nascio-atelier"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bevy",
+ "bevy_egui",
+ "clap",
+ "image",
+ "nascio-chunk",
+ "nascio-core",
+ "nascio-voxel",
+ "nascio-world",
+ "serde",
+ "toml",
+ "zstd",
+]
+
+[[package]]
 name = "nascio-chunk"
 version = "0.1.0"
 dependencies = [

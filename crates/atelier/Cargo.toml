@@ -1,0 +1,29 @@
+[package]
+name = "nascio-atelier"
+description = "Structure workshop: visual editor of the species and structure files (development tool)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[features]
+# Development only: faster incremental builds.
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+nascio-core.workspace = true
+nascio-chunk.workspace = true
+nascio-world.workspace = true
+nascio-voxel.workspace = true
+bevy.workspace = true
+bevy_egui.workspace = true
+anyhow.workspace = true
+image.workspace = true
+clap.workspace = true
+serde.workspace = true
+toml.workspace = true
+zstd.workspace = true
+
+[lints]
+workspace = true
