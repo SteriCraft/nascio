@@ -170,7 +170,7 @@ pub fn used(key: &str, shape: Shape) -> bool {
         "dense_share" => matches!(shape, Shape::Tiered | Shape::Branched),
         "tier_gap" | "tuft_density" => shape == Shape::Tiered,
         "clump_size" | "branch_min" | "branch_max" | "variants" => {
-            matches!(shape, Shape::Branched | Shape::Spreading)
+            matches!(shape, Shape::Branched | Shape::Spreading | Shape::Layered)
         }
         "branch_crown" => shape == Shape::Branched,
         "crown_low" => shape == Shape::Spreading,
@@ -186,6 +186,7 @@ pub fn shape_label(s: Shape) -> &'static str {
         Shape::Tiered => "étagée",
         Shape::Branched => "ramifiée",
         Shape::Spreading => "étalée",
+        Shape::Layered => "en plateaux",
     }
 }
 

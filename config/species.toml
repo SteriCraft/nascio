@@ -60,6 +60,22 @@ branch_max = 8
 log = "oak_log"
 leaves = "oak_leaves"
 
+[[voxel.species]]
+name = "scots_pine"
+shape = "layered"
+ground = "soil"
+height_m = 20.0
+size_jitter = 0.55
+trunk_share = 0.5
+crown_radius_m = 6.5
+apex_share = 0.0
+trunk_width = 1
+clump_size = 0.42
+branch_min = 5
+branch_max = 8
+log = "pine_log"
+leaves = "pine_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
@@ -73,7 +89,7 @@ plants = ["spruce", "birch"]
 [[voxel.vegetation]]
 biome = "boreal forest"
 density = 0.33
-plants = ["spruce"]
+plants = ["spruce", "scots_pine"]
 
 [[voxel.vegetation]]
 biome = "temperate forest"
@@ -88,7 +104,7 @@ plants = ["spruce"]
 [[voxel.vegetation]]
 biome = "steppe"
 density = 0.02
-plants = ["spruce", "oak"]
+plants = ["spruce", "oak", "scots_pine"]
 
 [[voxel.vegetation]]
 biome = "hot desert"

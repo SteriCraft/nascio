@@ -34,3 +34,22 @@ color = [72, 118, 50]
 render = "cutout"
 tint = { fixed = [74, 120, 46] }
 density = 200.0
+
+# Scots pine (vegetation step 5): leaves in the spruce's green. TODO: no texture of its own
+# yet, the oak's stand in; once pine_log, pine_log_end and pine_leaves exist, remove the faces.
+[[block]]
+name = "pine_log"
+color = [96, 76, 54]
+top = "oak_log_end"
+side = "oak_log"
+bottom = "oak_log_end"
+
+[[block]]
+name = "pine_leaves"
+color = [42, 96, 50]
+render = "cutout"
+tint = { fixed = [40, 70, 42] }
+density = 200.0
+top = "oak_leaves"
+side = "oak_leaves"
+bottom = "oak_leaves"

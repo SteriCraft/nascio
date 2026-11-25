@@ -68,16 +68,21 @@ pub enum Shape {
     /// horizontal, under one continuous domed crown. Its variants go from a low, wide crown to
     /// a tall one, which the trunk then climbs into with higher limbs.
     Spreading,
+    /// Pine, changing with its size: a small plant is a short bare trunk under one full,
+    /// rounded crown; a tall one has a long bare trunk, then branches close to the horizontal
+    /// with flat clumps at their tips, shorter towards a leafy top.
+    Layered,
 }
 
 impl Shape {
     /// Every shape (the structure workshop lists them).
-    pub const ALL: [Shape; 5] = [
+    pub const ALL: [Shape; 6] = [
         Shape::Conic,
         Shape::Column,
         Shape::Tiered,
         Shape::Branched,
         Shape::Spreading,
+        Shape::Layered,
     ];
 }
 
@@ -107,7 +112,7 @@ pub struct Species {
     pub height_m: f64,
     /// The size factor is drawn in `[1 − jitter, 1 + jitter]`; it scales height and crown.
     pub size_jitter: f64,
-    /// Bare trunk under the crown, share of the height.
+    /// Bare trunk under the crown, share of the height (layered: of a tall plant).
     pub trunk_share: f64,
     /// Crown radius at its widest, for size factor 1, m.
     pub crown_radius_m: f64,
@@ -138,18 +143,20 @@ pub struct Species {
     pub tuft_density: f64,
     /// Branched crowns: radius of the top clump, share of the crown radius (which scales the
     /// length of the branches). Spreading crowns: radius of the clumps that make the crown.
+    /// Layered crowns: radius of the clumps of a tall plant.
     #[serde(
         default = "default_clump_size",
         skip_serializing_if = "is_default_clump_size"
     )]
     pub clump_size: f64,
     /// Branched crowns: fewest side branches. Spreading crowns: fewest limbs at the fork.
+    /// Layered crowns: fewest branches.
     #[serde(
         default = "default_branch_min",
         skip_serializing_if = "is_default_branch_min"
     )]
     pub branch_min: i32,
-    /// Branched crowns: most side branches for size factor 1; grows with the plant's height.
+    /// Branched and layered crowns: most side branches for size factor 1; grows with the plant's height.
     /// The number is drawn per height between the two.
     #[serde(
         default = "default_branch_max",
@@ -170,7 +177,7 @@ pub struct Species {
         skip_serializing_if = "is_default_crown_low"
     )]
     pub crown_low: f64,
-    /// Branched and spreading crowns: different models of one height (two plants of a height may differ).
+    /// Branched, spreading and layered crowns: different models of one height (two plants of a height may differ).
     #[serde(
         default = "default_variants",
         skip_serializing_if = "is_default_variants"
@@ -430,7 +437,7 @@ impl SpeciesModels {
             .name
             .bytes()
             .fold(0x5eed_u64, |a, b| mix64(a ^ u64::from(b)));
-        let variants = if matches!(s.shape, Shape::Branched | Shape::Spreading) {
+        let variants = if matches!(s.shape, Shape::Branched | Shape::Spreading | Shape::Layered) {
             s.variants
         } else {
             1
@@ -554,6 +561,7 @@ fn build(
         Shape::Tiered => return build_tiered(s, height, has_crown, seed),
         Shape::Branched => return build_branched(s, height, has_crown, seed),
         Shape::Spreading => return build_spreading(s, height, has_crown, seed, variant),
+        Shape::Layered => return build_layered(s, height, has_crown, seed),
         Shape::Column => {
             for dy in 0..height {
                 for dz in 0..w {
@@ -1163,6 +1171,176 @@ fn build_spreading(
         .collect()
 }
 
+/// The layered model of `s` at `height` (see [`Shape::Layered`]).
+fn build_layered(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock> {
+    use std::collections::BTreeMap;
+    use std::f64::consts::TAU;
+
+    let w = s.trunk_width;
+    let h = height;
+    let hf = f64::from(h);
+    let c = f64::from(w - 1) / 2.0;
+    // A fixed draw in [0, 1) per purpose and block (or branch).
+    let draw = |tag: u64, dx: i32, dy: i32, dz: i32| {
+        unit(mix64(
+            seed ^ mix64(
+                (tag << 56)
+                    ^ (u64::from(h as u32) << 40)
+                    ^ (u64::from(dy as u32) << 20)
+                    ^ (u64::from((dx + 128) as u32) << 9)
+                    ^ u64::from((dz + 128) as u32),
+            ),
+        ))
+    };
+    // Blocks by position, the log over the leaves.
+    let mut cells: BTreeMap<(i32, i32, i32), Part> = BTreeMap::new();
+    let mut put = |dx: i32, dy: i32, dz: i32, part: Part| {
+        let e = cells.entry((dx, dy, dz)).or_insert(part);
+        if part > *e {
+            *e = part;
+        }
+    };
+
+    // 0 for a young plant (up to half the target size), 1 from 90 % of it.
+    let size = hf / s.height_m;
+    let age = ((size - 0.5) / 0.4).clamp(0.0, 1.0);
+    let mix = |young: f64, old: f64| young + (old - young) * age;
+    // Past the target size the crown widens less than the plant grows.
+    let radius = s.crown_radius_m * (size.min(1.0) + 0.4 * (size - 1.0).max(0.0));
+    let bare = s.trunk_share * mix(0.65, 1.0) * (0.85 + 0.3 * draw(1, 0, 0, 0));
+    let lo = (bare * hf).max(1.0).min((hf - 2.0).max(1.0));
+
+    // The top clump ends at the plant's height; the trunk stops inside it.
+    let top_r = (radius * mix(0.6, 0.9 * s.clump_size)).max(1.0);
+    let top_v = (top_r * mix(0.9, 0.5)).max(0.8);
+    let top_y = hf - 0.5 - mix(1.0, 1.4) * top_v;
+    let trunk_top = (top_y.round() as i32).clamp(0, (h - 2).max(0));
+    for dz in 0..w {
+        for dx in 0..w {
+            for dy in 0..=trunk_top {
+                put(dx, dy, dz, Part::Log);
+            }
+            if has_crown {
+                for dy in trunk_top + 1..h {
+                    put(dx, dy, dz, Part::Leaves);
+                }
+            }
+        }
+    }
+    // Clumps: centre, horizontal radius, vertical radius.
+    let mut clumps = vec![(c, top_y, c, top_r, top_v)];
+    // The full crown of a young plant, around the trunk; it fades as the branches take over.
+    if age < 0.5 {
+        let half = 0.5 * (hf - lo);
+        let r = radius * (1.0 - 0.5 * age);
+        clumps.push((c, lo + 0.85 * half, c, r, 0.85 * half));
+    }
+
+    // Branches: one per slice of the trunk above the bare part, around it by the golden angle.
+    let hi = (top_y - mix(0.2, 1.0) * top_v).max(lo);
+    let n = branch_number(s, h, draw(2, 0, 0, 0));
+    let first = TAU * draw(3, 0, 0, 0);
+    for k in 0..n {
+        // 0 at the lowest branch, 1 at the top clump.
+        let u = (f64::from(k) + 0.8 * draw(4, k, 0, 0)) / f64::from(n);
+        let start = (lo + (hi - lo) * u).round() as i32;
+        if start > trunk_top {
+            continue;
+        }
+        let a = first + 2.399_963 * f64::from(k) + 0.7 * (draw(5, k, 0, 0) - 0.5);
+        // Clumps at the tip: flat on a tall plant; the lowest branches are uneven.
+        let clump = radius * mix(0.45, s.clump_size) * (0.7 + 0.3 * draw(6, k, 0, 0));
+        let v = (clump * mix(0.75, 0.4)).max(0.7);
+        let length = radius * (1.0 - 0.45 * u) * (0.65 + 0.35 * draw(7, k, 0, 0));
+        // The tip of the clump, not of the wood, reaches the crown's radius.
+        let length = (length - 0.3 * clump).max(1.0);
+        let climb = mix(0.7, 0.15) + mix(0.3, 0.35) * draw(8, k, 0, 0);
+        let (sin, cos) = a.det_sin_cos();
+        let (tx, tz) = (
+            (c + length * cos).round() as i32,
+            (c + length * sin).round() as i32,
+        );
+        let from = |t: i32| t.clamp(0, w - 1);
+        let (mut x, mut y, mut z) = (from(tx), start, from(tz));
+        let (sx, sz) = ((tx - x).abs(), (tz - z).abs());
+        let (mut done_x, mut done_z) = (0, 0);
+        let mut rise = 0.0;
+        for step in 1..=sx + sz {
+            // The axis that lags behind the straight line; one block up at most per block out.
+            if done_z >= sz || (done_x < sx && (2 * done_x + 1) * sz <= (2 * done_z + 1) * sx) {
+                x += (tx - x).signum();
+                done_x += 1;
+            } else {
+                z += (tz - z).signum();
+                done_z += 1;
+            }
+            rise += climb;
+            if rise >= 1.0 && y + 1 < h - 1 {
+                rise -= 1.0;
+                y += 1;
+            }
+            put(x, y, z, Part::Log);
+            // The upper branches also carry leaves halfway.
+            if u > 0.6 && step == (sx + sz) / 2 {
+                let r = 0.7 * clump;
+                clumps.push((
+                    f64::from(x),
+                    f64::from(y) + 0.5 * v,
+                    f64::from(z),
+                    r,
+                    0.8 * v,
+                ));
+            }
+        }
+        clumps.push((f64::from(x), f64::from(y) + 0.4 * v, f64::from(z), clump, v));
+    }
+
+    if has_crown {
+        // The top of a clump is a bumpy dome: a column's top goes from `rise` radii at the
+        // centre to nothing at the rim, moved by a draw shared by 2 × 2 columns and one of its
+        // own. Flat below on a tall plant: plates with air between them.
+        let rise = mix(1.1, 1.6);
+        let under = mix(1.0, 0.45);
+        for (i, &(cx, cy, cz, r, v)) in clumps.iter().enumerate() {
+            let tag = 16 + i as u64;
+            let (er, ev) = (r + 0.4, v + 0.4);
+            let nr = er.ceil() as i32;
+            let (bx, by, bz) = (cx.round() as i32, cy.round() as i32, cz.round() as i32);
+            let (down, up) = ((ev * under).ceil() as i32, (ev * rise).ceil() as i32 + 1);
+            for dz in bz - nr..=bz + nr {
+                for dx in bx - nr..=bx + nr {
+                    let d =
+                        ((f64::from(dx) - cx).powi(2) + (f64::from(dz) - cz).powi(2)).sqrt() / er;
+                    if d > 1.0 {
+                        continue;
+                    }
+                    let bump = 1.4 * draw(tag, dx.div_euclid(2), 0, dz.div_euclid(2))
+                        + 0.8 * draw(tag, dx, 1, dz)
+                        - 1.1;
+                    let top = ev * rise * (1.0 - d.det_powf(1.6)) + bump * (1.0 - 0.6 * d);
+                    let bottom = ev * under * (1.0 - d * d).sqrt();
+                    for dy in by - down..=by + up {
+                        let y = f64::from(dy) - cy;
+                        // Ragged edge, fixed per model; no leaf on the ground.
+                        if dy < 1
+                            || y < -bottom
+                            || y > top.max(0.3)
+                            || (d > 0.75 && draw(tag, dx, dy + 2, dz) < 0.35)
+                        {
+                            continue;
+                        }
+                        put(dx, dy, dz, Part::Leaves);
+                    }
+                }
+            }
+        }
+    }
+    cells
+        .into_iter()
+        .map(|((x, y, z), p)| (x, y, z, p))
+        .collect()
+}
+
 /// A plant: species (index in the terrain's table), trunk position (`x`, `z` in the caller's
 /// frame, unwrapped: the trunk covers `x..x + trunk_width`), `base` the first block above the
 /// ground, height and orientation (quarter turns).
@@ -1409,6 +1587,51 @@ mod tests {
                     // Plants under the target size have a one-block trunk instead of two.
                     if w == 2 {
                         assert_eq!(logs.contains(&(1, 1, 1)), h >= 16, "height {h}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layered_crowns_rise_with_age_on_connected_wood() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Layered;
+        (s.height_m, s.size_jitter) = (20.0, 0.55);
+        (s.crown_radius_m, s.trunk_share, s.branch_max) = (7.0, 0.5, 12);
+        for w in 1..=2 {
+            s.trunk_width = w;
+            let m = SpeciesModels::new(&s, &Blocks::builtin()).expect("valid species");
+            for h in 9..=31 {
+                for v in 0..4 {
+                    let model = m.model(h, v);
+                    let logs: std::collections::BTreeSet<_> = model
+                        .iter()
+                        .filter(|q| q.3 == Part::Log)
+                        .map(|q| (q.0, q.1, q.2))
+                        .collect();
+                    // Every log is reached from the foot through shared faces or edges.
+                    let mut seen = std::collections::BTreeSet::from([(0, 0, 0)]);
+                    let mut todo = vec![(0, 0, 0)];
+                    while let Some((x, y, z)) = todo.pop() {
+                        for q in &logs {
+                            let d = [q.0 - x, q.1 - y, q.2 - z].map(i32::abs);
+                            if d.iter().all(|&v| v <= 1)
+                                && d.iter().sum::<i32>() <= 2
+                                && seen.insert(*q)
+                            {
+                                todo.push(*q);
+                            }
+                        }
+                    }
+                    assert_eq!(seen, logs, "height {h}, variant {v}, width {w}");
+                    // Bare foot, and a larger bare share on tall plants.
+                    let low = model.iter().filter(|q| q.3 == Part::Leaves).map(|q| q.1);
+                    let low = f64::from(low.min().unwrap()) / f64::from(h);
+                    if h >= 20 {
+                        assert!(low > 0.33, "height {h}, variant {v}: leaves from {low}");
+                    } else if h <= 10 {
+                        assert!((0.1..0.45).contains(&low), "height {h}, variant {v}: {low}");
                     }
                 }
             }
