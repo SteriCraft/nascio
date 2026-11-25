@@ -143,6 +143,15 @@ pub const NUM_FIELDS: &[NumField] = &[
         set: |s, v| s.branch_crown = v,
     },
     NumField {
+        key: "crown_low",
+        label: "Couronne la plus basse",
+        range: bounds::CROWN_LOW,
+        speed: 0.005,
+        integer: false,
+        get: |s| s.crown_low,
+        set: |s, v| s.crown_low = v,
+    },
+    NumField {
         key: "variants",
         label: "Variantes par hauteur",
         range: whole(bounds::VARIANTS),
@@ -160,9 +169,11 @@ pub fn used(key: &str, shape: Shape) -> bool {
         "apex_share" => matches!(shape, Shape::Conic | Shape::Tiered),
         "dense_share" => matches!(shape, Shape::Tiered | Shape::Branched),
         "tier_gap" | "tuft_density" => shape == Shape::Tiered,
-        "clump_size" | "branch_min" | "branch_max" | "branch_crown" | "variants" => {
-            shape == Shape::Branched
+        "clump_size" | "branch_min" | "branch_max" | "variants" => {
+            matches!(shape, Shape::Branched | Shape::Spreading)
         }
+        "branch_crown" => shape == Shape::Branched,
+        "crown_low" => shape == Shape::Spreading,
         _ => true,
     }
 }
@@ -174,6 +185,7 @@ pub fn shape_label(s: Shape) -> &'static str {
         Shape::Column => "colonne",
         Shape::Tiered => "étagée",
         Shape::Branched => "ramifiée",
+        Shape::Spreading => "étalée",
     }
 }
 

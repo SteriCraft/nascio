@@ -64,11 +64,21 @@ pub enum Shape {
     /// side branches leaving it at random heights, climbing like stairs, each with its own
     /// clump at its tip.
     Branched,
+    /// Spreading broadleaf (oak): a short trunk forking low into many limbs close to the
+    /// horizontal, under one continuous domed crown. Its variants go from a low, wide crown to
+    /// a tall one, which the trunk then climbs into with higher limbs.
+    Spreading,
 }
 
 impl Shape {
     /// Every shape (the structure workshop lists them).
-    pub const ALL: [Shape; 4] = [Shape::Conic, Shape::Column, Shape::Tiered, Shape::Branched];
+    pub const ALL: [Shape; 5] = [
+        Shape::Conic,
+        Shape::Column,
+        Shape::Tiered,
+        Shape::Branched,
+        Shape::Spreading,
+    ];
 }
 
 /// Ground a species needs.
@@ -127,13 +137,13 @@ pub struct Species {
     )]
     pub tuft_density: f64,
     /// Branched crowns: radius of the top clump, share of the crown radius (which scales the
-    /// length of the branches).
+    /// length of the branches). Spreading crowns: radius of the clumps that make the crown.
     #[serde(
         default = "default_clump_size",
         skip_serializing_if = "is_default_clump_size"
     )]
     pub clump_size: f64,
-    /// Branched crowns: fewest side branches.
+    /// Branched crowns: fewest side branches. Spreading crowns: fewest limbs at the fork.
     #[serde(
         default = "default_branch_min",
         skip_serializing_if = "is_default_branch_min"
@@ -153,7 +163,14 @@ pub struct Species {
         skip_serializing_if = "is_default_branch_crown"
     )]
     pub branch_crown: f64,
-    /// Branched crowns: different models of one height (two plants of a height may differ).
+    /// Spreading crowns: height of the lowest crown, share of the plant's height (1: every
+    /// variant reaches it).
+    #[serde(
+        default = "default_crown_low",
+        skip_serializing_if = "is_default_crown_low"
+    )]
+    pub crown_low: f64,
+    /// Branched and spreading crowns: different models of one height (two plants of a height may differ).
     #[serde(
         default = "default_variants",
         skip_serializing_if = "is_default_variants"
@@ -213,6 +230,14 @@ fn is_default_branch_max(v: &i32) -> bool {
     *v == default_branch_max()
 }
 
+fn default_crown_low() -> f64 {
+    0.55
+}
+
+fn is_default_crown_low(v: &f64) -> bool {
+    *v == default_crown_low()
+}
+
 fn default_variants() -> i32 {
     4
 }
@@ -245,6 +270,7 @@ pub mod bounds {
     pub const CLUMP_SIZE: RangeInclusive<f64> = 0.1..=1.5;
     pub const BRANCH_MIN: RangeInclusive<i32> = 0..=24;
     pub const BRANCH_MAX: RangeInclusive<i32> = 0..=24;
+    pub const CROWN_LOW: RangeInclusive<f64> = 0.3..=1.0;
     pub const VARIANTS: RangeInclusive<i32> = 1..=16;
     pub const BRANCH_CROWN: RangeInclusive<f64> = 0.1..=1.5;
 }
@@ -275,6 +301,7 @@ impl Species {
         range("dense_share", self.dense_share, bounds::DENSE_SHARE)?;
         range("tuft_density", self.tuft_density, bounds::TUFT_DENSITY)?;
         range("clump_size", self.clump_size, bounds::CLUMP_SIZE)?;
+        range("crown_low", self.crown_low, bounds::CROWN_LOW)?;
         range("branch_crown", self.branch_crown, bounds::BRANCH_CROWN)?;
         for (name, v, r) in [
             ("trunk_width", self.trunk_width, bounds::TRUNK_WIDTH),
@@ -326,6 +353,7 @@ pub fn default_species() -> Vec<Species> {
             branch_max: default_branch_max(),
             branch_crown: default_branch_crown(),
             variants: default_variants(),
+            crown_low: default_crown_low(),
             log: "spruce_log".into(),
             leaves: Some("spruce_leaves".into()),
         },
@@ -347,6 +375,7 @@ pub fn default_species() -> Vec<Species> {
             branch_max: default_branch_max(),
             branch_crown: default_branch_crown(),
             variants: default_variants(),
+            crown_low: default_crown_low(),
             log: "cactus".into(),
             leaves: None,
         },
@@ -401,7 +430,7 @@ impl SpeciesModels {
             .name
             .bytes()
             .fold(0x5eed_u64, |a, b| mix64(a ^ u64::from(b)));
-        let variants = if s.shape == Shape::Branched {
+        let variants = if matches!(s.shape, Shape::Branched | Shape::Spreading) {
             s.variants
         } else {
             1
@@ -410,7 +439,7 @@ impl SpeciesModels {
             .flat_map(|height| (0..variants).map(move |v| (height, v)))
             .map(|(height, v)| {
                 let seed = if v == 0 { seed } else { mix64(seed ^ v as u64) };
-                build(s, height, leaves.is_some(), seed)
+                build(s, height, leaves.is_some(), seed, (v, variants))
             })
             .collect();
         Some(Self {
@@ -512,12 +541,19 @@ fn unit(h: u64) -> f64 {
 }
 
 /// The model of `s` at `height`.
-fn build(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock> {
+fn build(
+    s: &Species,
+    height: i32,
+    has_crown: bool,
+    seed: u64,
+    variant: (i32, i32),
+) -> Vec<ModelBlock> {
     let w = s.trunk_width;
     let mut v = Vec::new();
     match s.shape {
         Shape::Tiered => return build_tiered(s, height, has_crown, seed),
         Shape::Branched => return build_branched(s, height, has_crown, seed),
+        Shape::Spreading => return build_spreading(s, height, has_crown, seed, variant),
         Shape::Column => {
             for dy in 0..height {
                 for dz in 0..w {
@@ -909,6 +945,224 @@ fn build_branched(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<M
         .collect()
 }
 
+/// The spreading model of `s` at `height`, variant `v` of `n` (see [`Shape::Spreading`]).
+fn build_spreading(
+    s: &Species,
+    height: i32,
+    has_crown: bool,
+    seed: u64,
+    (variant, variants): (i32, i32),
+) -> Vec<ModelBlock> {
+    use std::collections::BTreeMap;
+    use std::f64::consts::TAU;
+
+    let hf = f64::from(height);
+    // Plants under the target size have less wood: a thinner trunk, limbs under only a share
+    // of the clumps (the leaves do not change), without their inner corners.
+    let size = hf / s.height_m;
+    let w = ((f64::from(s.trunk_width) * size + 0.1) as i32).clamp(1, s.trunk_width);
+    let small = size < 0.95;
+    let share = (2.0 * size - 1.0).clamp(0.35, 1.0);
+    let wooden = |k: i32| {
+        let upto = |k: i32| (f64::from(k) * share + 1e-9) as i32;
+        upto(k + 1) > upto(k)
+    };
+    let c = f64::from(w - 1) / 2.0;
+    // A fixed draw in [0, 1) per purpose and block (or limb).
+    let draw = |tag: u64, dx: i32, dy: i32, dz: i32| {
+        unit(mix64(
+            seed ^ mix64(
+                (tag << 56)
+                    ^ (u64::from(height as u32) << 40)
+                    ^ (u64::from(dy as u32) << 20)
+                    ^ (u64::from((dx + 128) as u32) << 9)
+                    ^ u64::from((dz + 128) as u32),
+            ),
+        ))
+    };
+    // Blocks by position, the log over the leaves.
+    let mut cells: BTreeMap<(i32, i32, i32), Part> = BTreeMap::new();
+    let mut put = |dx: i32, dy: i32, dz: i32, part: Part| {
+        let e = cells.entry((dx, dy, dz)).or_insert(part);
+        if part > *e {
+            *e = part;
+        }
+    };
+
+    // How tall the crown is: the variants share out the range from the lowest to the full one.
+    // A low crown is a little wider.
+    let tall = (f64::from(variant) + draw(1, 0, 0, 0)) / f64::from(variants);
+    let top = hf * (s.crown_low + (1.0 - s.crown_low) * tall);
+    let radius = s.crown_radius_m * hf / s.height_m * (1.15 - 0.15 * tall);
+    // Clumps: horizontal and vertical radius.
+    let r = (s.clump_size * radius).max(0.8);
+    let v = 0.7 * r;
+    // The fork, and the dome on which the clumps' centres lie: `y0` at its rim, `y1` at its top.
+    let fork = (s.trunk_share * hf).max(1.0).min((top - 1.0).max(0.0));
+    let rim = (radius - r).max(1.0);
+    let y0 = fork + 0.4 * rim;
+    let y1 = (top - v).max(y0);
+    let trunk_top = (y1.round() as i32).clamp(0, (height - 1).max(0));
+    // A wide trunk gets thinner above the fork.
+    let side = |dy: i32| {
+        if f64::from(dy) > fork + 2.0 {
+            (w + 1) / 2
+        } else {
+            w
+        }
+    };
+    for dy in 0..=trunk_top {
+        let side = side(dy);
+        for dz in 0..side {
+            for dx in 0..side {
+                put(dx, dy, dz, Part::Log);
+            }
+        }
+    }
+    // Root flare: logs around the foot, some of them two blocks high.
+    if height >= 8 {
+        for k in 0..w {
+            for (dx, dz) in [(-1, k), (w, k), (k, -1), (k, w)] {
+                let u = draw(2, dx, 0, dz);
+                if u < 0.6 {
+                    put(dx, 0, dz, Part::Log);
+                }
+                if u < 0.2 && fork >= 3.0 {
+                    put(dx, 1, dz, Part::Log);
+                }
+            }
+        }
+    }
+
+    // Limbs: from the trunk's axis at `from` to a clump's centre, each block sharing a face
+    // with the one before (an edge, on a small plant).
+    let mut clumps = vec![(c, y1, c)];
+    let mut limb = |start: (i32, i32, i32), to: (f64, f64, f64)| -> Vec<(i32, i32, i32)> {
+        let (tx, ty, tz) = (
+            to.0.round() as i32,
+            to.1.round() as i32,
+            to.2.round() as i32,
+        );
+        let (mut x, mut y, mut z) = start;
+        let (sx, sz) = ((tx - x).abs(), (tz - z).abs());
+        let steps = (sx + sz).max(1);
+        let (mut done_x, mut done_z) = (0, 0);
+        let mut path = vec![start];
+        for k in 1..=sx + sz {
+            if done_z >= sz || (done_x < sx && (2 * done_x + 1) * sz <= (2 * done_z + 1) * sx) {
+                x += (tx - x).signum();
+                done_x += 1;
+            } else {
+                z += (tz - z).signum();
+                done_z += 1;
+            }
+            let want = start.1 + (ty - start.1) * k / steps;
+            if small && y < want {
+                y += 1;
+            }
+            put(x, y, z, Part::Log);
+            while y < want {
+                y += 1;
+                put(x, y, z, Part::Log);
+            }
+            path.push((x, y, z));
+        }
+        path
+    };
+    let axis = |a: f64| -> (i32, i32) {
+        let (sin, cos) = a.det_sin_cos();
+        (
+            if cos > 0.0 { w - 1 } else { 0 },
+            if sin > 0.0 { w - 1 } else { 0 },
+        )
+    };
+    let site = |a: f64, d: f64, y: f64| {
+        let (sin, cos) = a.det_sin_cos();
+        (c + d * cos, y, c + d * sin)
+    };
+
+    // The fork: long limbs close to the horizontal, each splitting in two halfway.
+    let n = branch_number(s, height, draw(3, 0, 0, 0));
+    let first = TAU * draw(4, 0, 0, 0);
+    for k in 0..n {
+        let a = first + TAU * (f64::from(k) + 0.5 * (draw(5, k, 0, 0) - 0.5)) / f64::from(n);
+        let from = (fork + 2.0 * draw(6, k, 0, 0)).min(y0).round() as i32;
+        let from = from.min(trunk_top);
+        let (ax, az) = axis(a);
+        let end = site(
+            a,
+            rim * (0.85 + 0.15 * draw(7, k, 0, 0)),
+            y0 + 0.3 * v * (draw(8, k, 0, 0) - 0.5),
+        );
+        let side = side(from);
+        clumps.push(end);
+        let turn = if draw(9, k, 0, 0) < 0.5 { -1.0 } else { 1.0 };
+        let twig = site(
+            a + turn * TAU / f64::from(2 * n),
+            rim * (0.65 + 0.25 * draw(10, k, 0, 0)),
+            end.1 + 0.5 * v * draw(11, k, 0, 0),
+        );
+        if wooden(k) {
+            let path = limb((ax.min(side - 1), from, az.min(side - 1)), end);
+            if !small {
+                limb(path[path.len() / 2], twig);
+            }
+        }
+        clumps.push(twig);
+    }
+    // Higher limbs, on the dome, for a crown taller than one layer of clumps.
+    let levels = ((y1 - y0) / (1.1 * v)).floor() as i32;
+    for l in 1..=levels {
+        let y = y0 + (y1 - y0) * f64::from(l) / f64::from(levels + 1);
+        let t = f64::from(l) / f64::from(levels + 1);
+        let ring = rim * (1.0 - t * t).sqrt();
+        let n = ((TAU * ring / (1.5 * r)).ceil() as i32).max(3);
+        let first = TAU * draw(12, l, 0, 0);
+        for k in 0..n {
+            let a = first + TAU * (f64::from(k) + 0.6 * (draw(13, k, l, 0) - 0.5)) / f64::from(n);
+            let d = ring * (0.8 + 0.2 * draw(14, k, l, 0));
+            let end = site(a, d, y + 0.5 * v * (draw(15, k, l, 0) - 0.5));
+            let from = ((y - 0.6 * d).max(fork).round() as i32).min(trunk_top);
+            let side = side(from);
+            let (ax, az) = axis(a);
+            if wooden(k) {
+                limb((ax.min(side - 1), from, az.min(side - 1)), end);
+            }
+            clumps.push(end);
+        }
+    }
+
+    if has_crown {
+        for (i, &(cx, cy, cz)) in clumps.iter().enumerate() {
+            let scale = 0.75 + 0.45 * draw(16, i as i32, 0, 0);
+            let (er, ev) = (r * scale + 0.4, v * scale + 0.4);
+            // Flat below: the limbs show under the crown.
+            let under = 0.4 * ev;
+            let (nr, nv) = (er.ceil() as i32, ev.ceil() as i32);
+            let (bx, by, bz) = (cx.round() as i32, cy.round() as i32, cz.round() as i32);
+            for dy in by - nv..=by + nv {
+                for dz in bz - nr..=bz + nr {
+                    for dx in bx - nr..=bx + nr {
+                        let d = ((f64::from(dx) - cx).powi(2) + (f64::from(dz) - cz).powi(2))
+                            / (er * er)
+                            + ((f64::from(dy) - cy) / if f64::from(dy) < cy { under } else { ev })
+                                .powi(2);
+                        // Ragged edge, fixed per model; no leaf on the ground.
+                        if dy < 1 || d > 1.0 || (d > 0.6 && draw(17, dx, dy, dz) < 0.3) {
+                            continue;
+                        }
+                        put(dx, dy, dz, Part::Leaves);
+                    }
+                }
+            }
+        }
+    }
+    cells
+        .into_iter()
+        .map(|((x, y, z), p)| (x, y, z, p))
+        .collect()
+}
+
 /// A plant: species (index in the terrain's table), trunk position (`x`, `z` in the caller's
 /// frame, unwrapped: the trunk covers `x..x + trunk_width`), `base` the first block above the
 /// ground, height and orientation (quarter turns).
@@ -1115,6 +1369,50 @@ mod tests {
         assert!(past, "a side clump cut at the height");
         // The other shapes keep one model per height.
         assert_eq!(spruce().model(24, 0), spruce().model(24, 3));
+    }
+
+    #[test]
+    fn spreading_crowns_go_from_low_to_tall_on_connected_wood() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Spreading;
+        (s.height_m, s.crown_radius_m, s.trunk_share) = (16.0, 8.0, 0.22);
+        for w in 1..=3 {
+            s.trunk_width = w;
+            let m = SpeciesModels::new(&s, &Blocks::builtin()).expect("valid species");
+            for h in 11..=21 {
+                let tops: Vec<i32> = (0..4)
+                    .map(|v| m.model(h, v).iter().map(|q| q.1).max().unwrap())
+                    .collect();
+                assert!(tops[0] < tops[3], "height {h}: {tops:?}");
+                for v in 0..4 {
+                    let logs: std::collections::BTreeSet<_> = m
+                        .model(h, v)
+                        .iter()
+                        .filter(|q| q.3 == Part::Log)
+                        .map(|q| (q.0, q.1, q.2))
+                        .collect();
+                    // Every log is reached from the foot through shared faces or edges.
+                    let mut seen = std::collections::BTreeSet::from([(0, 0, 0)]);
+                    let mut todo = vec![(0, 0, 0)];
+                    while let Some((x, y, z)) = todo.pop() {
+                        for q in &logs {
+                            let d = [q.0 - x, q.1 - y, q.2 - z].map(i32::abs);
+                            if d.iter().all(|&v| v <= 1)
+                                && d.iter().sum::<i32>() <= 2
+                                && seen.insert(*q)
+                            {
+                                todo.push(*q);
+                            }
+                        }
+                    }
+                    assert_eq!(seen, logs, "height {h}, variant {v}, width {w}");
+                    // Plants under the target size have a one-block trunk instead of two.
+                    if w == 2 {
+                        assert_eq!(logs.contains(&(1, 1, 1)), h >= 16, "height {h}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
