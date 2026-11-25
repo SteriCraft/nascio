@@ -4,7 +4,7 @@ use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy_egui::{EguiContexts, egui};
-use nascio_atelier::fields::{NUM_FIELDS, ground_label, shape_label};
+use nascio_atelier::fields::{NUM_FIELDS, ground_label, shape_label, used};
 use nascio_atelier::raycast;
 use nascio_chunk::block::{AIR, BlockId};
 use nascio_voxel::vegetation::{Ground, Shape};
@@ -218,7 +218,8 @@ pub fn panel(
                         d.ground = s.ground;
                     }
                     ui.end_row();
-                    for f in NUM_FIELDS {
+                    let shape = d.shape;
+                    for f in NUM_FIELDS.iter().filter(|f| used(f.key, shape)) {
                         ui.label(f.label).on_hover_text(format!(
                             "{} : de {} à {}",
                             f.key,

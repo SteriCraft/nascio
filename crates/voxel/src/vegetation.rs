@@ -60,11 +60,15 @@ pub enum Shape {
     /// cross-shaped tufts at the branch tips (some drooping), a dense upper crown and a thin
     /// spire; the crown narrows from `crown_radius_m` at its base to nothing at the top.
     Tiered,
+    /// Broadleaf with visible limbs (birch): a trunk ending in a dense clump of leaves, and
+    /// side branches leaving it at random heights, climbing like stairs, each with its own
+    /// clump at its tip.
+    Branched,
 }
 
 impl Shape {
     /// Every shape (the structure workshop lists them).
-    pub const ALL: [Shape; 3] = [Shape::Conic, Shape::Column, Shape::Tiered];
+    pub const ALL: [Shape; 4] = [Shape::Conic, Shape::Column, Shape::Tiered, Shape::Branched];
 }
 
 /// Ground a species needs.
@@ -109,7 +113,8 @@ pub struct Species {
         skip_serializing_if = "is_default_tier_gap"
     )]
     pub tier_gap: i32,
-    /// Tiered crowns: share of the height filled densely under the spire.
+    /// Tiered crowns: share of the height filled densely under the spire. Branched crowns:
+    /// height of the top clump, share of the height.
     #[serde(
         default = "default_dense_share",
         skip_serializing_if = "is_default_dense_share"
@@ -121,6 +126,39 @@ pub struct Species {
         skip_serializing_if = "is_default_tuft_density"
     )]
     pub tuft_density: f64,
+    /// Branched crowns: radius of the top clump, share of the crown radius (which scales the
+    /// length of the branches).
+    #[serde(
+        default = "default_clump_size",
+        skip_serializing_if = "is_default_clump_size"
+    )]
+    pub clump_size: f64,
+    /// Branched crowns: fewest side branches.
+    #[serde(
+        default = "default_branch_min",
+        skip_serializing_if = "is_default_branch_min"
+    )]
+    pub branch_min: i32,
+    /// Branched crowns: most side branches for size factor 1; grows with the plant's height.
+    /// The number is drawn per height between the two.
+    #[serde(
+        default = "default_branch_max",
+        skip_serializing_if = "is_default_branch_max"
+    )]
+    pub branch_max: i32,
+    /// Branched crowns: largest side clump, share of the top clump's radius (each branch draws
+    /// its own between 0.6 and 1 times that).
+    #[serde(
+        default = "default_branch_crown",
+        skip_serializing_if = "is_default_branch_crown"
+    )]
+    pub branch_crown: f64,
+    /// Branched crowns: different models of one height (two plants of a height may differ).
+    #[serde(
+        default = "default_variants",
+        skip_serializing_if = "is_default_variants"
+    )]
+    pub variants: i32,
     /// Trunk block, and crown block (none: no crown), named as in the registry.
     pub log: String,
     #[serde(default)]
@@ -151,6 +189,46 @@ fn is_default_tuft_density(v: &f64) -> bool {
     *v == default_tuft_density()
 }
 
+fn default_clump_size() -> f64 {
+    0.5
+}
+
+fn is_default_clump_size(v: &f64) -> bool {
+    *v == default_clump_size()
+}
+
+fn default_branch_min() -> i32 {
+    3
+}
+
+fn is_default_branch_min(v: &i32) -> bool {
+    *v == default_branch_min()
+}
+
+fn default_branch_max() -> i32 {
+    7
+}
+
+fn is_default_branch_max(v: &i32) -> bool {
+    *v == default_branch_max()
+}
+
+fn default_variants() -> i32 {
+    4
+}
+
+fn is_default_variants(v: &i32) -> bool {
+    *v == default_variants()
+}
+
+fn default_branch_crown() -> f64 {
+    0.8
+}
+
+fn is_default_branch_crown(v: &f64) -> bool {
+    *v == default_branch_crown()
+}
+
 /// Accepted range of each numeric field of [`Species`] (what [`Species::validate`] checks).
 pub mod bounds {
     use std::ops::RangeInclusive;
@@ -164,6 +242,11 @@ pub mod bounds {
     pub const TIER_GAP: RangeInclusive<i32> = 1..=8;
     pub const DENSE_SHARE: RangeInclusive<f64> = 0.0..=1.0;
     pub const TUFT_DENSITY: RangeInclusive<f64> = 0.0..=2.0;
+    pub const CLUMP_SIZE: RangeInclusive<f64> = 0.1..=1.5;
+    pub const BRANCH_MIN: RangeInclusive<i32> = 0..=24;
+    pub const BRANCH_MAX: RangeInclusive<i32> = 0..=24;
+    pub const VARIANTS: RangeInclusive<i32> = 1..=16;
+    pub const BRANCH_CROWN: RangeInclusive<f64> = 0.1..=1.5;
 }
 
 impl Species {
@@ -191,9 +274,14 @@ impl Species {
         range("apex_share", self.apex_share, bounds::APEX_SHARE)?;
         range("dense_share", self.dense_share, bounds::DENSE_SHARE)?;
         range("tuft_density", self.tuft_density, bounds::TUFT_DENSITY)?;
+        range("clump_size", self.clump_size, bounds::CLUMP_SIZE)?;
+        range("branch_crown", self.branch_crown, bounds::BRANCH_CROWN)?;
         for (name, v, r) in [
             ("trunk_width", self.trunk_width, bounds::TRUNK_WIDTH),
             ("tier_gap", self.tier_gap, bounds::TIER_GAP),
+            ("branch_min", self.branch_min, bounds::BRANCH_MIN),
+            ("variants", self.variants, bounds::VARIANTS),
+            ("branch_max", self.branch_max, bounds::BRANCH_MAX),
         ] {
             if !r.contains(&v) {
                 return Err(format!(
@@ -233,6 +321,11 @@ pub fn default_species() -> Vec<Species> {
             tier_gap: default_tier_gap(),
             dense_share: default_dense_share(),
             tuft_density: default_tuft_density(),
+            clump_size: default_clump_size(),
+            branch_min: default_branch_min(),
+            branch_max: default_branch_max(),
+            branch_crown: default_branch_crown(),
+            variants: default_variants(),
             log: "spruce_log".into(),
             leaves: Some("spruce_leaves".into()),
         },
@@ -249,6 +342,11 @@ pub fn default_species() -> Vec<Species> {
             tier_gap: default_tier_gap(),
             dense_share: default_dense_share(),
             tuft_density: default_tuft_density(),
+            clump_size: default_clump_size(),
+            branch_min: default_branch_min(),
+            branch_max: default_branch_max(),
+            branch_crown: default_branch_crown(),
+            variants: default_variants(),
             log: "cactus".into(),
             leaves: None,
         },
@@ -281,6 +379,9 @@ pub struct SpeciesModels {
     jitter: f64,
     /// Height of `models[0]`.
     min_height: i32,
+    /// Models of one height.
+    variants: i32,
+    /// By height, then variant.
     models: Vec<Vec<ModelBlock>>,
 }
 
@@ -300,8 +401,17 @@ impl SpeciesModels {
             .name
             .bytes()
             .fold(0x5eed_u64, |a, b| mix64(a ^ u64::from(b)));
+        let variants = if s.shape == Shape::Branched {
+            s.variants
+        } else {
+            1
+        };
         let models = (lo..=hi)
-            .map(|height| build(s, height, leaves.is_some(), seed))
+            .flat_map(|height| (0..variants).map(move |v| (height, v)))
+            .map(|(height, v)| {
+                let seed = if v == 0 { seed } else { mix64(seed ^ v as u64) };
+                build(s, height, leaves.is_some(), seed)
+            })
             .collect();
         Some(Self {
             name: s.name.clone(),
@@ -312,6 +422,7 @@ impl SpeciesModels {
             target: s.height_m,
             jitter: s.size_jitter,
             min_height: lo,
+            variants,
             models,
         })
     }
@@ -324,14 +435,20 @@ impl SpeciesModels {
     /// Height of a plant whose size draw is `size` in `[0, 1)`.
     pub fn height(&self, size: f64) -> i32 {
         let f = 1.0 - self.jitter + 2.0 * self.jitter * size;
-        let max = self.min_height + self.models.len() as i32 - 1;
+        let max = self.min_height + self.heights() - 1;
         ((self.target * f).round() as i32).clamp(self.min_height, max)
     }
 
-    /// Model of a plant of this height (unrotated).
-    pub fn model(&self, height: i32) -> &[ModelBlock] {
-        let k = (height - self.min_height).clamp(0, self.models.len() as i32 - 1);
-        &self.models[k as usize]
+    /// Number of heights.
+    fn heights(&self) -> i32 {
+        self.models.len() as i32 / self.variants
+    }
+
+    /// Model of a plant of this height (unrotated); `variant` is any number, taken modulo the
+    /// species' variants.
+    pub fn model(&self, height: i32, variant: u8) -> &[ModelBlock] {
+        let k = (height - self.min_height).clamp(0, self.heights() - 1);
+        &self.models[(k * self.variants + i32::from(variant) % self.variants) as usize]
     }
 
     /// Block of a part.
@@ -347,16 +464,21 @@ impl SpeciesModels {
         self.leaves.unwrap_or(self.log)
     }
 
-    /// Columns covered seen from above by the model of the target height.
+    /// Columns covered seen from above by the models of the target height (their mean).
     pub fn footprint(&self) -> usize {
-        let mut cols: Vec<(i32, i32)> = self
-            .model(self.target.round() as i32)
-            .iter()
-            .map(|q| (q.0, q.2))
-            .collect();
-        cols.sort_unstable();
-        cols.dedup();
-        cols.len()
+        let total: usize = (0..self.variants as u8)
+            .map(|v| {
+                let mut cols: Vec<(i32, i32)> = self
+                    .model(self.target.round() as i32, v)
+                    .iter()
+                    .map(|q| (q.0, q.2))
+                    .collect();
+                cols.sort_unstable();
+                cols.dedup();
+                cols.len()
+            })
+            .sum();
+        total / self.variants as usize
     }
 
     /// Largest horizontal distance of a block from the trunk's first column, any height and
@@ -395,6 +517,7 @@ fn build(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock
     let mut v = Vec::new();
     match s.shape {
         Shape::Tiered => return build_tiered(s, height, has_crown, seed),
+        Shape::Branched => return build_branched(s, height, has_crown, seed),
         Shape::Column => {
             for dy in 0..height {
                 for dz in 0..w {
@@ -645,6 +768,147 @@ fn build_tiered(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<Mod
         .collect()
 }
 
+/// Number of branches at `height` for the draw `u` in `[0, 1)`: between `branch_min` and
+/// `branch_max` scaled by the height.
+fn branch_number(s: &Species, height: i32, u: f64) -> i32 {
+    let most = (f64::from(s.branch_max) * f64::from(height) / s.height_m).round() as i32;
+    let most = most.max(s.branch_min);
+    s.branch_min + (u * f64::from(most - s.branch_min + 1)) as i32
+}
+
+/// The branched model of `s` at `height` (see [`Shape::Branched`]).
+fn build_branched(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock> {
+    use std::collections::BTreeMap;
+    use std::f64::consts::TAU;
+
+    let w = s.trunk_width;
+    let h = height;
+    let hf = f64::from(h);
+    let c = f64::from(w - 1) / 2.0;
+    // A fixed draw in [0, 1) per purpose and block (or branch).
+    let draw = |tag: u64, dx: i32, dy: i32, dz: i32| {
+        unit(mix64(
+            seed ^ mix64(
+                (tag << 56)
+                    ^ (u64::from(h as u32) << 40)
+                    ^ (u64::from(dy as u32) << 20)
+                    ^ (u64::from((dx + 128) as u32) << 9)
+                    ^ u64::from((dz + 128) as u32),
+            ),
+        ))
+    };
+    // Blocks by position, the log over the leaves.
+    let mut cells: BTreeMap<(i32, i32, i32), Part> = BTreeMap::new();
+    let mut put = |dx: i32, dy: i32, dz: i32, part: Part| {
+        let e = cells.entry((dx, dy, dz)).or_insert(part);
+        if part > *e {
+            *e = part;
+        }
+    };
+
+    // The top clump: an ellipsoid whose top is the plant's height (a side clump may rise past).
+    let radius = s.crown_radius_m * hf / s.height_m;
+    let top_r = s.clump_size * radius;
+    let half = (0.5 * s.dense_share * hf).max(0.5);
+    let top_y = hf - 0.5 - half;
+    let trunk_top = ((top_y + 0.3 * half).round() as i32).clamp(0, (h - 2).max(0));
+    for dy in 0..=trunk_top {
+        for dz in 0..w {
+            for dx in 0..w {
+                put(dx, dy, dz, Part::Log);
+            }
+        }
+    }
+    if has_crown {
+        for dz in 0..w {
+            for dx in 0..w {
+                for dy in trunk_top + 1..h {
+                    put(dx, dy, dz, Part::Leaves);
+                }
+            }
+        }
+    }
+    // Clumps: centre, horizontal radius, vertical radius.
+    let mut clumps = vec![(c, top_y, c, top_r, half)];
+
+    // Side branches: one per slice of the trunk between the bare part and the top clump, at a
+    // random height in it, around the trunk by the golden angle.
+    let lo = (s.trunk_share * hf).max(1.0);
+    let hi = (top_y - 0.3 * half).max(lo);
+    let n = branch_number(s, h, draw(9, 0, 0, 0));
+    let first = TAU * draw(1, 0, 0, 0);
+    for k in 0..n {
+        let start = lo + (hi - lo) * (f64::from(k) + draw(2, k, 0, 0)) / f64::from(n);
+        let mut y = start.round() as i32;
+        if y > trunk_top {
+            continue;
+        }
+        let a = first + 2.399_963 * f64::from(k) + 0.8 * (draw(3, k, 0, 0) - 0.5);
+        let clump = top_r * s.branch_crown * (0.6 + 0.4 * draw(4, k, 0, 0));
+        // The length does not depend on the clump: a larger clump only widens the crown.
+        let length = (radius * (0.45 + 0.25 * draw(5, k, 0, 0))).max(1.0);
+        // Stairs: one block sideways at a time, one up at most steps (never across a corner
+        // only: each block shares a face or an edge with the one before).
+        let climb = 0.6 + 0.4 * draw(6, k, 0, 0);
+        let (sin, cos) = a.det_sin_cos();
+        let (tx, tz) = (
+            (c + length * cos).round() as i32,
+            (c + length * sin).round() as i32,
+        );
+        let from = |t: i32| t.clamp(0, w - 1);
+        let (mut x, mut z) = (from(tx), from(tz));
+        let steps = (tx - x).abs() + (tz - z).abs();
+        let (sx, sz) = ((tx - x).abs(), (tz - z).abs());
+        let (mut done_x, mut done_z) = (0, 0);
+        let mut rise = 0.0;
+        for _ in 0..steps {
+            // The axis that lags behind the straight line.
+            if done_z >= sz || (done_x < sx && (2 * done_x + 1) * sz <= (2 * done_z + 1) * sx) {
+                x += (tx - x).signum();
+                done_x += 1;
+            } else {
+                z += (tz - z).signum();
+                done_z += 1;
+            }
+            rise += climb;
+            if rise >= 1.0 && y + 1 < h - 1 {
+                rise -= 1.0;
+                y += 1;
+            }
+            put(x, y, z, Part::Log);
+        }
+        let v = (0.8 * clump).max(0.8);
+        clumps.push((f64::from(x), f64::from(y) + 0.6 * v, f64::from(z), clump, v));
+    }
+
+    if has_crown {
+        for (i, &(cx, cy, cz, r, v)) in clumps.iter().enumerate() {
+            let (er, ev) = (r + 0.4, v + 0.4);
+            let (nr, nv) = (er.ceil() as i32, ev.ceil() as i32);
+            let (bx, by, bz) = (cx.round() as i32, cy.round() as i32, cz.round() as i32);
+            for dy in by - nv..=by + nv {
+                for dz in bz - nr..=bz + nr {
+                    for dx in bx - nr..=bx + nr {
+                        let d = ((f64::from(dx) - cx).powi(2) + (f64::from(dz) - cz).powi(2))
+                            / (er * er)
+                            + (f64::from(dy) - cy).powi(2) / (ev * ev);
+                        // Ragged edge, fixed per model; no leaf on the ground.
+                        if dy < 1 || d > 1.0 || (d > 0.6 && draw(16 + i as u64, dx, dy, dz) < 0.25)
+                        {
+                            continue;
+                        }
+                        put(dx, dy, dz, Part::Leaves);
+                    }
+                }
+            }
+        }
+    }
+    cells
+        .into_iter()
+        .map(|((x, y, z), p)| (x, y, z, p))
+        .collect()
+}
+
 /// A plant: species (index in the terrain's table), trunk position (`x`, `z` in the caller's
 /// frame, unwrapped: the trunk covers `x..x + trunk_width`), `base` the first block above the
 /// ground, height and orientation (quarter turns).
@@ -656,6 +920,8 @@ pub struct Plant {
     pub species: u16,
     pub height: i32,
     pub rot: u8,
+    /// Which of the models of its height.
+    pub variant: u8,
 }
 
 /// The draw of one vegetation cell.
@@ -670,6 +936,8 @@ pub struct CellDraw {
     pub size: f64,
     /// Orientation, quarter turns.
     pub rot: u8,
+    /// Model variant (modulo the species' variants).
+    pub variant: u8,
 }
 
 /// The draw of vegetation cell `(ci, cj)` (wrapped), trunks at most `trunk` wide.
@@ -688,6 +956,7 @@ pub fn cell_draw(salt: u64, ci: i64, cj: i64, cell: i32, trunk: i32) -> CellDraw
         pick: unit(h2),
         size: unit(h3),
         rot: (h3 & 3) as u8,
+        variant: ((h3 >> 2) & 0xFF) as u8,
     }
 }
 
@@ -704,7 +973,7 @@ mod tests {
         let s = spruce();
         assert!(s.is_tree());
         for h in 17..=31 {
-            let m = s.model(h);
+            let m = s.model(h, 0);
             let logs = m.iter().filter(|q| q.3 == Part::Log).count() as i32;
             assert_eq!(logs, h - 2, "height {h}");
             assert_eq!(m.iter().map(|q| q.1).max(), Some(h - 1));
@@ -730,7 +999,7 @@ mod tests {
                 let d = cell_draw(3, k, 7 * k, 5, 1);
                 let h = m.height(d.size);
                 assert!((lo..=hi).contains(&f64::from(h)), "{}: {h}", sp.name);
-                assert_eq!(m.model(h).iter().map(|q| q.1).max(), Some(h - 1));
+                assert_eq!(m.model(h, 0).iter().map(|q| q.1).max(), Some(h - 1));
                 seen.insert(h);
             }
             assert!(seen.len() >= 2, "{}: one height only", sp.name);
@@ -780,13 +1049,86 @@ mod tests {
                     for size in [0.0, 0.5, 0.999] {
                         let h = m.height(size);
                         assert!(
-                            h >= 1 && !m.model(h).is_empty(),
+                            h >= 1 && !m.model(h, 0).is_empty(),
                             "{shape:?} {height} {jitter}"
                         );
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn branched_wood_holds_together_and_branches_carry_leaves() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Branched;
+        s.height_m = 20.0;
+        s.crown_radius_m = 6.0;
+        s.trunk_share = 0.25;
+        for w in 1..=2 {
+            s.trunk_width = w;
+            let m = SpeciesModels::new(&s, &Blocks::builtin()).expect("valid species");
+            for h in 14..=26 {
+                let model = m.model(h, 0);
+                assert!(model.iter().any(|q| (q.0, q.1, q.2) == (0, h - 1, 0)));
+                let logs: Vec<_> = model.iter().filter(|q| q.3 == Part::Log).collect();
+                // Every log is reached from the foot through shared faces or edges.
+                let mut seen = vec![false; logs.len()];
+                let mut todo = vec![logs.iter().position(|q| q.1 == 0).unwrap()];
+                seen[todo[0]] = true;
+                while let Some(i) = todo.pop() {
+                    for (j, q) in logs.iter().enumerate() {
+                        let d = [logs[i].0 - q.0, logs[i].1 - q.1, logs[i].2 - q.2];
+                        let sum: i32 = d.iter().map(|v| v.abs()).sum();
+                        if !seen[j] && sum <= 2 && d.iter().all(|v| v.abs() <= 1) {
+                            seen[j] = true;
+                            todo.push(j);
+                        }
+                    }
+                }
+                assert!(seen.iter().all(|&v| v), "height {h}: floating wood");
+                let off = logs
+                    .iter()
+                    .any(|q| q.0 < 0 || q.0 >= w || q.2 < 0 || q.2 >= w);
+                assert!(off, "height {h}: no branch");
+                assert!(model.iter().any(|q| q.3 == Part::Leaves));
+            }
+        }
+    }
+
+    #[test]
+    fn branched_plants_of_one_height_differ_and_may_rise_past_it() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Branched;
+        (s.height_m, s.crown_radius_m, s.trunk_share) = (22.0, 6.5, 0.25);
+        let m = SpeciesModels::new(&s, &Blocks::builtin()).expect("valid species");
+        let mut past = false;
+        for h in 15..=29 {
+            for a in 0..4 {
+                for b in 0..a {
+                    assert_ne!(m.model(h, a), m.model(h, b), "height {h}: {a} and {b}");
+                }
+                assert_eq!(m.model(h, a), m.model(h, a + 4));
+                past |= m.model(h, a).iter().any(|q| q.1 >= h);
+            }
+        }
+        assert!(past, "a side clump cut at the height");
+        // The other shapes keep one model per height.
+        assert_eq!(spruce().model(24, 0), spruce().model(24, 3));
+    }
+
+    #[test]
+    fn taller_plants_may_have_more_branches() {
+        let mut s = default_species()[0].clone();
+        (s.height_m, s.branch_min, s.branch_max) = (20.0, 3, 8);
+        let top = |h| branch_number(&s, h, 0.999);
+        assert_eq!((top(14), top(20), top(26)), (6, 8, 10));
+        for h in [1, 14, 20, 26] {
+            assert_eq!(branch_number(&s, h, 0.0), 3);
+        }
+        // The least wins over a smaller most.
+        s.branch_max = 1;
+        assert_eq!(branch_number(&s, 20, 0.999), 3);
     }
 
     #[test]

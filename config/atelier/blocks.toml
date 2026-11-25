@@ -10,3 +10,21 @@
 # tint = "none"             # none | "climate" (grass tint) | { fixed = [r, g, b] } (sRGB)
 # density = 600.0           # kg/m³
 # top = "birch_log_top"     # optional texture stems per face: top, side, bottom
+
+# Birch (vegetation step 5). Leaves reuse the spruce leaves' image until birch has its own.
+[[block]]
+name = "birch_log"
+color = [214, 210, 200]
+side = "birch"
+top = "spruce_log_end"
+bottom = "spruce_log_end"
+
+[[block]]
+name = "birch_leaves"
+color = [104, 148, 66]
+render = "cutout"
+tint = { fixed = [88, 130, 56] }
+density = 200.0
+top = "spruce_leaves"
+side = "spruce_leaves"
+bottom = "spruce_leaves"

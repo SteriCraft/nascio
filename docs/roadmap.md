@@ -155,7 +155,7 @@ Remplace la végétation provisoire de M6 (un sapin, un cactus). Arbres à **tai
    | Marais, lac | saule, bouleau |
    | Désert chaud | cactus (inchangé) |
 
-   Ordre de conception (validé le 2026-11-25) : épicéa (fait et validé, forme `tiered`), bouleau, chêne, pin sylvestre, pin parasol, olivier, acacia, baobab, palmier, fromager, palétuvier, saule.
+   Ordre de conception (validé le 2026-11-25) : épicéa (fait et validé, forme `tiered`), bouleau (fait et validé, forme `branched`), chêne, pin sylvestre, pin parasol, olivier, acacia, baobab, palmier, fromager, palétuvier, saule.
 6. **Intégration au jeu** : le générateur lit les essences de `config/species.toml` ; blocs et textures nouveaux ajoutés au registre (et à `docs/textures.md`) ; `generator_version` incrémenté ; `chunkbench` et octets par colonne mesurés.
 7. **Palétuviers** : le palétuvier pousse dans une eau de 1 m de profondeur au plus.
 8. **Dégradé entre biomes** : la fréquence d'une essence croît progressivement en entrant dans son biome, pour passer d'un type de forêt à l'autre sans limite nette.

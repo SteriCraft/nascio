@@ -1,5 +1,5 @@
 //! Planting the plot with one species: three rows (smallest, target and largest size of the
-//! species), each with the four orientations, then a stand at the biome's real density drawn
+//! species), each with the four orientations (and as many variants), then a stand at the biome's real density drawn
 //! like the game's vegetation cells (`cell_draw`). Trees are stamped by the chunk generator's
 //! rule: a model block goes into the air above the ground, the trunk wins over the leaves.
 
@@ -18,12 +18,14 @@ pub struct Placed {
     pub base: i32,
     pub height: i32,
     pub rot: u8,
+    /// Which of the models of its height.
+    pub variant: u8,
 }
 
 impl Placed {
     /// The tree's blocks in plot coordinates, with their part (the game's stamping, alone).
     pub fn blocks(&self, m: &SpeciesModels) -> Vec<([i32; 3], Part)> {
-        m.model(self.height)
+        m.model(self.height, self.variant)
             .iter()
             .map(|&(dx, dy, dz, part)| {
                 let (dx, dz) = rotate(dx, dz, self.rot, m.trunk_width);
@@ -86,6 +88,7 @@ pub fn layout(m: &SpeciesModels, size: [i32; 3], l: &Layout) -> Vec<Placed> {
                 base: l.ground_y,
                 height,
                 rot,
+                variant: rot,
             };
             if clear_of(m, &t, l.free) {
                 out.push(t);
@@ -108,6 +111,7 @@ pub fn layout(m: &SpeciesModels, size: [i32; 3], l: &Layout) -> Vec<Placed> {
                 base: l.ground_y,
                 height: m.height(d.size),
                 rot: d.rot,
+                variant: d.variant,
             };
             if clear_of(m, &t, l.free) {
                 out.push(t);
@@ -209,11 +213,12 @@ mod tests {
                     base: 20,
                     height: h,
                     rot,
+                    variant: 0,
                 };
                 stamp(&mut plot, &m, &[t], 20);
                 // The game's model, turned by the game's rotation.
                 let mut want: Vec<([i32; 3], BlockId)> = m
-                    .model(h)
+                    .model(h, 0)
                     .iter()
                     .map(|&(dx, dy, dz, part)| {
                         let (dx, dz) = rotate(dx, dz, rot, m.trunk_width);

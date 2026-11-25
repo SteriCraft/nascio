@@ -106,7 +106,66 @@ pub const NUM_FIELDS: &[NumField] = &[
         get: |s| s.tuft_density,
         set: |s, v| s.tuft_density = v,
     },
+    NumField {
+        key: "clump_size",
+        label: "Taille des touffes",
+        range: bounds::CLUMP_SIZE,
+        speed: 0.005,
+        integer: false,
+        get: |s| s.clump_size,
+        set: |s, v| s.clump_size = v,
+    },
+    NumField {
+        key: "branch_min",
+        label: "Branches (min)",
+        range: whole(bounds::BRANCH_MIN),
+        speed: 0.05,
+        integer: true,
+        get: |s| f64::from(s.branch_min),
+        set: |s, v| s.branch_min = v.round() as i32,
+    },
+    NumField {
+        key: "branch_max",
+        label: "Branches (max)",
+        range: whole(bounds::BRANCH_MAX),
+        speed: 0.05,
+        integer: true,
+        get: |s| f64::from(s.branch_max),
+        set: |s, v| s.branch_max = v.round() as i32,
+    },
+    NumField {
+        key: "branch_crown",
+        label: "Feuillu des branches",
+        range: bounds::BRANCH_CROWN,
+        speed: 0.005,
+        integer: false,
+        get: |s| s.branch_crown,
+        set: |s, v| s.branch_crown = v,
+    },
+    NumField {
+        key: "variants",
+        label: "Variantes par hauteur",
+        range: whole(bounds::VARIANTS),
+        speed: 0.05,
+        integer: true,
+        get: |s| f64::from(s.variants),
+        set: |s, v| s.variants = v.round() as i32,
+    },
 ];
+
+/// Whether a shape's model depends on a numeric field (the panel hides the others).
+pub fn used(key: &str, shape: Shape) -> bool {
+    match key {
+        "trunk_share" | "crown_radius_m" => shape != Shape::Column,
+        "apex_share" => matches!(shape, Shape::Conic | Shape::Tiered),
+        "dense_share" => matches!(shape, Shape::Tiered | Shape::Branched),
+        "tier_gap" | "tuft_density" => shape == Shape::Tiered,
+        "clump_size" | "branch_min" | "branch_max" | "branch_crown" | "variants" => {
+            shape == Shape::Branched
+        }
+        _ => true,
+    }
+}
 
 /// French names of the shapes and grounds (the lists come from the types).
 pub fn shape_label(s: Shape) -> &'static str {
@@ -114,6 +173,7 @@ pub fn shape_label(s: Shape) -> &'static str {
         Shape::Conic => "conique",
         Shape::Column => "colonne",
         Shape::Tiered => "étagée",
+        Shape::Branched => "ramifiée",
     }
 }
 
@@ -129,6 +189,25 @@ mod tests {
     use super::*;
     use nascio_voxel::block::Blocks;
     use nascio_voxel::vegetation::default_species;
+
+    #[test]
+    fn hidden_fields_do_not_change_the_model() {
+        let b = Blocks::builtin();
+        for shape in Shape::ALL {
+            let mut s = default_species()[0].clone();
+            s.shape = shape;
+            let models = |s: &Species| {
+                let m = nascio_voxel::vegetation::SpeciesModels::new(s, &b).unwrap();
+                [0.0, 0.5, 0.99].map(|d| m.model(m.height(d), 0).to_vec())
+            };
+            let want = models(&s);
+            for f in NUM_FIELDS.iter().filter(|f| !used(f.key, shape)) {
+                let mut t = s.clone();
+                (f.set)(&mut t, *f.range.end());
+                assert_eq!(models(&t), want, "{shape:?} {}", f.key);
+            }
+        }
+    }
 
     #[test]
     fn every_numeric_field_round_trips_and_its_bounds_are_enforced() {

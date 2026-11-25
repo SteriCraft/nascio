@@ -26,15 +26,33 @@ apex_share = 0.0
 trunk_width = 1
 log = "cactus"
 
+[[voxel.species]]
+name = "birch"
+shape = "branched"
+ground = "soil"
+height_m = 22.0
+size_jitter = 0.3
+trunk_share = 0.01
+crown_radius_m = 6.5
+apex_share = 0.0
+trunk_width = 1
+dense_share = 0.28
+clump_size = 0.5
+branch_min = 3
+branch_max = 8
+branch_crown = 1.1
+log = "birch_log"
+leaves = "birch_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
-plants = ["spruce"]
+plants = ["spruce", "birch"]
 
 [[voxel.vegetation]]
 biome = "tundra"
 density = 0.01
-plants = ["spruce"]
+plants = ["spruce", "birch"]
 
 [[voxel.vegetation]]
 biome = "boreal forest"
@@ -44,7 +62,7 @@ plants = ["spruce"]
 [[voxel.vegetation]]
 biome = "temperate forest"
 density = 0.3
-plants = ["spruce"]
+plants = ["spruce", "birch"]
 
 [[voxel.vegetation]]
 biome = "mediterranean"
@@ -79,4 +97,4 @@ plants = ["spruce"]
 [[voxel.vegetation]]
 biome = "marsh"
 density = 0.06
-plants = ["spruce"]
+plants = ["spruce", "birch"]

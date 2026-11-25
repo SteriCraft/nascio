@@ -957,7 +957,7 @@ impl Terrain {
     /// Model of a plant (unrotated: see [`crate::vegetation::rotate`]) and its species.
     pub fn plant_model(&self, p: &Plant) -> (&SpeciesModels, &[ModelBlock]) {
         let s = &self.species[usize::from(p.species)];
-        (s, s.model(p.height))
+        (s, s.model(p.height, p.variant))
     }
 
     /// Plants whose trunk is in the block range `x0..=x1`, `z0..=z1` (unwrapped; the plants
@@ -1028,6 +1028,7 @@ impl Terrain {
             species,
             height: kind.height(d.size),
             rot: d.rot,
+            variant: d.variant,
         })
     }
 
