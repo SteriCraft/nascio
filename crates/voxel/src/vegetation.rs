@@ -177,6 +177,21 @@ pub struct Species {
         skip_serializing_if = "is_default_crown_low"
     )]
     pub crown_low: f64,
+    /// Spreading crowns: rise of the limbs from the fork to the rim of the crown, share of
+    /// their length (the greater, the longer they show under the crown).
+    #[serde(
+        default = "default_limb_rise",
+        skip_serializing_if = "is_default_limb_rise"
+    )]
+    pub limb_rise: f64,
+    /// Spreading crowns: height of the bumps on top of the crown, blocks (0: none).
+    #[serde(default, skip_serializing_if = "is_default_crown_bump")]
+    pub crown_bump: f64,
+    /// Spreading crowns: largest lean of the trunk, from its foot to the fork, degrees (0:
+    /// straight trunks). Each model draws its lean, small ones being the most likely
+    /// ([`lean_share`]), its direction and its bend.
+    #[serde(default, skip_serializing_if = "is_default_trunk_lean_deg")]
+    pub trunk_lean_deg: f64,
     /// Branched, spreading and layered crowns: different models of one height (two plants of a height may differ).
     #[serde(
         default = "default_variants",
@@ -245,6 +260,22 @@ fn is_default_crown_low(v: &f64) -> bool {
     *v == default_crown_low()
 }
 
+fn default_limb_rise() -> f64 {
+    0.4
+}
+
+fn is_default_limb_rise(v: &f64) -> bool {
+    *v == default_limb_rise()
+}
+
+fn is_default_crown_bump(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_default_trunk_lean_deg(v: &f64) -> bool {
+    *v == 0.0
+}
+
 fn default_variants() -> i32 {
     4
 }
@@ -278,6 +309,9 @@ pub mod bounds {
     pub const BRANCH_MIN: RangeInclusive<i32> = 0..=24;
     pub const BRANCH_MAX: RangeInclusive<i32> = 0..=24;
     pub const CROWN_LOW: RangeInclusive<f64> = 0.3..=1.0;
+    pub const LIMB_RISE: RangeInclusive<f64> = 0.0..=2.0;
+    pub const CROWN_BUMP: RangeInclusive<f64> = 0.0..=4.0;
+    pub const TRUNK_LEAN_DEG: RangeInclusive<f64> = 0.0..=75.0;
     pub const VARIANTS: RangeInclusive<i32> = 1..=16;
     pub const BRANCH_CROWN: RangeInclusive<f64> = 0.1..=1.5;
 }
@@ -309,6 +343,13 @@ impl Species {
         range("tuft_density", self.tuft_density, bounds::TUFT_DENSITY)?;
         range("clump_size", self.clump_size, bounds::CLUMP_SIZE)?;
         range("crown_low", self.crown_low, bounds::CROWN_LOW)?;
+        range("limb_rise", self.limb_rise, bounds::LIMB_RISE)?;
+        range("crown_bump", self.crown_bump, bounds::CROWN_BUMP)?;
+        range(
+            "trunk_lean_deg",
+            self.trunk_lean_deg,
+            bounds::TRUNK_LEAN_DEG,
+        )?;
         range("branch_crown", self.branch_crown, bounds::BRANCH_CROWN)?;
         for (name, v, r) in [
             ("trunk_width", self.trunk_width, bounds::TRUNK_WIDTH),
@@ -361,6 +402,9 @@ pub fn default_species() -> Vec<Species> {
             branch_crown: default_branch_crown(),
             variants: default_variants(),
             crown_low: default_crown_low(),
+            limb_rise: default_limb_rise(),
+            crown_bump: 0.0,
+            trunk_lean_deg: 0.0,
             log: "spruce_log".into(),
             leaves: Some("spruce_leaves".into()),
         },
@@ -383,6 +427,9 @@ pub fn default_species() -> Vec<Species> {
             branch_crown: default_branch_crown(),
             variants: default_variants(),
             crown_low: default_crown_low(),
+            limb_rise: default_limb_rise(),
+            crown_bump: 0.0,
+            trunk_lean_deg: 0.0,
             log: "cactus".into(),
             leaves: None,
         },
@@ -953,6 +1000,13 @@ fn build_branched(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<M
         .collect()
 }
 
+/// Lean of a trunk, share of the largest, for two draws in `[0, 1)`: half of a normal law centred
+/// on 0 (Box–Muller), whose standard deviation is a quarter of the largest lean.
+fn lean_share(u: f64, v: f64) -> f64 {
+    let normal = (-2.0 * (1.0 - u).det_ln()).sqrt() * (std::f64::consts::TAU * v).det_cos();
+    (0.25 * normal.abs()).min(1.0)
+}
+
 /// The spreading model of `s` at `height`, variant `v` of `n` (see [`Shape::Spreading`]).
 fn build_spreading(
     s: &Species,
@@ -1007,8 +1061,13 @@ fn build_spreading(
     let v = 0.7 * r;
     // The fork, and the dome on which the clumps' centres lie: `y0` at its rim, `y1` at its top.
     let fork = (s.trunk_share * hf).max(1.0).min((top - 1.0).max(0.0));
+    // A leaning trunk keeps its length: the fork and the crown come down, and aside by `shift`.
+    let lean = s.trunk_lean_deg * lean_share(draw(19, 0, 0, 0), draw(19, 1, 0, 0));
+    let (sin, cos) = lean.to_radians().det_sin_cos();
+    let (shift, drop) = (fork * sin, (fork * (1.0 - cos)).min((fork - 1.0).max(0.0)));
+    let (fork, top) = (fork - drop, top - drop);
     let rim = (radius - r).max(1.0);
-    let y0 = fork + 0.4 * rim;
+    let y0 = fork + s.limb_rise * rim;
     let y1 = (top - v).max(y0);
     let trunk_top = (y1.round() as i32).clamp(0, (height - 1).max(0));
     // A wide trunk gets thinner above the fork.
@@ -1148,13 +1207,18 @@ fn build_spreading(
             let under = 0.4 * ev;
             let (nr, nv) = (er.ceil() as i32, ev.ceil() as i32);
             let (bx, by, bz) = (cx.round() as i32, cy.round() as i32, cz.round() as i32);
-            for dy in by - nv..=by + nv {
+            for dy in by - nv..=by + nv + s.crown_bump.ceil() as i32 {
                 for dz in bz - nr..=bz + nr {
                     for dx in bx - nr..=bx + nr {
+                        // Bumps: the columns rise unevenly, by groups of 2 × 2.
+                        let bump = 0.7 * draw(18, dx.div_euclid(2), 0, dz.div_euclid(2))
+                            + 0.3 * draw(18, dx, 1, dz);
+                        let over = ev + s.crown_bump * bump;
                         let d = ((f64::from(dx) - cx).powi(2) + (f64::from(dz) - cz).powi(2))
                             / (er * er)
-                            + ((f64::from(dy) - cy) / if f64::from(dy) < cy { under } else { ev })
-                                .powi(2);
+                            + ((f64::from(dy) - cy)
+                                / if f64::from(dy) < cy { under } else { over })
+                            .powi(2);
                         // Ragged edge, fixed per model; no leaf on the ground.
                         if dy < 1 || d > 1.0 || (d > 0.6 && draw(17, dx, dy, dz) < 0.3) {
                             continue;
@@ -1164,6 +1228,46 @@ fn build_spreading(
                 }
             }
         }
+    }
+    // Leaning trunk: each layer of the plant slides sideways, more and more up to the fork, then
+    // the same amount. Where the trunk steps aside, logs fill the step.
+    if shift > 0.0 {
+        let last = fork.floor().max(1.0);
+        let bend = 0.7 + 1.1 * draw(20, 0, 0, 0);
+        let sway = 0.6 * shift * (draw(21, 0, 0, 0) - 0.5);
+        let (sin, cos) = (TAU * draw(22, 0, 0, 0)).det_sin_cos();
+        let slide = |dy: i32| -> (i32, i32) {
+            // The foot and its roots stay in place.
+            let t = (f64::from(dy - 1) / last).clamp(0.0, 1.0);
+            let along = shift * t.det_powf(bend);
+            let across = sway * (0.5 * TAU * t).det_sin_cos().0;
+            (
+                (along * cos - across * sin).round() as i32,
+                (along * sin + across * cos).round() as i32,
+            )
+        };
+        let mut leaning: BTreeMap<(i32, i32, i32), Part> = BTreeMap::new();
+        for ((x, y, z), part) in cells {
+            let (ox, oz) = slide(y);
+            leaning.insert((x + ox, y, z + oz), part);
+        }
+        for dy in 1..=trunk_top {
+            let ((mut ox, mut oz), to) = (slide(dy - 1), slide(dy));
+            let side = side(dy);
+            while (ox, oz) != to {
+                for dz in 0..side {
+                    for dx in 0..side {
+                        leaning.insert((dx + ox, dy, dz + oz), Part::Log);
+                    }
+                }
+                if ox != to.0 {
+                    ox += (to.0 - ox).signum();
+                } else {
+                    oz += (to.1 - oz).signum();
+                }
+            }
+        }
+        cells = leaning;
     }
     cells
         .into_iter()
@@ -1636,6 +1740,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn steep_limbs_show_under_a_high_bumpy_crown_and_some_trunks_lean() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Spreading;
+        (s.height_m, s.crown_radius_m, s.trunk_share) = (16.0, 6.5, 0.5);
+        (s.clump_size, s.crown_low) = (0.35, 0.9);
+        let b = Blocks::builtin();
+        let flat = SpeciesModels::new(&s, &b).expect("valid species");
+        (s.limb_rise, s.crown_bump) = (0.9, 2.0);
+        let straight = SpeciesModels::new(&s, &b).expect("valid species");
+        s.trunk_lean_deg = 75.0;
+        let steep = SpeciesModels::new(&s, &b).expect("valid species");
+        for h in 11..=21 {
+            for v in 0..4 {
+                let low = |m: &SpeciesModels| {
+                    let leaves = m.model(h, v).iter().filter(|q| q.3 == Part::Leaves);
+                    leaves.map(|q| q.1).min().unwrap()
+                };
+                assert!(low(&straight) > low(&flat), "height {h}, variant {v}");
+                assert!(f64::from(low(&straight)) > 0.5 * f64::from(h));
+                let logs: std::collections::BTreeSet<_> = steep
+                    .model(h, v)
+                    .iter()
+                    .filter(|q| q.3 == Part::Log)
+                    .map(|q| (q.0, q.1, q.2))
+                    .collect();
+                let mut seen = std::collections::BTreeSet::from([(0, 0, 0)]);
+                let mut todo = vec![(0, 0, 0)];
+                while let Some((x, y, z)) = todo.pop() {
+                    for q in &logs {
+                        let d = [q.0 - x, q.1 - y, q.2 - z].map(i32::abs);
+                        if d.iter().all(|&v| v <= 1)
+                            && d.iter().sum::<i32>() <= 2
+                            && seen.insert(*q)
+                        {
+                            todo.push(*q);
+                        }
+                    }
+                }
+                assert_eq!(seen, logs, "height {h}, variant {v}: floating wood");
+            }
+        }
+        assert_ne!(steep.models, straight.models);
+    }
+
+    #[test]
+    fn large_leans_are_rare() {
+        let mut bins = [0; 6];
+        for k in 0..10_000 {
+            let x = lean_share(unit(mix64(k)), unit(mix64(!k)));
+            assert!((0.0..=1.0).contains(&x));
+            bins[(x * 5.0) as usize] += 1;
+        }
+        // Per fifth of the largest lean: always fewer; 58 % in the first, 0.1 % in the last.
+        assert!(bins.windows(2).all(|w| w[0] > w[1]), "{bins:?}");
+        assert!(
+            (5_500..6_000).contains(&bins[0]) && bins[4] + bins[5] < 40,
+            "{bins:?}"
+        );
     }
 
     #[test]

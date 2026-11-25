@@ -152,6 +152,33 @@ pub const NUM_FIELDS: &[NumField] = &[
         set: |s, v| s.crown_low = v,
     },
     NumField {
+        key: "limb_rise",
+        label: "Montée des branches",
+        range: bounds::LIMB_RISE,
+        speed: 0.005,
+        integer: false,
+        get: |s| s.limb_rise,
+        set: |s, v| s.limb_rise = v,
+    },
+    NumField {
+        key: "crown_bump",
+        label: "Bosses du dessus",
+        range: bounds::CROWN_BUMP,
+        speed: 0.02,
+        integer: false,
+        get: |s| s.crown_bump,
+        set: |s, v| s.crown_bump = v,
+    },
+    NumField {
+        key: "trunk_lean_deg",
+        label: "Penché max. (°)",
+        range: bounds::TRUNK_LEAN_DEG,
+        speed: 0.25,
+        integer: false,
+        get: |s| s.trunk_lean_deg,
+        set: |s, v| s.trunk_lean_deg = v,
+    },
+    NumField {
         key: "variants",
         label: "Variantes par hauteur",
         range: whole(bounds::VARIANTS),
@@ -173,7 +200,7 @@ pub fn used(key: &str, shape: Shape) -> bool {
             matches!(shape, Shape::Branched | Shape::Spreading | Shape::Layered)
         }
         "branch_crown" => shape == Shape::Branched,
-        "crown_low" => shape == Shape::Spreading,
+        "crown_low" | "limb_rise" | "crown_bump" | "trunk_lean_deg" => shape == Shape::Spreading,
         _ => true,
     }
 }

@@ -76,6 +76,27 @@ branch_max = 8
 log = "pine_log"
 leaves = "pine_leaves"
 
+[[voxel.species]]
+name = "stone_pine"
+shape = "spreading"
+ground = "soil"
+height_m = 18.0
+size_jitter = 0.3
+trunk_share = 0.55
+crown_radius_m = 6.5
+apex_share = 0.0
+trunk_width = 1
+clump_size = 0.35
+branch_min = 3
+branch_max = 4
+crown_low = 0.9
+limb_rise = 0.8
+crown_bump = 2.0
+trunk_lean_deg = 75.0
+variants = 8
+log = "stone_pine_log"
+leaves = "stone_pine_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
@@ -99,7 +120,7 @@ plants = ["spruce", "birch", "oak"]
 [[voxel.vegetation]]
 biome = "mediterranean"
 density = 0.09
-plants = ["spruce"]
+plants = ["spruce", "stone_pine"]
 
 [[voxel.vegetation]]
 biome = "steppe"

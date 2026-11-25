@@ -53,3 +53,22 @@ density = 200.0
 top = "oak_leaves"
 side = "oak_leaves"
 bottom = "oak_leaves"
+
+# Stone pine (vegetation step 5). TODO: no texture of its own yet, the oak's stand in; once
+# stone_pine_log, stone_pine_log_end and stone_pine_leaves exist, remove the faces.
+[[block]]
+name = "stone_pine_log"
+color = [96, 76, 54]
+top = "oak_log_end"
+side = "oak_log"
+bottom = "oak_log_end"
+
+[[block]]
+name = "stone_pine_leaves"
+color = [42, 96, 50]
+render = "cutout"
+tint = { fixed = [40, 70, 42] }
+density = 200.0
+top = "oak_leaves"
+side = "oak_leaves"
+bottom = "oak_leaves"
