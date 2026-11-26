@@ -154,8 +154,9 @@ impl WorldView {
 
     /// Blocks changed in chunk `(cx, cy, cz)`, edit number `lsn`: applied to the column held
     /// (like the client's mirror); a column on its way is asked again when it arrives. Below a
-    /// column's chunks the column is dropped and asked again (the server's rebuilt column
-    /// covers the edited chunk; the client's mirror would wrongly add air there).
+    /// column's chunks, or in its lowest one, the column is dropped and asked again (the
+    /// server's rebuilt column covers the edited chunk and the one under it; the client's
+    /// mirror would wrongly add air there).
     pub fn blocks(&mut self, chunk: [i32; 3], lsn: u64, changes: &[(u16, u16)]) {
         let k = wrap_column(chunk[0], chunk[2]);
         if let Some(p) = self.pending.get_mut(&k) {
@@ -169,7 +170,7 @@ impl WorldView {
         if lsn <= c.version {
             return;
         }
-        if chunk[1] < c.cy_min {
+        if chunk[1] <= c.cy_min {
             self.held.remove(&k);
             self.request(k);
             return;

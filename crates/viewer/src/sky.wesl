@@ -135,7 +135,7 @@ fn finish(col: vec3<f32>) -> vec4<f32> {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let d = normalize(in.world_position.xyz - view.world_position.xyz);
     let e = sky.sun.w;
-    let air = Air(sky.sun.xyz, e, sky.sun_geo.w, sky.cam.z, sky.cam.w, sky.cam.x, sky.cam.y);
+    let air = Air(sky.sun.xyz, e, sky.sun_geo.w, sky.cam.z, sky.cam.w, sky.cam.x, sky.cam.y, sky.time.x, sky.time.y, sky.seam);
     let day_k = smoothstep(-2.0 * DEG, 15.0 * DEG, e);
     var col = atmosphere(air, d, ground_tex, ground_smp);
     // The planet hides the sun, the Moon and the aurorae below the limb.

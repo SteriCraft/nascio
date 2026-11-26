@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use nascio_client::player::{Controls, Player, PlayerEvent};
 use nascio_client::{Connection, Event, Mirror, connect};
+use nascio_core::consts::CHUNK_SIZE;
 use nascio_core::coords::BlockPos;
 use nascio_core::torus;
 use nascio_physics::Shapes;
@@ -356,4 +357,56 @@ async fn a_blocked_spawn_point_is_drawn_again() {
     c.c.close();
     server.shutdown().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_digs_below_the_range_of_its_column() {
+    let world = world();
+    let dir = std::env::temp_dir().join(format!("nascio-journey-dig-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let server = RunningServer::start(&world, config(Some([0.0, 0.0])), &dir).unwrap();
+    let mut a = Client::new(&server, "digger").await;
+    a.run_until(10_000, Controls::default(), |c| {
+        c.player.state().on_ground && !c.player.blocked()
+    })
+    .await;
+    assert!(server.shared.god("digger", true));
+    let start = a.player.state().pos;
+    let c = BlockPos::new(start[0] as i32, 0, start[2] as i32).chunk();
+    let bottom = a.mirror.get(c.cx, c.cz).unwrap().cy_min * CHUNK_SIZE;
+
+    // A shaft under the feet, cell after cell, down past the column's first range: each
+    // column asked again comes deeper, and the player falls on.
+    let target = f64::from(bottom - 3);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    for _ in 0..200 {
+        let p = a.player.state().pos;
+        if p[1] < target || Instant::now() > deadline {
+            break;
+        }
+        let y = p[1].floor() as i32 - 1;
+        let cells = |v: f64| (v - 0.4).floor() as i32..=(v + 0.4).floor() as i32;
+        for x in cells(p[0]) {
+            for z in cells(p[2]) {
+                let b = a.mirror.block(BlockPos::new(x, y, z));
+                if b.is_some_and(|b| b != 0) {
+                    a.edit([x, y, z], 0).await.expect("dug");
+                }
+            }
+        }
+        a.run_until(5_000, Controls::default(), |c| {
+            c.player.state().on_ground && !c.player.blocked() && c.player.state().pos[1] < p[1]
+        })
+        .await;
+    }
+    let p = a.player.state().pos;
+    let col = a.mirror.get(c.cx, c.cz).unwrap();
+    eprintln!(
+        "dig: from {:.1} to {:.1}, first bottom {bottom}, now {}",
+        start[1],
+        p[1],
+        col.cy_min * CHUNK_SIZE
+    );
+    assert!(p[1] < target, "stuck at {p:?} (first bottom {bottom})");
+    assert!(col.cy_min * CHUNK_SIZE < bottom, "the column came deeper");
 }

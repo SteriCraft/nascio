@@ -11,6 +11,11 @@
 //! cells become unknown, the batches wait) and asked again ([`Mirror::take_resends`]:
 //! `ClientMsg::Resend`); the server's new column covers the edited chunk.
 //!
+//! A batch in the lowest chunk of a column (digging down to the server's range) is applied,
+//! and the column is asked again while kept: the server's new column also holds the chunks
+//! around every edited one (`touched_ys`), so the player can dig on. Until it comes, the
+//! batches are also kept to be applied to it.
+//!
 //! The player's own edits show at once: they are kept over the columns ([`PendingEdits`])
 //! until the server confirms or refuses them, and every read ([`Mirror::block`], meshing,
 //! the predicted physics) sees them.
@@ -52,6 +57,11 @@ fn below(c: &Column, b: &Batch) -> bool {
     b.lsn > c.version && b.cy < c.cy_min
 }
 
+/// A batch newer than the column falls in its lowest chunk: the cells under it are unknown.
+fn at_bottom(c: &Column, b: &Batch) -> bool {
+    b.lsn > c.version && b.cy == c.cy_min
+}
+
 fn key(cx: i32, cz: i32) -> (i32, i32) {
     (
         cx.rem_euclid(CHUNKS_PER_AXIS),
@@ -62,21 +72,32 @@ fn key(cx: i32, cz: i32) -> (i32, i32) {
 impl Mirror {
     /// A column arrived: replaces the one held and applies the batches newer than it.
     /// A column older than a batch below its chunks is not kept: the batches wait, and the
-    /// column is asked again (unless it already is).
+    /// column is asked again (unless it already is). One older than a batch in its lowest
+    /// chunk is kept and asked again, the newer batches kept for the next one.
     pub fn column(&mut self, mut c: Column) {
         let k = key(c.cx, c.cz);
-        if let Some(batches) = self.waiting.get(&k) {
-            if batches.iter().any(|b| below(&c, b)) {
-                self.columns.remove(&k);
-                self.ask(k);
-                return;
-            }
-            for b in self.waiting.remove(&k).unwrap_or_default() {
-                apply(&mut c, &b);
-            }
+        if self
+            .waiting
+            .get(&k)
+            .is_some_and(|batches| batches.iter().any(|b| below(&c, b)))
+        {
+            self.columns.remove(&k);
+            self.ask(k);
+            return;
         }
         self.asked.remove(&k);
+        let batches = self.waiting.remove(&k).unwrap_or_default();
+        let deeper = batches.iter().any(|b| at_bottom(&c, b));
+        let version = c.version;
+        for b in &batches {
+            apply(&mut c, b);
+        }
         self.columns.insert(k, c);
+        if deeper {
+            let newer = batches.into_iter().filter(|b| b.lsn > version).collect();
+            self.waiting.insert(k, newer);
+            self.ask(k);
+        }
     }
 
     fn ask(&mut self, k: (i32, i32)) {
@@ -113,7 +134,15 @@ impl Mirror {
                 self.waiting.entry(k).or_default().push(b);
                 self.ask(k);
             }
-            Some(c) => apply(c, &b),
+            Some(c) => {
+                let deeper = at_bottom(c, &b);
+                apply(c, &b);
+                // Asked again (kept meanwhile): the batch is also for the column to come.
+                if deeper || self.asked.contains(&k) {
+                    self.waiting.entry(k).or_default().push(b);
+                    self.ask(k);
+                }
+            }
             None => self.waiting.entry(k).or_default().push(b),
         }
         if fresh {
@@ -546,9 +575,43 @@ mod tests {
             Some(2),
             "the later batch applied"
         );
-        // An edit at or above the column's chunks is applied as before.
+        // An edit above the column's lowest chunk is applied as before.
         m.blocks([0, 3, 0], 8, vec![(0, 2)]);
         assert!(m.has(0, 0) && m.take_resends().is_empty());
         assert_eq!(m.block(BlockPos::new(0, 96, 0)), Some(2));
+    }
+
+    #[test]
+    fn an_edit_in_the_lowest_chunk_keeps_the_column_and_asks_a_deeper_one() {
+        let mut m = Mirror::default();
+        m.column(col(0, 5));
+        // Dug in chunk 0, the lowest: applied, the column kept and asked again.
+        m.blocks([0, 0, 0], 6, vec![(0, 0)]);
+        assert_eq!(m.block(BlockPos::new(0, 0, 0)), Some(0));
+        assert_eq!(m.block(BlockPos::new(0, -1, 0)), None, "unknown under it");
+        assert_eq!(m.take_resends(), vec![[0, 0]]);
+        // A later batch, then an old column built before both: they are applied to it, and
+        // the column is asked again (not twice for the batch).
+        m.blocks([0, 0, 0], 7, vec![(1, 2)]);
+        assert!(m.take_resends().is_empty(), "already asked");
+        m.column(col(0, 5));
+        assert_eq!(m.block(BlockPos::new(0, 0, 0)), Some(0));
+        assert_eq!(m.block(BlockPos::new(1, 0, 0)), Some(2));
+        assert_eq!(m.take_resends(), vec![[0, 0]]);
+        // The server's new column holds the chunk under the edited one; the batch it lacks
+        // (7) is applied to it.
+        let mut fresh = col(0, 6);
+        fresh.cy_min = -1;
+        fresh.chunks.insert(0, Chunk::filled(1));
+        fresh.chunks[1].set(local_of(0), 0);
+        m.column(fresh);
+        assert_eq!(m.block(BlockPos::new(0, 0, 0)), Some(0));
+        assert_eq!(m.block(BlockPos::new(0, -1, 0)), Some(1), "known under it");
+        assert_eq!(m.block(BlockPos::new(1, 0, 0)), Some(2));
+        assert!(m.take_resends().is_empty());
+        // Done: later batches are applied without asking.
+        m.blocks([0, 0, 0], 8, vec![(2, 2)]);
+        assert!(m.take_resends().is_empty());
+        assert_eq!(m.block(BlockPos::new(2, 0, 0)), Some(2));
     }
 }

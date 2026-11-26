@@ -318,6 +318,23 @@ async fn edits_arrivals_and_flight() {
             .shared
             .teleport("nobody", 1.0, 1.0, None, Asker::Console)
     );
+    // From high up, the fall ends on the ground (not through it).
+    let sh = &server.shared;
+    assert!(sh.teleport("unlucky", 300.5, 400.5, None, Asker::Console));
+    let ServerMsg::Teleported { pos: ground } =
+        c.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(sh.teleport("unlucky", 300.5, 400.5, Some(1_500.0), Asker::Console));
+    c.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await;
+    c.run(25_000, Input::default()).await;
+    let landed = c.state.unwrap();
+    assert!(
+        (landed.pos[1] - ground[1]).abs() < 1.0 && landed.on_ground,
+        "ground {ground:?}, landed {:?}",
+        landed.pos
+    );
 
     let stats = server.stats.lock().unwrap().clone();
     assert_eq!(stats.deaths, 0);

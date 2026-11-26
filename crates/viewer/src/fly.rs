@@ -993,6 +993,32 @@ pub struct HudState {
     /// The debug panel is shown (F3).
     pub shown: bool,
     pub teleport: (String, String),
+    /// Camera position at the previous frame, and the measured speed (m/s, smoothed).
+    pub last_pos: Option<WorldPos>,
+    pub speed: f64,
+}
+
+/// Smoothing time of the speed shown, s.
+const SPEED_SMOOTHING_S: f64 = 0.25;
+
+impl HudState {
+    /// Measures the camera's speed from its motion since the previous frame (`dt` s), on the
+    /// torus.
+    fn measure(&mut self, p: WorldPos, dt: f64) {
+        if let Some(q) = self.last_pos
+            && dt > 0.0
+        {
+            let d = [
+                nascio_core::torus::delta_f64(q.x, p.x),
+                p.y - q.y,
+                nascio_core::torus::delta_f64(q.z, p.z),
+            ];
+            let v = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() / dt;
+            let k = 1.0 - (-dt / SPEED_SMOOTHING_S).exp();
+            self.speed += (v - self.speed) * k;
+        }
+        self.last_pos = Some(p);
+    }
 }
 
 impl Default for HudState {
@@ -1000,6 +1026,8 @@ impl Default for HudState {
         Self {
             shown: false,
             teleport: ("50000".into(), "50000".into()),
+            last_pos: None,
+            speed: 0.0,
         }
     }
 }
@@ -1020,9 +1048,12 @@ pub fn hud(
     info: Res<WorldInfo>,
     sky: Res<crate::sky::SkyState>,
     climate: Option<Res<crate::sky::ClimateMaps>>,
+    time: Res<Time<Real>>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     let p = cam.pos;
+    hud.measure(p, time.delta_secs_f64());
+    let speed = hud.speed;
     let avg = stats.average();
     // Ground under the camera: the local terrain, or the blocks the server sent.
     let surface = match (&remote, &terrain) {
@@ -1054,7 +1085,7 @@ pub fn hud(
                         "ground {h:7.1} m   heading {:5.1}°",
                         cam.yaw.to_degrees()
                     ));
-                    ui.monospace(format!("speed {:7.1} m/s (wheel)", cam.speed));
+                    ui.monospace(format!("speed {speed:7.1} m/s"));
                     ui.monospace(format!("ground block {block}"));
                 }
                 None => {
@@ -1062,7 +1093,7 @@ pub fn hud(
                         "ground   (not loaded)   heading {:5.1}°",
                         cam.yaw.to_degrees()
                     ));
-                    ui.monospace(format!("speed {:7.1} m/s (wheel)", cam.speed));
+                    ui.monospace(format!("speed {speed:7.1} m/s"));
                 }
             }
             ui.separator();

@@ -7,6 +7,12 @@
 //
 // One module imported by sky.wesl and curvature.wesl, so they cannot drift apart (audit R2);
 // the ground texture is bound by each shader and passed in.
+//
+// The far ground is lit by the sun of the point it shows (`local_sun`, as the relief), and
+// the haze over a distant point by the sun there: the day side shows wherever it is day, up
+// to the edge of the displayed world.
+import nascio_viewer::sun::local_sun;
+
 const AIR_H: f32 = 8000.0;
 // Optical depth of the vertical column of air at sea level.
 const AIR_TAU: f32 = 0.3;
@@ -38,6 +44,11 @@ struct Air {
     // Camera world x and z (m, wrapped).
     wx: f32,
     wz: f32,
+    // Hour angle at the camera and declination δ(N) (rad).
+    hour: f32,
+    dec: f32,
+    // S_FADE, S_DARK, S_LIGHT, S_CLEAR (m), as `local_sun` takes them.
+    seam: vec4<f32>,
 }
 
 fn air_density(h: f32) -> f32 {
@@ -69,14 +80,19 @@ fn air_cloud(a: Air) -> f32 {
 
 // Colour of opaque air towards `d`; `up` from 0 (horizontal) to 1 (zenith).
 fn air_colour(a: Air, d: vec3<f32>, up: f32) -> vec3<f32> {
-    let night_k = smoothstep(-18.0 * AIR_DEG, -4.0 * AIR_DEG, a.e);
-    let day_k = smoothstep(-2.0 * AIR_DEG, 15.0 * AIR_DEG, a.e);
+    return air_colour_lit(a, d, up, a.e, a.sun);
+}
+
+// Colour of opaque air towards `d` lit by a sun of elevation `e` (rad), towards `sun`.
+fn air_colour_lit(a: Air, d: vec3<f32>, up: f32, e: f32, sun: vec3<f32>) -> vec3<f32> {
+    let night_k = smoothstep(-18.0 * AIR_DEG, -4.0 * AIR_DEG, e);
+    let day_k = smoothstep(-2.0 * AIR_DEG, 15.0 * AIR_DEG, e);
     let zen = mix(mix(vec3<f32>(0.002, 0.003, 0.009), vec3<f32>(0.05, 0.07, 0.2), night_k),
                   vec3<f32>(0.15, 0.32, 0.72), day_k);
     var hor = mix(mix(vec3<f32>(0.006, 0.008, 0.018), vec3<f32>(0.3, 0.25, 0.3), night_k),
                   vec3<f32>(0.62, 0.74, 0.9), day_k);
     // Twilight glow on the sun's side.
-    let sun_side = max(dot(normalize(d.xz + vec2<f32>(1e-6)), normalize(a.sun.xz + vec2<f32>(1e-6))), 0.0);
+    let sun_side = max(dot(normalize(d.xz + vec2<f32>(1e-6)), normalize(sun.xz + vec2<f32>(1e-6))), 0.0);
     hor = mix(hor, vec3<f32>(0.95, 0.48, 0.22), night_k * (1.0 - day_k) * pow(sun_side, 3.0));
     let height = pow(clamp(up, 0.0, 1.0), 0.45);
     var col = mix(hor, zen, height);
@@ -84,20 +100,37 @@ fn air_colour(a: Air, d: vec3<f32>, up: f32) -> vec3<f32> {
     let saturation = mix(AIR_SATURATION, AIR_SATURATION_ZENITH, height);
     col = max(vec3<f32>(lum) + (col - vec3<f32>(lum)) * saturation, vec3<f32>(0.0)) * AIR_GAIN;
     // Overcast: grey, lit by the diffuse light of e_vis (§2.7: grey day, black night).
-    let sky_light = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, a.e);
+    let sky_light = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, e);
     let grey = vec3<f32>(0.5, 0.52, 0.56) * (0.012 + 0.988 * sky_light);
     return mix(col, grey, air_cloud(a));
 }
 
+// Seam distances that switch the seam's twilight band off: the band hides the flip of the
+// sun's direction across the seam (shadows, glints, the disc), which only shows near the
+// camera; the sun's height is continuous there (permanent equinox), so a far ground lit by
+// the height alone needs no band (seen from afar, the band was a thin dark stripe).
+fn air_seam_without_band(seam: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(seam.x, -2.0, -1.0, seam.w);
+}
+
+// The sun `x` m away (horizontally) along `d`, without the seam band: elevation in `.w`
+// (rad), direction in `.xyz`.
+fn air_sun_at(a: Air, d: vec3<f32>, x: f32) -> vec4<f32> {
+    let dir = d.xz / max(length(d.xz), 1e-5);
+    let s = local_sun(dir.x * x, a.wz + dir.y * x, a.hour, a.dec, air_seam_without_band(a.seam));
+    return vec4<f32>(s.dir, s.e_vis);
+}
+
 // The ground seen beyond the relief meshes, `x` m away (horizontally) along `d`: the colour
-// of the world's surface (`ground_tex`, bound by each shader), lit by the sun at the camera.
-fn air_ground(a: Air, d: vec3<f32>, x: f32, ground_tex: texture_2d<f32>, ground_smp: sampler) -> vec3<f32> {
+// of the world's surface (`ground_tex`, bound by each shader), lit by the sun of that point
+// (`sun`, from `air_sun_at`).
+fn air_ground(a: Air, d: vec3<f32>, x: f32, sun: vec4<f32>, ground_tex: texture_2d<f32>, ground_smp: sampler) -> vec3<f32> {
     let dir = d.xz / max(length(d.xz), 1e-5);
     let p = vec2<f32>(a.wx, a.wz) + dir * x;
     let albedo = textureSampleLevel(ground_tex, ground_smp, p / AIR_WORLD, 0.0).rgb;
     let base = mix(albedo, AIR_FAR_ALBEDO, smoothstep(0.4 * AIR_WORLD, 0.5 * AIR_WORLD, x));
-    let sky = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, a.e);
-    let direct = smoothstep(0.0, 10.0 * AIR_DEG, a.e) * max(a.sun.y, 0.0);
+    let sky = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, sun.w);
+    let direct = smoothstep(0.0, 10.0 * AIR_DEG, sun.w) * max(sun.y, 0.0);
     return base * (0.02 + 0.2 * sky + 0.9 * direct * (1.0 - 0.8 * air_cloud(a)));
 }
 
@@ -122,12 +155,14 @@ fn air_below_limb(a: Air, d: vec3<f32>) -> bool {
     return air_ground_hit(a, d.y / max(length(d.xz), 1e-5)) >= 0.0;
 }
 
-// Haze added to `colour` seen at `len` m (displayed) along `d`, at world height `hf`.
-fn air_haze(a: Air, d: vec3<f32>, len: f32, hf: f32, colour: vec3<f32>) -> vec3<f32> {
+// Haze added to `colour` seen at `len` m (displayed) along `d`, at world height `hf`; the
+// haze is lit by the sun of the point seen (`sun`: direction in `.xyz`, elevation in `.w`):
+// most of it lies far away, where a distant day side is lit.
+fn air_haze(a: Air, d: vec3<f32>, len: f32, hf: f32, sun: vec4<f32>, colour: vec3<f32>) -> vec3<f32> {
     let tau = AIR_TAU * air_mean_density(a.h, hf) * len / AIR_H;
     let full = 1.0 - exp(-AIR_TAU * air_horizontal_mass(a.k));
     let haze = min((1.0 - exp(-tau)) / full, 1.2);
-    return colour * exp(-tau) + air_colour(a, d, max(d.y, 0.0)) * haze;
+    return colour * exp(-tau) + air_colour_lit(a, d, max(d.y, 0.0), sun.w, sun.xyz) * haze;
 }
 
 // Colour of the sky (or of the far ground) towards `d`, without the sun, Moon and aurorae.
@@ -138,7 +173,9 @@ fn atmosphere(a: Air, d: vec3<f32>, ground_tex: texture_2d<f32>, ground_smp: sam
     let m0 = air_horizontal_mass(a.k);
     let x_hit = air_ground_hit(a, t);
     if x_hit >= 0.0 {
-        return air_haze(a, d, x_hit * sqrt(1.0 + t * t), 0.0, air_ground(a, d, x_hit, ground_tex, ground_smp));
+        let sun = air_sun_at(a, d, x_hit);
+        let ground = air_ground(a, d, x_hit, sun, ground_tex, ground_smp);
+        return air_haze(a, d, x_hit * sqrt(1.0 + t * t), 0.0, sun, ground);
     }
     var tau: f32;
     var tau_ref: f32;

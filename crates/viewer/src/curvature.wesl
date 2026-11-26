@@ -29,7 +29,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, main_pass_post_lighting_processing},
     shadows,
 };
-import nascio_viewer::atmosphere::{Air, air_haze, atmosphere};
+import nascio_viewer::atmosphere::{Air, air_haze, air_seam_without_band, atmosphere};
 import nascio_viewer::sun::{LocalSun, local_sun};
 
 struct Curved {
@@ -160,7 +160,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let rel = in.world_position.xz - curved.drop.yw;
     let wx = curved.sun.x + rel.x;
     let wz = curved.sun.y + rel.y;
-    let sun = local_sun(rel.x, wz, curved.sun.z, curved.sun.w, curved.seam);
+    var sun = local_sun(rel.x, wz, curved.sun.z, curved.sun.w, curved.seam);
+    // The seam band fades out with the distance, before the edge of the relief: the far ground
+    // has none (see `air_seam_without_band`).
+    let band_off = smoothstep(0.5 * curved.haze.y, curved.haze.y, length(rel));
+    if band_off > 0.0 && sun.s < curved.seam.z {
+        let free = local_sun(rel.x, wz, curved.sun.z, curved.sun.w, air_seam_without_band(curved.seam));
+        sun.e_vis = mix(sun.e_vis, free.e_vis, band_off);
+        sun.dir = normalize(mix(sun.dir, free.dir, band_off));
+    }
 
     let climate = textureSample(climate_tex, climate_smp, vec2<f32>(wx, wz) / WORLD);
     let c_min = 1.0 - smoothstep(curved.seam.z, curved.seam.w, sun.s);
@@ -205,16 +213,23 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         color += sun_color * glint * 2.0 + sky_color * sky * fresnel * 0.3;
     }
 
-    // Haze, then the far edge of the relief fades into the sky dome: the same air (no seam
-    // between the relief, the curvature of the planet and the sky).
+    // Haze, then the far edge of the relief fades into the far ground of the sky dome (the
+    // same air: no seam between the relief and the curvature of the planet). Where the dome
+    // shows the sky behind (a mountain above the horizon), the relief stays opaque, hazed by
+    // its distance: fading it there would let the sky show through the mountains.
     let to_frag = in.world_position.xyz - curved.drop.yzw;
     let len = length(to_frag);
     let d = to_frag / max(len, 1e-3);
-    let air = Air(curved.air.xyz, curved.air.w, curved.haze.x, curved.snow.x, curved.drop.x, curved.sun.x, curved.sun.y);
-    color = air_haze(air, d, len, hf, color);
+    let air = Air(curved.air.xyz, curved.air.w, curved.haze.x, curved.snow.x, curved.drop.x, curved.sun.x, curved.sun.y, curved.sun.z, curved.sun.w, curved.seam);
+    color = air_haze(air, d, len, hf, vec4<f32>(sun.dir, sun.e_vis), color);
     let edge = smoothstep(curved.haze.y, curved.haze.z, length(rel));
     if edge > 0.0 {
-        color = mix(color, atmosphere(air, d, ground_tex, ground_smp), edge);
+        let t = d.y / max(length(d.xz), 1e-5);
+        let dip = sqrt(4.0 * max(air.k, 0.0) * max(air.h, 0.0));
+        let ground_behind = 1.0 - smoothstep(-dip - 0.002, -dip + 0.002, t);
+        if ground_behind > 0.0 {
+            color = mix(color, atmosphere(air, d, ground_tex, ground_smp), edge * ground_behind);
+        }
     }
 
     var out: FragmentOutput;
