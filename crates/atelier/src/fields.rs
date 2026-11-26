@@ -297,13 +297,13 @@ pub fn ground_label(g: Ground) -> &'static str {
 mod tests {
     use super::*;
     use nascio_voxel::block::Blocks;
-    use nascio_voxel::vegetation::default_species;
+    use nascio_voxel::vegetation::reference_species;
 
     #[test]
     fn hidden_fields_do_not_change_the_model() {
         let b = Blocks::builtin();
         for shape in Shape::ALL {
-            let mut s = default_species()[0].clone();
+            let mut s = reference_species()[0].clone();
             s.shape = shape;
             let models = |s: &Species| {
                 let m = nascio_voxel::vegetation::SpeciesModels::new(s, &b).unwrap();
@@ -322,10 +322,10 @@ mod tests {
     fn every_numeric_field_round_trips_and_its_bounds_are_enforced() {
         let b = Blocks::builtin();
         for f in NUM_FIELDS {
-            let mut s = default_species()[0].clone();
+            let mut s = reference_species()[0].clone();
             let v = (f.get)(&s);
             (f.set)(&mut s, v);
-            assert_eq!(s, default_species()[0], "{}", f.key);
+            assert_eq!(s, reference_species()[0], "{}", f.key);
             (f.set)(&mut s, *f.range.end() + 1.0);
             let e = s.validate(&b).unwrap_err();
             assert!(e.starts_with(f.key), "{}: {e}", f.key);

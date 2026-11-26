@@ -11,15 +11,13 @@ use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
-use nascio_atelier::blocks_file::{ExtraBlocks, Tint};
-use nascio_chunk::block::{BlockTextures, Blocks, FaceTexture, FaceTint, srgb_to_linear};
+use nascio_atelier::blocks_file::{ExtraBlocks, spec};
+use nascio_chunk::block::{
+    BlockTextures, Blocks, FaceTexture, FaceTint, face_looks, srgb_to_linear,
+};
 
 pub const TEXTURE_SIZE: u32 = 32;
 pub const MIP_LEVELS: u32 = 6;
-/// The client's spruce green (sRGB), a fixed tint of the spruce leaves.
-const SPRUCE_GREEN: [u8; 3] = [40, 70, 42];
-const ALIASES: [(&str, &str); 1] = [("snow_layer", "snow")];
-const BOTTOM: [(&str, &str); 2] = [("grass", "dirt"), ("podzol", "dirt")];
 
 /// `textures/` next to the executable, as the client.
 pub fn default_dir() -> PathBuf {
@@ -127,38 +125,16 @@ pub fn load(dir: &Path, blocks: &Blocks, extra: &ExtraBlocks) -> Option<TextureS
     let mut layers: Vec<Vec<u8>> = Vec::new();
     let mut known: Vec<(String, Option<u16>)> = Vec::new();
     let mut table = vec![BlockTextures::default(); blocks.len()];
-    let water = blocks.id("water").map(|id| blocks.linear(id));
     for (id, slot) in table.iter_mut().enumerate() {
-        let def = blocks.def(id as u16);
-        let name = def.name.as_str();
+        let name = blocks.def(id as u16).name.as_str();
         if name == "air" {
             continue;
         }
-        let declared = extra.find(name);
-        let stem = ALIASES
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or(name, |(_, s)| *s);
+        // The workshop's declaration, else the game's (`config/blocks.toml`).
         let exists = |s: &str| dir.join(format!("{s}.png")).is_file();
-        let pick = |faces: &[&str]| -> String {
-            faces
-                .iter()
-                .map(|f| format!("{stem}{f}"))
-                .find(|s| exists(s))
-                .unwrap_or_else(|| stem.to_string())
-        };
-        let over = |f: fn(&nascio_atelier::blocks_file::ExtraBlock) -> &Option<String>| {
-            declared.and_then(|d| f(d).clone())
-        };
-        let top = over(|d| &d.top).unwrap_or_else(|| pick(&["_top", "_end", "_side", ""]));
-        let side = over(|d| &d.side).unwrap_or_else(|| pick(&["_side", ""]));
-        let bottom =
-            over(|d| &d.bottom).unwrap_or_else(|| match BOTTOM.iter().find(|(n, _)| *n == name) {
-                Some((_, s)) => (*s).to_string(),
-                None => pick(&["_bottom", "_end", "_side", ""]),
-            });
-        let cutout = blocks.is_foliage(id as u16);
-        let mut face = |stem: &str| -> Option<FaceTexture> {
+        let looks = face_looks(name, spec(extra, name), exists);
+        let (cutout, own) = (blocks.is_foliage(id as u16), blocks.linear(id as u16));
+        let mut face = |(stem, tint): &(String, nascio_chunk::block::Tint)| {
             let layer = match known.iter().find(|(s, _)| s == stem) {
                 Some((_, l)) => *l,
                 None => {
@@ -166,27 +142,20 @@ pub fn load(dir: &Path, blocks: &Blocks, extra: &ExtraBlocks) -> Option<TextureS
                         layers.push(build_layer(&img, cutout));
                         (layers.len() - 1) as u16
                     });
-                    known.push((stem.to_string(), l));
+                    known.push((stem.clone(), l));
                     l
                 }
             }?;
             let k = 1.0 / mean_luminance(&layers[usize::from(layer)]).max(0.05);
-            let fixed = |c: [u8; 3]| FaceTint::Fixed(c.map(|v| lin(v) * k));
-            let tint = match (declared.map(|d| &d.tint), stem) {
-                (Some(Tint::Climate), _) => FaceTint::Climate(k),
-                (Some(Tint::Fixed(c)), _) => fixed(*c),
-                (Some(Tint::None), _) => FaceTint::None,
-                (None, "grass_top") => FaceTint::Climate(k),
-                (None, "spruce_leaves") => fixed(SPRUCE_GREEN),
-                (None, "water") => FaceTint::Fixed(water?.map(|c| c * k)),
-                _ => FaceTint::None,
-            };
-            Some(FaceTexture { layer, tint })
+            Some(FaceTexture {
+                layer,
+                tint: tint.face_tint(k, own),
+            })
         };
         *slot = BlockTextures {
-            top: face(&top),
-            side: face(&side),
-            bottom: face(&bottom),
+            top: face(&looks[0]),
+            side: face(&looks[1]),
+            bottom: face(&looks[2]),
         };
     }
     if layers.is_empty() {

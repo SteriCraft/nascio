@@ -1,18 +1,19 @@
 //! Block registry of a world (spec §5). The types live in `nascio-chunk` (the client reads
 //! them without the generation crates); the ore blocks of the deposit catalogue are added here.
 
-pub use nascio_chunk::block::{BUILTIN, BlockDef, BlockRegistry, Matter};
+pub use nascio_chunk::block::{BlockDef, BlockRegistry, Matter, Render};
 
 use crate::deposits::Catalog;
 
 /// The column blocks, then every ore block of `catalog` (first definition of a name wins).
 pub fn registry_with_catalog(catalog: &Catalog) -> anyhow::Result<BlockRegistry> {
     let mut r = BlockRegistry::builtin();
+    let builtin = r.blocks.len();
     for d in &catalog.deposits {
         for (name, color, density) in d.block_defs() {
             if let Some(id) = r.id(name) {
                 anyhow::ensure!(
-                    usize::from(id) >= BUILTIN.len(),
+                    usize::from(id) >= builtin,
                     "deposit {}: block {name} is a rock-column block",
                     d.name
                 );
@@ -25,6 +26,7 @@ pub fn registry_with_catalog(catalog: &Catalog) -> anyhow::Result<BlockRegistry>
                 color,
                 matter: Matter::Solid,
                 density,
+                render: Render::Opaque,
             });
         }
     }
@@ -43,7 +45,7 @@ mod tests {
         assert_eq!(r.id("air"), Some(0));
         assert_eq!(r.id("granite"), BlockRegistry::builtin().id("granite"));
         let cu = r.id("chalcopyrite").unwrap();
-        assert!(usize::from(cu) >= BUILTIN.len());
+        assert!(usize::from(cu) >= BlockRegistry::builtin().blocks.len());
         assert_eq!(BlockRegistry::from_toml(&r.to_toml().unwrap()).unwrap(), r);
         // Limestone, clay and quartz sand come with the column.
         for name in ["limestone", "clay", "sand"] {

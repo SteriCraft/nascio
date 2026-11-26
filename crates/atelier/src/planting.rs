@@ -55,9 +55,11 @@ pub struct Layout {
     pub ground_y: i32,
     /// Free border around the rows, blocks.
     pub margin: i32,
-    /// Density of the stand (share of the cells holding a tree) and side of its cells.
+    /// Density of the stand (share of the cells holding a tree), side of its cells and free
+    /// blocks between trunks (the game's `plant_cell_m` and `plant_trunk_gap`).
     pub density: f64,
     pub cell: i32,
+    pub gap: i32,
     /// Hash salt of the stand's cells.
     pub salt: u64,
     /// Columns kept free, `[x0, z0, x1, z1]` (ends excluded): a tree reaching them is not
@@ -98,17 +100,19 @@ pub fn layout(m: &SpeciesModels, size: [i32; 3], l: &Layout) -> Vec<Placed> {
         z += step;
     }
     // The stand: the rest of the plot, beyond the rows.
-    let cell = l.cell.max(w + 2);
+    let gap = l.gap.max(1);
+    let cell = l.cell.max(w + gap);
     let z_stand = z - reach;
     for cj in z_stand.div_euclid(cell) + 1..size[2] / cell {
         for ci in 0..size[0] / cell {
-            let d = cell_draw(l.salt, i64::from(ci), i64::from(cj), cell, w);
+            let d = cell_draw(l.salt, i64::from(ci), i64::from(cj));
             if d.u >= l.density {
                 continue;
             }
+            let (ox, oz) = d.offset(cell, gap, w);
             let t = Placed {
-                x: ci * cell + d.ox,
-                z: cj * cell + d.oz,
+                x: ci * cell + ox,
+                z: cj * cell + oz,
                 base: l.ground_y,
                 height: m.height(d.size),
                 rot: d.rot,
@@ -170,10 +174,10 @@ pub fn count(plot: &Plot, id: BlockId) -> usize {
 mod tests {
     use super::*;
     use nascio_voxel::block::Blocks;
-    use nascio_voxel::vegetation::default_species;
+    use nascio_voxel::vegetation::reference_species;
 
     fn spruce() -> SpeciesModels {
-        SpeciesModels::new(&default_species()[0], &Blocks::builtin()).unwrap()
+        SpeciesModels::new(&reference_species()[0], &Blocks::builtin()).unwrap()
     }
 
     fn lay(density: f64) -> Layout {
@@ -181,7 +185,8 @@ mod tests {
             ground_y: 20,
             margin: 4,
             density,
-            cell: 5,
+            cell: 8,
+            gap: 2,
             salt: 7,
             free: [0; 4],
         }
@@ -262,10 +267,10 @@ mod tests {
             all,
             "deterministic"
         );
-        // Trunks of the stand are at least one block apart (the game's cells).
+        // Trunks of the stand (one block wide) keep two free blocks between them.
         for (i, a) in all.iter().enumerate().skip(12) {
             for b in &all[i + 1..] {
-                assert!((a.x - b.x).abs() > 1 || (a.z - b.z).abs() > 1);
+                assert!((a.x - b.x).abs() > 2 || (a.z - b.z).abs() > 2);
             }
         }
         let mut plot = Plot::flat([4, 4, 4], 20, 3, 4);

@@ -173,7 +173,9 @@ fn stats(world: &World, columns: usize, depth: i32) -> anyhow::Result<()> {
     // Ore: a block that is not a rock-column block (by name: older worlds have fewer of them).
     let is_ore = |id: u16| {
         let name = &blocks.def(id).name;
-        !nascio_worldgen::blocks::BUILTIN.iter().any(|b| b.0 == name)
+        nascio_worldgen::blocks::BlockRegistry::builtin()
+            .id(name)
+            .is_none()
     };
     let mut per_block: BTreeMap<u16, u64> = BTreeMap::new();
     let mut per_class: BTreeMap<&str, u64> = BTreeMap::new();

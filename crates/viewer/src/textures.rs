@@ -11,7 +11,9 @@ use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
-use nascio_chunk::block::{BlockTextures, Blocks, FaceTexture, FaceTint, srgb_to_linear};
+use nascio_chunk::block::{
+    BlockTextures, Blocks, FaceTexture, FaceTint, Tint, builtin_specs, face_looks, srgb_to_linear,
+};
 
 /// Edge of a block texture, pixels.
 pub const TEXTURE_SIZE: u32 = 32;
@@ -30,13 +32,6 @@ pub fn default_dir() -> PathBuf {
         .and_then(|exe| exe.parent().map(|p| p.join(DIR_NAME)))
         .unwrap_or_else(|| PathBuf::from(DIR_NAME))
 }
-/// Colour of the spruce leaves (sRGB), applied as a fixed tint.
-pub const SPRUCE_GREEN: [u8; 3] = [40, 70, 42];
-
-/// Block name -> file stem, when they differ.
-const ALIASES: [(&str, &str); 1] = [("snow_layer", "snow")];
-/// Block name -> file stem of the bottom face (otherwise the naming rule of `load`).
-const BOTTOM: [(&str, &str); 2] = [("grass", "dirt"), ("podzol", "dirt")];
 
 /// Block textures loaded from a folder: the layers of the texture array (with their mips) and the
 /// per-block face table for `Blocks::set_textures`.
@@ -209,6 +204,7 @@ fn build_layer(img: &image::RgbaImage, cutout: bool) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 fn srgb_triplet_to_linear(c: [u8; 3]) -> [f32; 3] {
     [to_linear_u8(c[0]), to_linear_u8(c[1]), to_linear_u8(c[2])]
 }
@@ -222,9 +218,6 @@ pub fn load(dir: &Path, blocks: &Blocks) -> Option<BlockTextureSet> {
         );
         return None;
     }
-    let water_tint = blocks
-        .id("water")
-        .map(|id| FaceTint::Fixed(blocks.linear(id)));
     let mut layers: Vec<Vec<u8>> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     // File stem -> layer (None: unusable file, warned once).
@@ -233,7 +226,8 @@ pub fn load(dir: &Path, blocks: &Blocks) -> Option<BlockTextureSet> {
     let mut textured = 0usize;
 
     // `cutout`: the layer keeps its alpha (foliage; the first block to use an image decides).
-    let mut face = |stem: &str, cutout: bool| -> Option<FaceTexture> {
+    // `own`: the block's linear colour (tint "color").
+    let mut face = |stem: &str, tint: Tint, cutout: bool, own: [f32; 3]| -> Option<FaceTexture> {
         let layer = match known.iter().find(|(s, _)| s == stem) {
             Some((_, l)) => *l,
             None => {
@@ -249,16 +243,10 @@ pub fn load(dir: &Path, blocks: &Blocks) -> Option<BlockTextureSet> {
         // Grey textures made to be tinted: their mean is brought back to the tint (the block's
         // average colour stays the untextured one).
         let k = 1.0 / mean_luminance(&layers[usize::from(layer)]).max(0.05);
-        let tint = match stem {
-            "grass_top" => FaceTint::Climate(k),
-            "spruce_leaves" => FaceTint::Fixed(srgb_triplet_to_linear(SPRUCE_GREEN).map(|c| c * k)),
-            "water" => match water_tint? {
-                FaceTint::Fixed(c) => FaceTint::Fixed(c.map(|c| c * k)),
-                t => t,
-            },
-            _ => FaceTint::None,
-        };
-        Some(FaceTexture { layer, tint })
+        Some(FaceTexture {
+            layer,
+            tint: tint.face_tint(k, own),
+        })
     };
 
     for (id, slot) in table.iter_mut().enumerate() {
@@ -266,31 +254,16 @@ pub fn load(dir: &Path, blocks: &Blocks) -> Option<BlockTextureSet> {
         if name == "air" {
             continue;
         }
-        let stem = ALIASES
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or(name, |(_, s)| *s);
         let exists = |s: &str| dir.join(format!("{s}.png")).is_file();
-        // Naming rule: `<stem>_top` / `<stem>_bottom` (one face), then `<stem>_end` (both ends),
-        // then `<stem>_side`, then `<stem>` (all faces). The side faces take `_side` or the base.
-        let pick = |faces: &[&str]| -> String {
-            faces
-                .iter()
-                .map(|f| format!("{stem}{f}"))
-                .find(|s| exists(s))
-                .unwrap_or_else(|| stem.to_string())
-        };
-        let top_stem = pick(&["_top", "_end", "_side", ""]);
-        let side_stem = pick(&["_side", ""]);
-        let bottom_stem = match BOTTOM.iter().find(|(n, _)| *n == name) {
-            Some((_, s)) => (*s).to_string(),
-            None => pick(&["_bottom", "_end", "_side", ""]),
-        };
-        let cutout = blocks.is_foliage(id as u16);
+        // Faces and tints from `config/blocks.toml` (the naming rule of docs/textures.md, the
+        // file's overrides, a stand-in while the block has no image); ore blocks follow the rule.
+        let looks = face_looks(name, builtin_specs().find(name), exists);
+        let (cutout, own) = (blocks.is_foliage(id as u16), blocks.linear(id as u16));
+        let mut f = |k: usize| face(&looks[k].0, looks[k].1, cutout, own);
         let t = BlockTextures {
-            top: face(&top_stem, cutout),
-            side: face(&side_stem, cutout),
-            bottom: face(&bottom_stem, cutout),
+            top: f(0),
+            side: f(1),
+            bottom: f(2),
         };
         if t != BlockTextures::default() {
             textured += 1;
@@ -604,7 +577,18 @@ mod tests {
         };
         assert!(close(
             c.map(|c| c * lum(128)),
-            srgb_triplet_to_linear(SPRUCE_GREEN)
+            srgb_triplet_to_linear([40, 70, 42])
+        ));
+        // A stand-in image keeps the tint of the block that borrows it.
+        d.solid("oak_leaves", [128, 128, 128, 255]);
+        let set = load(&d.0, &blocks).unwrap();
+        let olive = &set.table[usize::from(blocks.id("olive_leaves").unwrap())];
+        let FaceTint::Fixed(c) = olive.side.unwrap().tint else {
+            panic!("olive leaves: fixed tint");
+        };
+        assert!(close(
+            c.map(|c| c * lum(128)),
+            srgb_triplet_to_linear([132, 142, 118])
         ));
         let wid = blocks.id("water").unwrap();
         let FaceTint::Fixed(c) = tint("water", |t| t.side) else {

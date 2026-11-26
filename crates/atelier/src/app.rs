@@ -180,7 +180,7 @@ impl Atelier {
         let palette = (1..registry.blocks.len() as u16).collect();
         let biome = densest_biome(&file, &file.species[0].name)
             .unwrap_or_else(|| "temperate forest".to_string());
-        let table = blocks_file::table(&registry, &extra)?;
+        let table = blocks_file::table(&registry)?;
         let mut a = Self {
             cfg: cfg.clone(),
             voxel: VoxelConfig::default(),
@@ -471,6 +471,7 @@ impl Atelier {
             margin: self.cfg.plot.margin,
             density: self.file.density(&self.biome),
             cell: self.voxel.plant_cell_m,
+            gap: self.voxel.plant_trunk_gap,
             salt: 0x5eed,
             free,
         };
@@ -836,7 +837,7 @@ impl Atelier {
             Ok(_) => {}
             Err(e) => self.say(format!("{e:#}")),
         }
-        let mut table = match blocks_file::table(&self.registry, &self.extra) {
+        let mut table = match blocks_file::table(&self.registry) {
             Ok(t) => t,
             Err(e) => {
                 self.say(format!("{e:#}"));

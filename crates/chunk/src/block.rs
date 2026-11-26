@@ -1,8 +1,9 @@
 //! Block table of a world (spec §5): block names → `u16` ids, assigned at generation (the
-//! blocks of the rock column first, in [`BUILTIN`] order, then the catalogue's ore blocks) and
-//! stored with the world as `blocks.toml`. The server sends it to the client at connection
-//! (`ServerHello`). Code refers to blocks by name. Colours are provisional until textures
-//! exist.
+//! game's blocks first, in the order of `config/blocks.toml` ([`builtin_specs`]), then the
+//! catalogue's ore blocks) and stored with the world as `blocks.toml` (name, colour, matter,
+//! density, render). The server sends it to the client at connection (`ServerHello`). Code
+//! refers to blocks by name. How textures are picked and tinted per block ([`BlockSpec`]) is
+//! read by the client from the same compiled-in file.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,11 +12,6 @@ pub type BlockId = u16;
 
 /// Air is always id 0 (validated by the registry): empty chunks are all zeros.
 pub const AIR: BlockId = 0;
-
-/// Blocks drawn as foliage: see-through (their texture is cut out by its alpha, so they hide
-/// no face, theirs included), and their sides keep their green under the seasonal snow. They
-/// stay solid for physics.
-pub const FOLIAGE: [&str; 1] = ["spruce_leaves"];
 
 /// How a block takes part in rendering and physics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,63 +27,202 @@ pub enum Matter {
     Layer,
 }
 
+/// How a block is drawn (L3: declared, no longer deduced from its name).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Render {
+    /// Opaque solid.
+    #[default]
+    Opaque,
+    /// Foliage: solid but see-through (it hides no face, its own included), cut out by its
+    /// texture's alpha; its sides keep their green under the seasonal snow.
+    Cutout,
+    /// Solid seen through with blending (glass). Until the mesher has a translucent solid, it
+    /// is meshed and drawn as `cutout`.
+    Translucent,
+}
+
+impl Render {
+    /// Whether the block is meshed as foliage (see-through, hides no face).
+    pub fn see_through(self) -> bool {
+        self != Render::Opaque
+    }
+}
+
 /// Definition of one block type.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BlockDef {
     pub id: u16,
     pub name: String,
-    /// Provisional sRGB colour.
+    /// sRGB colour without texture (and of the far ground).
     pub color: [u8; 3],
     pub matter: Matter,
     /// Density in kg/m³ (0 for air), for later physics.
     pub density: f32,
+    /// Required: a world made before it (L3) has to be generated again.
+    pub render: Render,
 }
 
-/// Blocks of the rock column (spec §4.6): `(name, colour, matter, density)`. `air` must stay
-/// first (id 0: empty chunks).
-pub const BUILTIN: [(&str, [u8; 3], Matter, f32); 32] = [
-    ("air", [0, 0, 0], Matter::Empty, 0.0),
-    ("water", [38, 92, 150], Matter::Fluid, 1_000.0),
-    // Mantle magma under the Moho: infinite and deadly (spec §3).
-    ("magma", [255, 96, 24], Matter::Solid, 3_000.0),
-    ("grass", [88, 132, 58], Matter::Solid, 1_400.0),
-    ("dirt", [118, 85, 58], Matter::Solid, 1_500.0),
-    // Quartz sand: beaches, hot deserts, shallow sea floors, river beds.
-    ("sand", [212, 196, 146], Matter::Solid, 1_600.0),
-    ("gravel", [138, 130, 120], Matter::Solid, 1_800.0),
-    ("regolith", [146, 118, 88], Matter::Solid, 1_900.0),
-    ("laterite", [170, 74, 42], Matter::Solid, 2_000.0),
-    ("sandstone", [198, 166, 116], Matter::Solid, 2_300.0),
-    ("clay", [132, 122, 108], Matter::Solid, 2_200.0),
-    ("limestone", [196, 192, 174], Matter::Solid, 2_600.0),
-    ("gypsum", [228, 224, 214], Matter::Solid, 2_300.0),
-    ("granite", [182, 152, 142], Matter::Solid, 2_700.0),
-    ("gneiss", [142, 134, 130], Matter::Solid, 2_750.0),
-    ("schist", [104, 114, 110], Matter::Solid, 2_800.0),
-    ("basalt", [62, 62, 66], Matter::Solid, 2_900.0),
-    ("gabbro", [50, 60, 54], Matter::Solid, 3_000.0),
-    ("andesite", [112, 106, 102], Matter::Solid, 2_650.0),
-    ("granulite", [122, 98, 94], Matter::Solid, 2_900.0),
-    ("peridotite", [88, 112, 72], Matter::Solid, 3_300.0),
-    // Surface soils by biome (M6, `[[voxel.soils]]`). Grass is one block everywhere: its
-    // colour follows the climate (chunk and horizon tint).
-    ("moss", [112, 122, 82], Matter::Solid, 1_200.0),
-    ("podzol", [92, 70, 52], Matter::Solid, 1_400.0),
-    ("red_soil", [150, 72, 46], Matter::Solid, 1_600.0),
-    ("mud", [84, 74, 60], Matter::Solid, 1_700.0),
-    // Permanent ice (glaciers, sea and lake ice) and snow (M6).
-    ("ice", [168, 204, 236], Matter::Solid, 917.0),
-    ("snow", [244, 247, 251], Matter::Solid, 400.0),
-    // Thin snow cover on top of a block, in the air cell above it (drawn 1/8 m thick).
-    ("snow_layer", [244, 247, 251], Matter::Layer, 200.0),
-    // Provisional vegetation (M6): one spruce model, cacti in the hot desert. Leaves are solid
-    // but see-through (`FOLIAGE`).
-    ("spruce_log", [88, 64, 44], Matter::Solid, 600.0),
-    ("spruce_leaves", [42, 96, 50], Matter::Solid, 200.0),
-    ("cactus", [74, 124, 60], Matter::Solid, 900.0),
-    // Chalk beds of marine and platform sediments (host of flint).
-    ("chalk", [236, 232, 220], Matter::Solid, 2_000.0),
-];
+/// Tint of a block's textures (a tinted texture is grey, brought back to the tint on average).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tint {
+    /// The texture as is.
+    #[default]
+    None,
+    /// The climate's grass tint.
+    Climate,
+    /// The block's own colour.
+    Color,
+    /// A fixed sRGB colour.
+    Fixed([u8; 3]),
+}
+
+impl Tint {
+    /// Tint of a face whose texture has a mean linear luminance of `1 / k`, on a block of
+    /// linear colour `own`: the face's mean colour is the tint.
+    pub fn face_tint(self, k: f32, own: [f32; 3]) -> FaceTint {
+        match self {
+            Tint::None => FaceTint::None,
+            Tint::Climate => FaceTint::Climate(k),
+            Tint::Color => FaceTint::Fixed(own.map(|c| c * k)),
+            Tint::Fixed(c) => FaceTint::Fixed(c.map(|v| srgb_to_linear(f32::from(v) / 255.0) * k)),
+        }
+    }
+}
+
+/// A block of `config/blocks.toml` (and of the workshop's own `blocks.toml`): its definition
+/// and how its textures are picked and tinted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockSpec {
+    pub name: String,
+    /// sRGB colour without texture.
+    pub color: [u8; 3],
+    #[serde(default = "default_matter")]
+    pub matter: Matter,
+    /// kg/m³.
+    #[serde(default = "default_density")]
+    pub density: f32,
+    #[serde(default)]
+    pub render: Render,
+    /// Tint of every face.
+    #[serde(default)]
+    pub tint: Tint,
+    /// Tint of the top face (default: `tint`).
+    #[serde(default)]
+    pub top_tint: Option<Tint>,
+    /// Images of another block while this one has none of its own (stand-in, alias).
+    #[serde(default)]
+    pub texture: Option<String>,
+    /// Texture stems per face, whatever exists; unset faces follow the naming rule.
+    #[serde(default)]
+    pub top: Option<String>,
+    #[serde(default)]
+    pub side: Option<String>,
+    #[serde(default)]
+    pub bottom: Option<String>,
+}
+
+fn default_matter() -> Matter {
+    Matter::Solid
+}
+
+fn default_density() -> f32 {
+    600.0
+}
+
+impl BlockSpec {
+    /// The registry entry of this block at `id`.
+    pub fn def(&self, id: u16) -> BlockDef {
+        BlockDef {
+            id,
+            name: self.name.clone(),
+            color: self.color,
+            matter: self.matter,
+            density: self.density,
+            render: self.render,
+        }
+    }
+}
+
+/// A `[[block]]` list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockSpecs {
+    #[serde(rename = "block", default)]
+    pub blocks: Vec<BlockSpec>,
+}
+
+impl BlockSpecs {
+    pub fn from_toml(s: &str) -> anyhow::Result<Self> {
+        Ok(toml::from_str(s)?)
+    }
+
+    pub fn find(&self, name: &str) -> Option<&BlockSpec> {
+        self.blocks.iter().find(|b| b.name == name)
+    }
+}
+
+/// The game's blocks, compiled in: `config/blocks.toml`.
+pub const DEFAULT_BLOCKS_TOML: &str = include_str!("../../../config/blocks.toml");
+
+/// The game's blocks ([`DEFAULT_BLOCKS_TOML`]), in id order of a new world.
+pub fn builtin_specs() -> &'static BlockSpecs {
+    static S: std::sync::OnceLock<BlockSpecs> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        BlockSpecs::from_toml(DEFAULT_BLOCKS_TOML)
+            .unwrap_or_else(|e| panic!("config/blocks.toml: {e}"))
+    })
+}
+
+/// Texture stems and tints of a block's faces: `[top, side, bottom]`.
+///
+/// The block's own images (`name`, `name_top`, `_side`, `_bottom`, `_end`) win; without any,
+/// those of `spec.texture`. Faces follow the naming rule (`_top` / `_bottom`, then `_end`, then
+/// `_side`, then the stem; sides `_side`, then the stem), except those `spec` names.
+pub fn face_looks(
+    name: &str,
+    spec: Option<&BlockSpec>,
+    has_image: impl Fn(&str) -> bool,
+) -> [(String, Tint); 3] {
+    let own = ["", "_top", "_side", "_bottom", "_end"]
+        .iter()
+        .any(|f| has_image(&format!("{name}{f}")));
+    let stem = match spec.and_then(|s| s.texture.as_deref()) {
+        Some(t) if !own => t,
+        _ => name,
+    };
+    let pick = |faces: &[&str]| -> String {
+        faces
+            .iter()
+            .map(|f| format!("{stem}{f}"))
+            .find(|s| has_image(s))
+            .unwrap_or_else(|| stem.to_string())
+    };
+    let over = |f: Option<&String>, faces: &[&str]| f.cloned().unwrap_or_else(|| pick(faces));
+    let tint = spec.map_or(Tint::None, |s| s.tint);
+    [
+        (
+            over(
+                spec.and_then(|s| s.top.as_ref()),
+                &["_top", "_end", "_side", ""],
+            ),
+            spec.and_then(|s| s.top_tint).unwrap_or(tint),
+        ),
+        (
+            over(spec.and_then(|s| s.side.as_ref()), &["_side", ""]),
+            tint,
+        ),
+        (
+            over(
+                spec.and_then(|s| s.bottom.as_ref()),
+                &["_bottom", "_end", "_side", ""],
+            ),
+            tint,
+        ),
+    ]
+}
 
 /// The registry, indexed by id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,18 +232,13 @@ pub struct BlockRegistry {
 }
 
 impl BlockRegistry {
-    /// The blocks of the rock column only.
+    /// The game's blocks ([`builtin_specs`]), without the ores of a catalogue.
     pub fn builtin() -> Self {
-        let blocks = BUILTIN
+        let blocks = builtin_specs()
+            .blocks
             .iter()
             .enumerate()
-            .map(|(i, &(name, color, matter, density))| BlockDef {
-                id: i as u16,
-                name: name.to_string(),
-                color,
-                matter,
-                density,
-            })
+            .map(|(i, b)| b.def(i as u16))
             .collect();
         Self { blocks }
     }
@@ -207,7 +337,7 @@ impl Blocks {
         let foliage = registry
             .blocks
             .iter()
-            .map(|b| FOLIAGE.contains(&b.name.as_str()))
+            .map(|b| b.render.see_through())
             .collect();
         let textures = vec![BlockTextures::default(); registry.blocks.len()];
         Ok(Self {
@@ -261,12 +391,6 @@ impl Blocks {
     #[inline]
     pub fn is_foliage(&self, id: BlockId) -> bool {
         self.foliage[usize::from(id)]
-    }
-
-    /// Marks a block as foliage or not (blocks outside [`FOLIAGE`] declared by a development
-    /// tool, such as the structure workshop).
-    pub fn set_foliage(&mut self, id: BlockId, foliage: bool) {
-        self.foliage[usize::from(id)] = foliage;
     }
 
     /// Sets the face textures of every block (one entry per id).
@@ -331,6 +455,55 @@ mod tests {
         assert_eq!(b.matter(water), Matter::Fluid);
         assert!(b.is_foliage(b.id("spruce_leaves").unwrap()));
         assert!(!b.is_foliage(granite));
+    }
+
+    #[test]
+    fn the_game_file_declares_the_looks() {
+        let specs = builtin_specs();
+        let r = BlockRegistry::builtin();
+        assert_eq!(r.blocks.len(), specs.blocks.len());
+        for b in &specs.blocks {
+            // Every leaf block is foliage with a fixed tint; stand-ins have images of their own.
+            if b.name.ends_with("_leaves") {
+                assert_eq!(b.render, Render::Cutout, "{}", b.name);
+                assert!(matches!(b.tint, Tint::Fixed(_)), "{}", b.name);
+            }
+            if let Some(t) = &b.texture {
+                let s = specs
+                    .find(t)
+                    .unwrap_or_else(|| panic!("{}: no block {t}", b.name));
+                assert!(s.texture.is_none() || b.name == "snow_layer", "{t}");
+                assert_eq!(s.render, b.render, "{} -> {t}", b.name);
+            }
+        }
+        // Stand-in only while the block has no image; faces named by the file win.
+        let pine = specs.find("pine_log");
+        let none = face_looks("pine_log", pine, |_| false);
+        assert_eq!(none[1].0, "oak_log");
+        let imgs = ["oak_log", "oak_log_end", "pine_log_end"];
+        assert_eq!(
+            face_looks("pine_log", pine, |f| f == "oak_log" || f == "oak_log_end")[0].0,
+            "oak_log_end"
+        );
+        let own = face_looks("pine_log", pine, |f| imgs[2] == f);
+        assert_eq!(
+            (own[0].0.as_str(), own[1].0.as_str()),
+            ("pine_log_end", "pine_log")
+        );
+        let grass = face_looks("grass", specs.find("grass"), |f| {
+            f == "grass_top" || f == "grass"
+        });
+        assert_eq!(grass[0], ("grass_top".to_string(), Tint::Climate));
+        assert_eq!(grass[1], ("grass".to_string(), Tint::None));
+        assert_eq!(grass[2].0, "dirt");
+        assert_eq!(
+            face_looks("snow_layer", specs.find("snow_layer"), |f| f == "snow")[1].0,
+            "snow"
+        );
+        assert_eq!(
+            face_looks("water", specs.find("water"), |_| true)[1].1,
+            Tint::Color
+        );
     }
 
     #[test]

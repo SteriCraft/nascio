@@ -224,55 +224,55 @@ leaves = "willow_leaves"
 
 [[voxel.vegetation]]
 biome = "lake"
-density = 0.04
-plants = ["spruce", "birch", "willow"]
+density = 0.0282
+plants = ["birch", "willow"]
 
 [[voxel.vegetation]]
 biome = "tundra"
-density = 0.01
+density = 0.00614
 plants = ["spruce", "birch"]
 
 [[voxel.vegetation]]
 biome = "boreal forest"
-density = 0.33
+density = 0.246
 plants = ["spruce", "scots_pine"]
 
 [[voxel.vegetation]]
 biome = "temperate forest"
-density = 0.3
-plants = ["spruce", "birch", "oak"]
+density = 0.164
+plants = ["birch", "oak"]
 
 [[voxel.vegetation]]
 biome = "mediterranean"
-density = 0.09
-plants = ["spruce", "stone_pine", "olive"]
+density = 0.0896
+plants = ["stone_pine", "olive"]
 
 [[voxel.vegetation]]
 biome = "steppe"
-density = 0.02
-plants = ["spruce", "oak", "scots_pine"]
+density = 0.0131
+plants = ["oak", "scots_pine"]
 
 [[voxel.vegetation]]
 biome = "hot desert"
-density = 0.03
+density = 0.0768
 plants = ["cactus"]
 
 [[voxel.vegetation]]
 biome = "savanna"
-density = 0.04
-plants = ["spruce", "acacia", "baobab"]
+density = 0.0461
+plants = ["acacia", "baobab"]
 
 [[voxel.vegetation]]
 biome = "tropical rainforest"
-density = 0.45
-plants = ["spruce", "palm", "kapok"]
+density = 0.197
+plants = ["palm", "kapok"]
 
 [[voxel.vegetation]]
 biome = "mangrove"
-density = 0.22
-plants = ["spruce", "palm"]
+density = 0.41
+plants = ["palm"]
 
 [[voxel.vegetation]]
 biome = "marsh"
-density = 0.06
-plants = ["spruce", "birch", "willow"]
+density = 0.0422
+plants = ["birch", "willow"]

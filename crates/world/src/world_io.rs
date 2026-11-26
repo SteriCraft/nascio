@@ -286,7 +286,13 @@ impl World {
     /// The block registry stored with the world (worlds without one: the column blocks).
     pub fn blocks(&self) -> anyhow::Result<crate::blocks::BlockRegistry> {
         match self.files.get("blocks.toml") {
-            Some(b) => crate::blocks::BlockRegistry::from_toml(std::str::from_utf8(b)?),
+            Some(b) => {
+                crate::blocks::BlockRegistry::from_toml(std::str::from_utf8(b)?).map_err(|e| {
+                    anyhow::anyhow!(
+                        "blocks.toml: {e:#} (a world made before L3 must be generated again)"
+                    )
+                })
+            }
             None => Ok(crate::blocks::BlockRegistry::builtin()),
         }
     }

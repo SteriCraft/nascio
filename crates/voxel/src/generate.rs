@@ -499,8 +499,13 @@ mod tests {
     #[test]
     fn plants_stand_on_the_ground() {
         let t = test_terrain();
-        let log = t.blocks().ids.spruce_log.expect("vegetation blocks");
+        // Every species of the game has its blocks in a new world's registry.
+        assert_eq!(
+            t.species().len(),
+            crate::vegetation::default_species().len()
+        );
         let mut n = 0;
+        let mut kinds = std::collections::BTreeSet::new();
         for cz in (0..CHUNKS_PER_AXIS).step_by(97) {
             for cx in (0..CHUNKS_PER_AXIS).step_by(89) {
                 let (ox, oz) = (cx * CHUNK_SIZE, cz * CHUNK_SIZE);
@@ -511,14 +516,31 @@ mod tests {
                     let (lx, lz) = (p.x - ox, p.z - oz);
                     assert_eq!(p.base, col.top(lx, lz) + 1);
                     assert!(col.water_top(lx, lz) <= p.base);
-                    assert_eq!(col.block(&t, lx, p.base, lz), log);
-                    assert_eq!(col.block(&t, lx, p.base + p.height - 3, lz), log);
-                    assert!((17..=31).contains(&p.height), "{p:?}");
+                    let m = &t.species()[usize::from(p.species)];
+                    let log = m.block(crate::vegetation::Part::Log);
+                    // A thinner trunk than the species' may turn to any corner of its square,
+                    // where it starts on that column's ground (the terrain wins over the wood).
+                    let w = m.trunk_width;
+                    if lx + w > CHUNK_SIZE || lz + w > CHUNK_SIZE {
+                        continue; // the square crosses into the next chunk
+                    }
+                    let foot = (0..w * w).any(|k| {
+                        let (x, z) = (lx + k % w, lz + k / w);
+                        col.block(&t, x, col.top(x, z).max(p.base - 1) + 1, z) == log
+                    });
+                    assert!(foot, "{p:?}: no log at the foot");
+                    let (lo, hi) = (m.height(0.0), m.height(0.999_999));
+                    assert!((lo..=hi).contains(&p.height), "{p:?} not in {lo}..={hi}");
+                    kinds.insert(p.species);
                     n += 1;
                 }
             }
         }
-        assert!(n > 50, "{n} trees");
+        assert!(
+            n > 20 && kinds.len() >= 2,
+            "{n} plants of {} species",
+            kinds.len()
+        );
     }
 
     #[test]
@@ -536,7 +558,9 @@ mod tests {
                     let top = col.top(5, 9);
                     let b = c.get(p);
                     seen[usize::from(b)] = true;
-                    let plant = [ids.spruce_log, ids.spruce_leaves, ids.cactus].contains(&Some(b));
+                    let plant = t.species().iter().any(|m| {
+                        m.block(crate::vegetation::Part::Log) == b || m.crown_block() == b
+                    });
                     if wy > top && !plant {
                         assert_eq!(
                             b,

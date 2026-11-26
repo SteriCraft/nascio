@@ -41,7 +41,7 @@ crates/
   viewer/     nascio-viewer    client Bevy : menu, connexion, vue 3D, chat ; vol libre local
   atelier/    nascio-atelier   atelier de structures (outil de développement) : éditeur visuel
                                des essences (config/species.toml) et des structures (structures/)
-config/       species.toml, deposits.toml, atelier/ (blocs et réglages de l'atelier)
+config/       blocks.toml, species.toml, deposits.toml, atelier/ (blocs et réglages de l'atelier)
 structures/   structures faites main, un fichier TOML par structure (spec §5.1)
 docs/
 out/          sorties générées (PNG, mondes de test), ignorées par git

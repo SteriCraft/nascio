@@ -25,27 +25,39 @@ pub struct BiomePlants {
     pub plants: Vec<String>,
 }
 
-pub fn default_vegetation() -> Vec<BiomePlants> {
-    [
-        ("lake", 0.04, "spruce"),
-        ("tundra", 0.01, "spruce"),
-        ("boreal forest", 0.33, "spruce"),
-        ("temperate forest", 0.30, "spruce"),
-        ("mediterranean", 0.09, "spruce"),
-        ("steppe", 0.02, "spruce"),
-        ("hot desert", 0.03, "cactus"),
-        ("savanna", 0.04, "spruce"),
-        ("tropical rainforest", 0.45, "spruce"),
-        ("mangrove", 0.22, "spruce"),
-        ("marsh", 0.06, "spruce"),
-    ]
-    .into_iter()
-    .map(|(biome, density, plant)| BiomePlants {
-        biome: biome.into(),
-        density,
-        plants: vec![plant.into()],
+/// The game's species and vegetation by biome, compiled in: `config/species.toml`, the file
+/// the structure workshop writes (decision of 2026-11-26). Editing it changes
+/// `VoxelConfig::default()`, hence the chunks: the fingerprint test then asks for a new
+/// `GENERATOR_VERSION`.
+pub const DEFAULT_SPECIES_TOML: &str = include_str!("../../../config/species.toml");
+/// Where the workshop reads and writes it.
+pub const SPECIES_PATH: &str = "config/species.toml";
+
+/// `[[voxel.species]]` and `[[voxel.vegetation]]` of [`DEFAULT_SPECIES_TOML`].
+fn default_table() -> &'static (Vec<Species>, Vec<BiomePlants>) {
+    #[derive(Deserialize)]
+    struct File {
+        voxel: Table,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Table {
+        #[serde(default)]
+        species: Vec<Species>,
+        #[serde(default)]
+        vegetation: Vec<BiomePlants>,
+    }
+    static T: std::sync::OnceLock<(Vec<Species>, Vec<BiomePlants>)> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let f: File =
+            toml::from_str(DEFAULT_SPECIES_TOML).unwrap_or_else(|e| panic!("{SPECIES_PATH}: {e}"));
+        (f.voxel.species, f.voxel.vegetation)
     })
-    .collect()
+}
+
+/// The game's vegetation by biome ([`DEFAULT_SPECIES_TOML`]).
+pub fn default_vegetation() -> Vec<BiomePlants> {
+    default_table().1.clone()
 }
 
 /// Model builder of a species.
@@ -494,7 +506,14 @@ impl Species {
     }
 }
 
+/// The game's species ([`DEFAULT_SPECIES_TOML`]).
 pub fn default_species() -> Vec<Species> {
+    default_table().0.clone()
+}
+
+/// A conic spruce and a cactus, whose blocks are in every registry: a fixed template for the
+/// tests of the shapes.
+pub fn reference_species() -> Vec<Species> {
     vec![
         Species {
             name: "spruce".into(),
@@ -1857,9 +1876,9 @@ pub struct Plant {
 /// The draw of one vegetation cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellDraw {
-    /// Offset of the trunk in the cell.
-    pub ox: i32,
-    pub oz: i32,
+    /// Place of the trunk in the cell along each axis, in `[0, 1)` (see [`CellDraw::offset`]).
+    pub fx: f64,
+    pub fz: f64,
     /// Uniform numbers in `[0, 1)`: density, species pick, size.
     pub u: f64,
     pub pick: f64,
@@ -1870,18 +1889,25 @@ pub struct CellDraw {
     pub variant: u8,
 }
 
-/// The draw of vegetation cell `(ci, cj)` (wrapped), trunks at most `trunk` wide.
-///
-/// A trunk lies in `[0, cell - 2]` of its cell, so two trunks of neighbouring cells are at
-/// least one block apart, diagonals and the seam included. `cell` is at least `trunk + 2`.
-pub fn cell_draw(salt: u64, ci: i64, cj: i64, cell: i32, trunk: i32) -> CellDraw {
+impl CellDraw {
+    /// Offset in its cell of a trunk `w` wide, with at least `gap` free blocks to any trunk
+    /// of another cell: the trunk lies in `[0, cell - gap - w]` of its cell along each axis, so
+    /// it ends `gap` blocks before the next cell at the latest, whatever the neighbour's
+    /// width, diagonals and the seam included. Needs `w + gap <= cell`.
+    pub fn offset(&self, cell: i32, gap: i32, w: i32) -> (i32, i32) {
+        let n = f64::from((cell - gap - w + 1).max(1));
+        ((self.fx * n) as i32, (self.fz * n) as i32)
+    }
+}
+
+/// The draw of vegetation cell `(ci, cj)` (wrapped).
+pub fn cell_draw(salt: u64, ci: i64, cj: i64) -> CellDraw {
     let h = mix64(salt ^ mix64(((ci as u64) << 32) ^ (cj as u64 & 0xFFFF_FFFF)));
-    let c = (cell - trunk) as u64;
     let h2 = mix64(h);
     let h3 = mix64(h2);
     CellDraw {
-        ox: (h % c) as i32,
-        oz: ((h >> 16) % c) as i32,
+        fx: (h & 0xFFFF) as f64 / 65_536.0,
+        fz: ((h >> 16) & 0xFFFF) as f64 / 65_536.0,
         u: ((h >> 32) & 0xFF_FFFF) as f64 / f64::from(1 << 24),
         pick: unit(h2),
         size: unit(h3),
@@ -1895,7 +1921,7 @@ mod tests {
     use super::*;
 
     fn spruce() -> SpeciesModels {
-        SpeciesModels::new(&default_species()[0], &Blocks::builtin()).expect("spruce")
+        SpeciesModels::new(&reference_species()[0], &Blocks::builtin()).expect("spruce")
     }
 
     #[test]
@@ -1917,8 +1943,24 @@ mod tests {
     }
 
     #[test]
+    fn the_game_reads_the_workshop_file() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/species.toml");
+        let text = std::fs::read_to_string(path).expect("config/species.toml");
+        // The file holds the species and the vegetation only, and the game's default is it.
+        let cfg = crate::terrain::VoxelConfig::from_toml(&text).expect("valid file");
+        assert_eq!(cfg, crate::terrain::VoxelConfig::default());
+        assert!(default_species().len() > 2);
+        let names: Vec<_> = default_species().into_iter().map(|s| s.name).collect();
+        for v in default_vegetation() {
+            for p in &v.plants {
+                assert!(names.contains(p), "{}: no species {p}", v.biome);
+            }
+        }
+    }
+
+    #[test]
     fn heights_stay_within_the_jitter() {
-        for sp in default_species() {
+        for sp in reference_species() {
             let m = SpeciesModels::new(&sp, &Blocks::builtin()).expect("species");
             let (lo, hi) = (
                 sp.height_m * (1.0 - sp.size_jitter) - 0.5,
@@ -1926,7 +1968,7 @@ mod tests {
             );
             let mut seen = std::collections::BTreeSet::new();
             for k in 0..2000 {
-                let d = cell_draw(3, k, 7 * k, 5, 1);
+                let d = cell_draw(3, k, 7 * k);
                 let h = m.height(d.size);
                 assert!((lo..=hi).contains(&f64::from(h)), "{}: {h}", sp.name);
                 assert_eq!(m.model(h, 0).iter().map(|q| q.1).max(), Some(h - 1));
@@ -1955,7 +1997,7 @@ mod tests {
 
     #[test]
     fn missing_blocks_drop_the_species() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.log = "no such block".into();
         assert!(SpeciesModels::new(&s, &Blocks::builtin()).is_none());
         assert!(
@@ -1971,7 +2013,7 @@ mod tests {
         for shape in Shape::ALL {
             for jitter in [0.0, 0.3, 0.9] {
                 for height in [1.0, 1.5, 2.0, 3.0] {
-                    let mut s = default_species()[0].clone();
+                    let mut s = reference_species()[0].clone();
                     s.shape = shape;
                     s.height_m = height;
                     s.size_jitter = jitter;
@@ -1990,7 +2032,7 @@ mod tests {
 
     #[test]
     fn branched_wood_holds_together_and_branches_carry_leaves() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Branched;
         s.height_m = 20.0;
         s.crown_radius_m = 6.0;
@@ -2028,7 +2070,7 @@ mod tests {
 
     #[test]
     fn branched_plants_of_one_height_differ_and_may_rise_past_it() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Branched;
         (s.height_m, s.crown_radius_m, s.trunk_share) = (22.0, 6.5, 0.25);
         let m = SpeciesModels::new(&s, &Blocks::builtin()).expect("valid species");
@@ -2049,7 +2091,7 @@ mod tests {
 
     #[test]
     fn spreading_crowns_go_from_low_to_tall_on_connected_wood() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Spreading;
         (s.height_m, s.crown_radius_m, s.trunk_share) = (16.0, 8.0, 0.22);
         for w in 1..=3 {
@@ -2093,7 +2135,7 @@ mod tests {
 
     #[test]
     fn layered_crowns_rise_with_age_on_connected_wood() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Layered;
         (s.height_m, s.size_jitter) = (20.0, 0.55);
         (s.crown_radius_m, s.trunk_share, s.branch_max) = (7.0, 0.5, 12);
@@ -2138,7 +2180,7 @@ mod tests {
 
     #[test]
     fn steep_limbs_show_under_a_high_bumpy_crown_and_some_trunks_lean() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Spreading;
         (s.height_m, s.crown_radius_m, s.trunk_share) = (16.0, 6.5, 0.5);
         (s.clump_size, s.crown_low) = (0.35, 0.9);
@@ -2183,7 +2225,7 @@ mod tests {
 
     #[test]
     fn aged_species_follow_their_population_and_widen() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Spreading;
         (s.height_m, s.size_jitter, s.crown_radius_m) = (8.0, 0.25, 4.5);
         (s.max_age, s.trunk_width, s.trunk_share, s.variants) = (200.0, 3, 0.25, 32);
@@ -2208,7 +2250,7 @@ mod tests {
         let mut widths = [0; 3];
         let n = 20_000;
         for k in 0..n {
-            let d = cell_draw(11, k, 3 * k, 5, 3);
+            let d = cell_draw(11, k, 3 * k);
             let model = m.model(m.height(d.size), d.variant);
             let has = |w: i32| model.contains(&(w, 1, w, Part::Log));
             widths[usize::from(has(1)) + usize::from(has(2))] += 1;
@@ -2245,7 +2287,7 @@ mod tests {
 
     #[test]
     fn willow_strands_hang_under_the_crown_and_above_the_floor() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Spreading;
         (s.height_m, s.crown_radius_m, s.trunk_share) = (12.0, 6.5, 0.4);
         (s.trunk_width, s.clump_size, s.crown_low) = (2, 0.4, 0.85);
@@ -2274,7 +2316,7 @@ mod tests {
 
     #[test]
     fn palms_have_a_bare_stem_and_fronds() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.shape = Shape::Palm;
         (s.height_m, s.crown_radius_m, s.trunk_lean_deg) = (12.0, 4.5, 40.0);
         (s.branch_min, s.branch_max, s.limb_rise, s.variants) = (6, 9, 0.35, 8);
@@ -2334,7 +2376,7 @@ mod tests {
 
     #[test]
     fn taller_plants_may_have_more_branches() {
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         (s.height_m, s.branch_min, s.branch_max) = (20.0, 3, 8);
         let top = |h| branch_number(&s, h, 0.999);
         assert_eq!((top(14), top(20), top(26)), (6, 8, 10));
@@ -2349,14 +2391,14 @@ mod tests {
     #[test]
     fn out_of_range_parameters_are_named() {
         let b = Blocks::builtin();
-        for sp in default_species() {
+        for sp in reference_species() {
             assert_eq!(sp.validate(&b), Ok(()), "{}", sp.name);
         }
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.trunk_share = 1.5;
         assert!(s.validate(&b).unwrap_err().starts_with("trunk_share"));
         assert!(SpeciesModels::new(&s, &b).is_none());
-        let mut s = default_species()[0].clone();
+        let mut s = reference_species()[0].clone();
         s.trunk_width = 0;
         assert!(s.validate(&b).unwrap_err().starts_with("trunk_width"));
     }
@@ -2364,11 +2406,18 @@ mod tests {
     #[test]
     fn draws_are_deterministic_and_inside_the_cell() {
         for k in 0..1000 {
-            let d = cell_draw(7, k, -k, 5, 1);
-            assert!((0..4).contains(&d.ox) && (0..4).contains(&d.oz));
+            let d = cell_draw(7, k, -k);
+            assert!((0.0..1.0).contains(&d.fx) && (0.0..1.0).contains(&d.fz));
+            for w in 1..=MAX_TRUNK_WIDTH {
+                let (ox, oz) = d.offset(8, 2, w);
+                assert!(
+                    (0..=6 - w).contains(&ox) && (0..=6 - w).contains(&oz),
+                    "{w}"
+                );
+            }
             assert!((0.0..1.0).contains(&d.u) && (0.0..1.0).contains(&d.pick));
             assert!((0.0..1.0).contains(&d.size) && d.rot < 4);
-            assert_eq!(cell_draw(7, k, -k, 5, 1), d);
+            assert_eq!(cell_draw(7, k, -k), d);
         }
     }
 }

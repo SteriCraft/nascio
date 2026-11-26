@@ -6,7 +6,6 @@ use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS};
 use nascio_core::coords::{ChunkPos, LocalPos};
 use nascio_voxel::geology::Class;
 use nascio_voxel::{ColumnSet, Terrain, VoxelConfig, generate_chunk};
-use nascio_worldgen::blocks::BUILTIN;
 use nascio_worldgen::config::{Scale, WorldConfig};
 use nascio_worldgen::deposits::Shape;
 use nascio_worldgen::generate::generate_full;
@@ -76,7 +75,9 @@ fn column_layers_in_order() {
 fn ore_bodies_replace_rock_only() {
     let t = terrain();
     let g = t.geology();
-    let builtin = BUILTIN.len() as u16;
+    let builtin = nascio_worldgen::blocks::BlockRegistry::builtin()
+        .blocks
+        .len() as u16;
     let mut found = [false; 4];
     for shape in [Shape::Stock, Shape::Layer, Shape::Vein, Shape::Lens] {
         let mut ore_blocks = 0;

@@ -1,0 +1,337 @@
+# The game's blocks (spec §5), compiled into every program (nascio_chunk::block): a new world
+# takes them in this order (ids), then the ore blocks of the deposit catalogue, and stores the
+# table as its blocks.toml (name, colour, matter, density, render), sent to the client at
+# connection. `air` stays first (id 0: empty chunks). Adding, removing or reordering blocks
+# changes new worlds: bump GENERATOR_VERSION.
+#
+# [[block]]
+# name = "oak_leaves"
+# color = [72, 118, 50]       # sRGB colour without texture (and of the far ground)
+# matter = "solid"            # empty | solid (default) | fluid | layer
+# density = 200.0             # kg/m³ (default 600)
+# render = "cutout"           # opaque (default) | cutout (foliage: hides no face, cut out by
+#                             # its texture's alpha) | translucent (drawn as cutout for now)
+# tint = { fixed = [74, 120, 46] }  # textures: none (default) | "climate" (grass tint) |
+#                             # "color" (the block's colour) | { fixed = [r, g, b] } (sRGB);
+#                             # a tinted texture is grey, brought back to the tint on average
+# top_tint = "climate"        # tint of the top face only (default: tint)
+# texture = "oak_leaves"      # images of another block while this one has none of its own
+# top = "dirt"                # texture stem of a face (top, side, bottom), whatever exists
+#
+# Faces otherwise follow the naming rule of docs/textures.md.
+
+[[block]]
+name = "air"
+color = [0, 0, 0]
+matter = "empty"
+density = 0.0
+
+[[block]]
+name = "water"
+color = [38, 92, 150]
+matter = "fluid"
+density = 1000.0
+tint = "color"
+
+# Mantle magma under the Moho: infinite and deadly (spec §3).
+[[block]]
+name = "magma"
+color = [255, 96, 24]
+density = 3000.0
+
+[[block]]
+name = "grass"
+color = [88, 132, 58]
+density = 1400.0
+top_tint = "climate"
+bottom = "dirt"
+
+[[block]]
+name = "dirt"
+color = [118, 85, 58]
+density = 1500.0
+
+# Quartz sand: beaches, hot deserts, shallow sea floors, river beds.
+[[block]]
+name = "sand"
+color = [212, 196, 146]
+density = 1600.0
+
+[[block]]
+name = "gravel"
+color = [138, 130, 120]
+density = 1800.0
+
+[[block]]
+name = "regolith"
+color = [146, 118, 88]
+density = 1900.0
+
+[[block]]
+name = "laterite"
+color = [170, 74, 42]
+density = 2000.0
+
+[[block]]
+name = "sandstone"
+color = [198, 166, 116]
+density = 2300.0
+
+[[block]]
+name = "clay"
+color = [132, 122, 108]
+density = 2200.0
+
+[[block]]
+name = "limestone"
+color = [196, 192, 174]
+density = 2600.0
+
+[[block]]
+name = "gypsum"
+color = [228, 224, 214]
+density = 2300.0
+
+[[block]]
+name = "granite"
+color = [182, 152, 142]
+density = 2700.0
+
+[[block]]
+name = "gneiss"
+color = [142, 134, 130]
+density = 2750.0
+
+[[block]]
+name = "schist"
+color = [104, 114, 110]
+density = 2800.0
+
+[[block]]
+name = "basalt"
+color = [62, 62, 66]
+density = 2900.0
+
+[[block]]
+name = "gabbro"
+color = [50, 60, 54]
+density = 3000.0
+
+[[block]]
+name = "andesite"
+color = [112, 106, 102]
+density = 2650.0
+
+[[block]]
+name = "granulite"
+color = [122, 98, 94]
+density = 2900.0
+
+[[block]]
+name = "peridotite"
+color = [88, 112, 72]
+density = 3300.0
+
+# Surface soils by biome (M6, `[[voxel.soils]]`). Grass is one block everywhere: its
+# colour follows the climate (chunk and horizon tint).
+[[block]]
+name = "moss"
+color = [112, 122, 82]
+density = 1200.0
+
+[[block]]
+name = "podzol"
+color = [92, 70, 52]
+density = 1400.0
+bottom = "dirt"
+
+[[block]]
+name = "red_soil"
+color = [150, 72, 46]
+density = 1600.0
+
+[[block]]
+name = "mud"
+color = [84, 74, 60]
+density = 1700.0
+
+# Permanent ice (glaciers, sea and lake ice) and snow (M6).
+[[block]]
+name = "ice"
+color = [168, 204, 236]
+density = 917.0
+
+[[block]]
+name = "snow"
+color = [244, 247, 251]
+density = 400.0
+
+# Thin snow cover on top of a block, in the air cell above it (drawn 1/8 m thick).
+[[block]]
+name = "snow_layer"
+color = [244, 247, 251]
+matter = "layer"
+density = 200.0
+texture = "snow"
+
+# Vegetation (M6): the spruce and the cactus. Leaves are solid but see-through
+# (render = "cutout").
+[[block]]
+name = "spruce_log"
+color = [88, 64, 44]
+density = 600.0
+
+[[block]]
+name = "spruce_leaves"
+color = [42, 96, 50]
+density = 200.0
+render = "cutout"
+tint = { fixed = [40, 70, 42] }
+
+[[block]]
+name = "cactus"
+color = [74, 124, 60]
+density = 900.0
+
+# Chalk beds of marine and platform sediments (host of flint).
+[[block]]
+name = "chalk"
+color = [236, 232, 220]
+density = 2000.0
+
+# Trees of the vegetation species (`config/species.toml`, vegetation step 6).
+[[block]]
+name = "birch_log"
+color = [214, 210, 200]
+density = 600.0
+
+[[block]]
+name = "birch_leaves"
+color = [104, 148, 66]
+density = 200.0
+render = "cutout"
+tint = { fixed = [88, 130, 56] }
+
+[[block]]
+name = "oak_log"
+color = [96, 76, 54]
+density = 600.0
+
+[[block]]
+name = "oak_leaves"
+color = [72, 118, 50]
+density = 200.0
+render = "cutout"
+tint = { fixed = [74, 120, 46] }
+
+[[block]]
+name = "pine_log"
+color = [96, 76, 54]
+density = 600.0
+texture = "oak_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "pine_leaves"
+color = [42, 96, 50]
+density = 200.0
+render = "cutout"
+tint = { fixed = [40, 70, 42] }
+texture = "oak_leaves"  # TODO: no image of its own yet
+
+[[block]]
+name = "stone_pine_log"
+color = [96, 76, 54]
+density = 600.0
+texture = "oak_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "stone_pine_leaves"
+color = [42, 96, 50]
+density = 200.0
+render = "cutout"
+tint = { fixed = [40, 70, 42] }
+texture = "oak_leaves"  # TODO: no image of its own yet
+
+[[block]]
+name = "olive_log"
+color = [96, 76, 54]
+density = 600.0
+texture = "oak_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "olive_leaves"
+color = [122, 136, 104]
+density = 200.0
+render = "cutout"
+tint = { fixed = [132, 142, 118] }
+texture = "oak_leaves"  # TODO: no image of its own yet
+
+[[block]]
+name = "palm_log"
+color = [140, 104, 66]
+density = 600.0
+texture = "oak_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "palm_leaves"
+color = [92, 150, 52]
+density = 200.0
+render = "cutout"
+tint = { fixed = [92, 150, 52] }
+texture = "birch_leaves"  # TODO: no image of its own yet
+
+[[block]]
+name = "acacia_log"
+color = [120, 108, 96]
+density = 600.0
+texture = "oak_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "acacia_leaves"
+color = [120, 156, 60]
+density = 200.0
+render = "cutout"
+tint = { fixed = [120, 156, 60] }
+texture = "birch_leaves"  # TODO: no image of its own yet
+
+[[block]]
+name = "baobab_log"
+color = [150, 120, 100]
+density = 600.0
+texture = "spruce_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "baobab_leaves"
+color = [72, 112, 46]
+density = 200.0
+render = "cutout"
+tint = { fixed = [72, 112, 46] }
+texture = "oak_leaves"  # TODO: no image of its own yet
+
+[[block]]
+name = "kapok_log"
+color = [120, 96, 80]
+density = 600.0
+texture = "oak_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "kapok_leaves"
+color = [60, 112, 40]
+density = 200.0
+render = "cutout"
+tint = { fixed = [60, 112, 40] }
+texture = "oak_leaves"  # TODO: no image of its own yet
+
+[[block]]
+name = "willow_log"
+color = [110, 86, 62]
+density = 600.0
+texture = "oak_log"  # TODO: no image of its own yet
+
+[[block]]
+name = "willow_leaves"
+color = [96, 140, 74]
+density = 200.0
+render = "cutout"
+tint = { fixed = [96, 140, 74] }
+texture = "birch_leaves"  # TODO: no image of its own yet

@@ -4,7 +4,7 @@
 //! (`blocks.toml`); code refers to blocks by name.
 
 pub use nascio_chunk::block::{
-    AIR, BUILTIN, BlockDef, BlockId, BlockRegistry, Matter, srgb_to_linear,
+    AIR, BlockDef, BlockId, BlockRegistry, Matter, Render, srgb_to_linear,
 };
 
 /// Ids of the rock-column blocks the generator places (resolved by name).

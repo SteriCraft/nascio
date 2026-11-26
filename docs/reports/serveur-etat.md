@@ -32,7 +32,7 @@ Chantiers décidés par l'auteur (`decisions.md`, décisions du 2026-11-18), dan
 4. ~~horizon en tuiles et climat réduit envoyés par le serveur~~ fait (rapport `chantier-4.md` ; commits `2e685aa`, `f166636`, `5ed1939` et la documentation ; le travail Interfaces est commité à part, `daa81de`) : protocole v8, `WorldSky` 392 Ko, horizon 341 Ko, cache `client-cache/`, client sans monde local. **Non poussé, non testé** ;
 5. **mouvement autoritaire**, avec prédiction et réconciliation (plan validé le 2026-11-18, rapport `chantier-5.md`) : 5.1 fait (crate `nascio-physics`) ; 5.2 fait (protocole v9 : commandes et `PlayerState` en datagrammes, `InputQueue`) ; 5.3 fait (protocole v10 : le serveur simule les joueurs, `movement.rs`, `world_view.rs`, mort et réapparition, vol des administrateurs, portée de 5 m des yeux) ; suivent 5.4 prédiction du client, 5.5 visualiseur, 5.6 tests d'intégration et documentation.
 
-À faire au prochain changement de format du monde (décision de l'auteur, 2026-11-18) : le feuillage devient une propriété de `blocks.toml` (aujourd'hui déduit du nom, `nascio_chunk::block::FOLIAGE`).
+Fait le 2026-11-26 (version 25) : le feuillage est une propriété de `blocks.toml` (`render`).
 
 Questions encore ouvertes pour l'auteur : la physique du joueur ; si le vol libre reste un droit d'administrateur ; la confiance au premier usage du certificat (découverte, §8.7), à remplacer pour les serveurs publics (empreinte publiée par le site ?).
 

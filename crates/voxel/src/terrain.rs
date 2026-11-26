@@ -129,9 +129,11 @@ pub struct VoxelConfig {
     pub tree_line_warm_c: f64,
     /// Plants grow on slopes up to this, m/m.
     pub plant_max_slope: f64,
-    /// Side of the vegetation cells (at most one plant each), m; divides `WORLD_SIZE`, at
-    /// least the widest trunk + 2 (one block between trunks).
+    /// Side of the vegetation cells (at most one plant each), m; divides `WORLD_SIZE`. A
+    /// species whose trunk is wider than `plant_cell_m - plant_trunk_gap` is dropped.
     pub plant_cell_m: i32,
+    /// Free blocks at least between two trunks (at least 1).
+    pub plant_trunk_gap: i32,
     /// Plant species (`[[voxel.species]]`); one whose blocks are missing is dropped.
     pub species: Vec<Species>,
     /// Plants of each biome (`[[voxel.vegetation]]`); biomes not listed have none.
@@ -288,7 +290,8 @@ impl Default for VoxelConfig {
             soils: default_soils(),
             tree_line_warm_c: 10.0,
             plant_max_slope: 0.7,
-            plant_cell_m: 5,
+            plant_cell_m: 8,
+            plant_trunk_gap: 2,
             species: default_species(),
             vegetation: default_vegetation(),
             far_canopy_gain: 3.0,
@@ -368,12 +371,12 @@ fn resolve_plants(
     })
 }
 
-/// The species of `cfg` whose blocks exist and whose trunk fits the cells.
+/// The species of `cfg` whose blocks exist and whose trunk fits the cells with its gap.
 fn resolve_species(cfg: &VoxelConfig, blocks: &Blocks, cell: i32) -> Vec<SpeciesModels> {
     cfg.species
         .iter()
         .filter_map(|s| SpeciesModels::new(s, blocks))
-        .filter(|s| s.trunk_width + 2 <= cell)
+        .filter(|s| s.trunk_width + plant_gap(cfg) <= cell)
         .collect()
 }
 
@@ -406,7 +409,6 @@ pub struct Terrain {
     /// Plants by biome code: density and species.
     plants: [(f64, Vec<u16>); biomes::code::COUNT],
     /// Widest trunk, and farthest block from a trunk, blocks.
-    trunk_max: i32,
     plant_reach: i32,
     /// Hash salt of the vegetation cells.
     plant_salt: u64,
@@ -472,11 +474,20 @@ fn lake_level(elevation: &PeriodicGrid<f32>, depth: &PeriodicGrid<f32>) -> Perio
     })
 }
 
-/// Side of the vegetation cells: `plant_cell_m` when valid (at least 3, divides the world),
-/// else 5.
+/// Side of the vegetation cells: `plant_cell_m` when valid (room for a trunk of one block and
+/// its gap, divides the world), else 8.
 fn plant_cell(cfg: &VoxelConfig) -> i32 {
     let c = cfg.plant_cell_m;
-    if c >= 3 && WORLD_SIZE % c == 0 { c } else { 5 }
+    if c > plant_gap(cfg) && WORLD_SIZE % c == 0 {
+        c
+    } else {
+        8
+    }
+}
+
+/// Free blocks between two trunks: `plant_trunk_gap`, at least 1.
+fn plant_gap(cfg: &VoxelConfig) -> i32 {
+    cfg.plant_trunk_gap.max(1)
 }
 
 impl Terrain {
@@ -545,7 +556,6 @@ impl Terrain {
             detail: Detail::new(seed, &world.config.erosion),
             soils: resolve_soils(&cfg, &blocks),
             plants: resolve_plants(&cfg, &species),
-            trunk_max: species.iter().map(|s| s.trunk_width).max().unwrap_or(1),
             plant_reach: species.iter().map(SpeciesModels::reach).max().unwrap_or(0),
             species,
             plant_salt: nascio_world::rng::stage_u64(seed, "vegetation"),
@@ -976,14 +986,14 @@ impl Terrain {
                     self.plant_salt,
                     i64::from(ci).rem_euclid(n),
                     i64::from(cj).rem_euclid(n),
-                    cell,
-                    self.trunk_max,
                 );
-                let (x, z) = (ci * cell + d.ox, cj * cell + d.oz);
-                if d.u >= max_density || !(x0..=x1).contains(&x) || !(z0..=z1).contains(&z) {
+                if d.u >= max_density {
                     continue;
                 }
-                if let Some(p) = self.plant_at(x, z, &d) {
+                if let Some(p) = self.plant_at(ci * cell, cj * cell, &d)
+                    && (x0..=x1).contains(&p.x)
+                    && (z0..=z1).contains(&p.z)
+                {
                     out.push(p);
                 }
             }
@@ -991,17 +1001,31 @@ impl Terrain {
         out
     }
 
-    /// The plant drawn at column `(x, z)`, if its biome and ground allow it.
-    fn plant_at(&self, x: i32, z: i32, d: &crate::vegetation::CellDraw) -> Option<Plant> {
-        let (fx, fz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
-        let col = self.column_geo(fx, fz);
+    /// The plant drawn in the cell whose corner is `(cx, cz)`, if its biome and ground allow
+    /// it. The biome is read where a trunk of one block would stand; a wider trunk then
+    /// keeps the same draw over its narrower range (it moves back by less than its width).
+    fn plant_at(&self, cx: i32, cz: i32, d: &crate::vegetation::CellDraw) -> Option<Plant> {
+        let (cell, gap) = (self.plant_cell(), plant_gap(&self.cfg));
+        let (ox, oz) = d.offset(cell, gap, 1);
+        let col = self.column_geo(f64::from(cx + ox) + 0.5, f64::from(cz + oz) + 0.5);
         let biome = col.biome;
         let (density, kinds) = &self.plants[usize::from(biome).min(biomes::code::COUNT - 1)];
-        if d.u >= *density || kinds.is_empty() || col.river {
+        if d.u >= *density || kinds.is_empty() {
             return None;
         }
         let species = kinds[((d.pick * kinds.len() as f64) as usize).min(kinds.len() - 1)];
         let kind = &self.species[usize::from(species)];
+        let (ox, oz) = d.offset(cell, gap, kind.trunk_width);
+        let (x, z) = (cx + ox, cz + oz);
+        let (fx, fz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
+        let col = if kind.trunk_width > 1 {
+            self.column_geo(fx, fz)
+        } else {
+            col
+        };
+        if col.river {
+            return None;
+        }
         let top = self.height(fx, fz).floor() as i32;
         if top <= self.cfg.beach_high_m || self.water_top(fx, fz) > top + 1 {
             return None;
@@ -1130,19 +1154,27 @@ pub(crate) mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
-        /// Two trunks are never adjacent (Chebyshev distance >= 2), also across the seam.
+        /// Between two trunks, `plant_trunk_gap` free blocks at least (their widths
+        /// included, diagonals too), also across the seam.
         #[test]
-        fn trunks_are_at_least_one_block_apart(
+        fn trunks_keep_their_gap(
             x0 in prop_oneof![-40i32..40, (WORLD_SIZE - 40)..WORLD_SIZE],
             z0 in prop_oneof![-40i32..40, (WORLD_SIZE - 40)..WORLD_SIZE],
         ) {
             let t = test_terrain();
-            let plants = t.plants_in(x0, z0, x0 + 63, z0 + 63);
+            let gap = t.config().plant_trunk_gap;
+            let plants = t.plants_in(x0, z0, x0 + 95, z0 + 95);
+            let width = |p: &Plant| t.species()[usize::from(p.species)].trunk_width;
+            // Free blocks between the spans `[a, a + wa)` and `[b, b + wb)` along an axis.
+            let free = |a: i32, wa: i32, b: i32, wb: i32| {
+                let d = nascio_core::torus::delta(a, b);
+                if d >= 0 { d - wa } else { -d - wb }
+            };
             for (i, a) in plants.iter().enumerate() {
                 for b in &plants[i + 1..] {
-                    let dx = nascio_core::torus::delta(a.x, b.x);
-                    let dz = nascio_core::torus::delta(a.z, b.z);
-                    prop_assert!(dx.abs().max(dz.abs()) >= 2, "{a:?} {b:?}");
+                    let (wa, wb) = (width(a), width(b));
+                    let f = free(a.x, wa, b.x, wb).max(free(a.z, wa, b.z, wb));
+                    prop_assert!(f >= gap, "{a:?} {b:?}: {f} free");
                 }
             }
         }

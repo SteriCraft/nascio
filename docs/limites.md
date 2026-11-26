@@ -10,8 +10,6 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 
 **L2. Les porphyres de la graine 42 sont aux trois quarts sous la mer** (arcs insulaires). Depuis la version 20, leurs chapeaux de cuivre et l'uranium en front d'oxydation ne restent qu'à terre (contexte `land`), mais le cuivre profond reste rare à terre. C'est un trait de la tectonique de cette graine, pas un défaut de code. Source : `reports/gisements-surface.md`.
 
-**L3. Le feuillage est déduit du nom du bloc** (`nascio_chunk::block::FOLIAGE`), pas déclaré dans `blocks.toml`. À corriger au prochain changement de format du monde (décision de l'auteur, 2026-11-18).
-
 ## Visualiseur et rendu
 
 **L4. `DeviceLost` (Vulkan)** : vu une fois sur quatre lancements du visualiseur connecté, puis dans l'atelier (2026-11-21), suivi d'une panique de wgpu (swapchain, tampons). Relancer suffit. Cause non établie (pilote ou GPU) ; essai possible sous DX12 (`$env:WGPU_BACKEND = 'dx12'`). Source : `reports/chantier-5.md` §5.5.
@@ -19,8 +17,6 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 **L5. Le panneau F3 n'a pas la souris pendant le jeu connecté**, puisque la souris est capturée. Échap la libère.
 
 **L6. La vitesse de vol affichée (molette) n'est pas plafonnée** à `fly_max_speed` ; la physique, elle, la plafonne à 120 m/s.
-
-**L7. Les règles des faces et les teintes des textures sont écrites dans le code**, pas dans un fichier TOML. Les textures de l'auteur sont hors du dépôt (`--textures <dossier>`). Sans dossier, les blocs gardent leur couleur.
 
 **L8. Le coût des aurores n'est pas mesuré sur le portable Linux** (RTX 3050 Mobile), la machine cible ; seuls les bancs des sous-lots 5b et 5c y ont été refaits. Source : `rapport-audit-M7.md` §0 et §9 (constat R5).
 
