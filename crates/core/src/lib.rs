@@ -19,4 +19,4 @@ pub use atmosphere::AtmosphereConfig;
 pub use consts::WORLD_SIZE;
 pub use coords::{BlockPos, ChunkPos, LocalPos, WorldPos};
 pub use geotherm::GeothermConfig;
-pub use time::{GameClock, GameTime};
+pub use time::{GameClock, GameTime, TimeFlow};

@@ -72,10 +72,10 @@ struct Args {
     /// Chunk view distance, m (default: the saved setting, else 512 m).
     #[arg(long)]
     view_distance: Option<f32>,
-    /// Fixed local solar hour for lighting (default: real time).
+    /// Fixed local solar hour for lighting, local world only (default: real time).
     #[arg(long)]
     hour: Option<f64>,
-    /// Day of the year (0..365) for the 3D sky (default: real time).
+    /// Day of the year (0..365) for the 3D sky, local world only (default: real time).
     #[arg(long)]
     day: Option<f64>,
     /// Disable the sun shadows.
@@ -569,6 +569,7 @@ impl LocalWorld {
             lapse_rate_c_per_m: world.config.climate.lapse_rate_c_per_m,
             atmosphere: world.config.atmosphere,
             geotherm: world.config.geotherm,
+            server_time: None,
         };
         Ok(Self {
             terrain,
@@ -602,7 +603,10 @@ fn adopt_remote(
     mut god: ResMut<god::God>,
 ) {
     let sky = &remote.sky;
-    commands.insert_resource(fly::WorldInfo::from_sky(&sky.world));
+    commands.insert_resource(fly::WorldInfo {
+        server_time: Some(remote.time.clone()),
+        ..fly::WorldInfo::from_sky(&sky.world)
+    });
     match sky.climate.decode() {
         Ok(c) => maps.replace(sky::ClimateParts::from_sky(c), &mut images),
         Err(e) => error!("the server's climate: {e:#}"),

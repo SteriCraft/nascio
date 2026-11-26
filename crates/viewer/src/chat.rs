@@ -1,6 +1,7 @@
 //! The chat (network mode): Enter opens a line to write to every player; the lines of the
 //! server (arrivals, departures, bans, players, administrators) show in the bottom-left
-//! corner and fade after a while when the chat is closed.
+//! corner and fade after a while when the chat is closed. Up and Down bring back the lines
+//! written before.
 
 use std::collections::VecDeque;
 
@@ -24,6 +25,63 @@ pub struct ChatBox {
     input: String,
     /// Text, colour and arrival time (s) of the lines.
     lines: VecDeque<(String, egui::Color32, f64)>,
+    /// Lines written before.
+    history: History,
+}
+
+/// The lines the player wrote, oldest first, and the one brought back.
+#[derive(Default)]
+struct History {
+    lines: VecDeque<String>,
+    /// Index of the line shown (`None`: the line being written).
+    at: Option<usize>,
+    /// The line being written, kept while older ones are shown.
+    draft: String,
+}
+
+impl History {
+    /// A line sent: last of the history (unless it repeats the last one).
+    fn push(&mut self, line: &str) {
+        if self.lines.back().is_none_or(|l| l != line) {
+            self.lines.push_back(line.to_owned());
+            if self.lines.len() > KEPT {
+                self.lines.pop_front();
+            }
+        }
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.at = None;
+        self.draft.clear();
+    }
+
+    /// The line before the one shown (`current`: what the field holds); `None` at the first.
+    fn up(&mut self, current: &str) -> Option<String> {
+        let k = match self.at {
+            None => {
+                let k = self.lines.len().checked_sub(1)?;
+                self.draft = current.to_owned();
+                k
+            }
+            Some(0) => return None,
+            Some(k) => k - 1,
+        };
+        self.at = Some(k);
+        Some(self.lines[k].clone())
+    }
+
+    /// The line after the one shown, then the line being written; `None` if none is shown.
+    fn down(&mut self) -> Option<String> {
+        let k = self.at?;
+        if k + 1 < self.lines.len() {
+            self.at = Some(k + 1);
+            Some(self.lines[k + 1].clone())
+        } else {
+            self.at = None;
+            Some(std::mem::take(&mut self.draft))
+        }
+    }
 }
 
 /// How a line of the server reads.
@@ -126,12 +184,32 @@ pub fn chat_ui(
                     if !edit.has_focus() && !edit.lost_focus() {
                         edit.request_focus();
                     }
-                    let (enter, escape) = ui.input(|i| {
+                    let (enter, escape, up, down) = ui.input(|i| {
                         (
                             i.key_pressed(egui::Key::Enter),
                             i.key_pressed(egui::Key::Escape),
+                            i.key_pressed(egui::Key::ArrowUp),
+                            i.key_pressed(egui::Key::ArrowDown),
                         )
                     });
+                    let recalled = if up {
+                        chat.history.up(&chat.input)
+                    } else if down {
+                        chat.history.down()
+                    } else {
+                        None
+                    };
+                    if let Some(line) = recalled {
+                        chat.input = line;
+                        // The cursor at the end of the line brought back.
+                        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), edit.id)
+                            .unwrap_or_default();
+                        let end = egui::text::CCursor::new(chat.input.chars().count());
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                        state.store(ui.ctx(), edit.id);
+                    }
                     if escape {
                         close = true;
                     } else if enter && edit.lost_focus() {
@@ -144,6 +222,7 @@ pub fn chat_ui(
     if let Some(text) = send
         && !text.trim().is_empty()
     {
+        chat.history.push(text.trim());
         remote.send(ClientMsg::Chat {
             text: text.trim().to_owned(),
         });
@@ -151,9 +230,30 @@ pub fn chat_ui(
     if close {
         chat.open = false;
         chat.input.clear();
+        chat.history.reset();
     }
     if !open && !shown.is_empty() {
         // Let the lines fade without input.
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_goes_back_and_forth() {
+        let mut h = History::default();
+        assert_eq!(h.up("x"), None);
+        h.push("a");
+        h.push("b");
+        h.push("b");
+        assert_eq!(h.up("draft").as_deref(), Some("b"));
+        assert_eq!(h.up("b").as_deref(), Some("a"));
+        assert_eq!(h.up("a"), None);
+        assert_eq!(h.down().as_deref(), Some("b"));
+        assert_eq!(h.down().as_deref(), Some("draft"));
+        assert_eq!(h.down(), None);
     }
 }

@@ -40,6 +40,9 @@ pub struct ServerHello {
     pub blocks: Vec<BlockDef>,
     /// Server UTC time, milliseconds since the Unix epoch, when the message was built.
     pub server_unix_ms: i64,
+    /// How the game time runs (real time, or set by the server's administrator); then
+    /// [`ServerMsg::Time`] at each change.
+    pub time: nascio_core::TimeFlow,
     /// Entity id of the player.
     pub player: u32,
     /// Spawn position (world metres; x and z wrapped).
@@ -171,6 +174,8 @@ pub enum ServerMsg {
     Inventory(crate::inventory::Inventory),
     /// God mode is on or off for the player (asked, or set by the console).
     God(bool),
+    /// The game time was set by the server (or back to real time): every player shows it.
+    Time(nascio_core::TimeFlow),
 }
 
 /// Why a player died; the client words it in its own language.
@@ -245,6 +250,7 @@ mod tests {
             fingerprint: "abc".into(),
             blocks: nascio_chunk::BlockRegistry::builtin().blocks,
             server_unix_ms: 1_795_000_000_000,
+            time: nascio_core::TimeFlow::Real,
             player: 7,
             spawn: [99_999.5, 64.0, 0.25],
             chunk_radius_m: 512,
@@ -292,6 +298,11 @@ mod tests {
             }),
             ServerMsg::Chat(Chat::Command(CommandError::Usage("teleport".into()))),
             ServerMsg::God(true),
+            ServerMsg::Time(nascio_core::TimeFlow::set(
+                nascio_core::GameTime::from_seconds(-3_600.5),
+                1_795_000_000_000,
+                3_600.0,
+            )),
             ServerMsg::Inventory(crate::inventory::Inventory::default()),
         ];
         for m in msgs {

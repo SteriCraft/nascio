@@ -50,9 +50,11 @@ const GROUND_CLEARANCE: f64 = 1.7;
 #[derive(Resource, Clone, Debug)]
 pub struct FlySettings {
     pub view_distance_m: f32,
-    /// Local solar hour forced for lighting; `None` follows real time (spec §2.3).
+    /// Local solar hour forced for lighting (`--hour`, local world only: connected, the
+    /// server's time rules); `None` follows real time (spec §2.3).
     pub fixed_hour: Option<f64>,
-    /// Day of the year forced for the sky and the seasons; `None` follows real time.
+    /// Day of the year forced for the sky and the seasons (`--day`, local world only); `None`
+    /// follows real time.
     pub fixed_day: Option<f64>,
     /// Sun shadows near the camera.
     pub shadows: bool,
@@ -163,6 +165,8 @@ pub struct WorldInfo {
     pub atmosphere: nascio_core::AtmosphereConfig,
     /// Underground temperature (HUD below ground, local world only).
     pub geotherm: nascio_core::GeothermConfig,
+    /// Connected: the game time as the server runs it (`None`: the local clock).
+    pub server_time: Option<Arc<nascio_client::ServerTime>>,
 }
 
 impl WorldInfo {
@@ -175,6 +179,15 @@ impl WorldInfo {
             lapse_rate_c_per_m: 0.0065,
             atmosphere: Default::default(),
             geotherm: Default::default(),
+            server_time: None,
+        }
+    }
+
+    /// The game time now: the server's when connected, else from the local clock.
+    pub fn now(&self) -> nascio_core::GameTime {
+        match &self.server_time {
+            Some(t) => t.now(&self.clock),
+            None => self.clock.now(),
         }
     }
 
@@ -187,6 +200,7 @@ impl WorldInfo {
             lapse_rate_c_per_m: w.lapse_rate_c_per_m,
             atmosphere: w.atmosphere,
             geotherm: Default::default(),
+            server_time: None,
         }
     }
 }
@@ -1128,24 +1142,6 @@ pub fn hud(
                 ));
             }
             ui.separator();
-            let mut fixed = settings.fixed_hour.is_some();
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut fixed, "fixed solar hour");
-                let mut hour = settings.fixed_hour.unwrap_or(10.0);
-                if fixed {
-                    ui.add(egui::Slider::new(&mut hour, 0.0..=24.0));
-                }
-                settings.fixed_hour = fixed.then_some(hour);
-            });
-            let mut fixed_day = settings.fixed_day.is_some();
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut fixed_day, "fixed day");
-                let mut day = settings.fixed_day.unwrap_or(172.0);
-                if fixed_day {
-                    ui.add(egui::Slider::new(&mut day, 0.0..=364.0));
-                }
-                settings.fixed_day = fixed_day.then_some(day);
-            });
             ui.checkbox(&mut settings.night_floor, "night floor");
             if let Some(p) = sky.sun {
                 ui.monospace(format!(

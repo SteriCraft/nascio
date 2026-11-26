@@ -174,8 +174,12 @@ async fn abuses_are_refused_and_logged() {
     // The bucket refills (50 per second); erin still answers.
     tokio::time::sleep(Duration::from_secs(3)).await;
     erin.send(ClientMsg::Ping { client_ms: 7 });
+    // (The connection's own clock probes are answered too: the one with our number.)
     let m = wait_for(&mut erin, 20, |m| {
-        matches!(m, ServerMsg::Pong { .. } | ServerMsg::Kick { .. })
+        matches!(
+            m,
+            ServerMsg::Pong { client_ms: 7, .. } | ServerMsg::Kick { .. }
+        )
     })
     .await;
     assert!(matches!(m, ServerMsg::Pong { client_ms: 7, .. }), "{m:?}");

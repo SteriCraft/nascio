@@ -11,6 +11,7 @@ use anyhow::{Context, bail};
 use nascio_chunk::horizon::HorizonTile;
 use nascio_chunk::{BlockRegistry, Blocks};
 use nascio_protocol::chunk::{Column, MAX_COLUMN_BYTES};
+use nascio_protocol::clock::Probe;
 use nascio_protocol::frame::{Deframer, MAX_CONTROL_FRAME, frame};
 use nascio_protocol::horizon::{MAX_TILE_BYTES, decode_tile};
 use nascio_protocol::messages::{
@@ -22,6 +23,13 @@ use nascio_protocol::{ServerDatagram, UniKind};
 use quinn::rustls::RootCertStore;
 use quinn::rustls::pki_types::CertificateDer;
 use tokio::sync::mpsc;
+
+use crate::time::{ServerTime, unix_ms};
+
+/// Clock probes sent one second apart after the handshake, then one every
+/// [`PROBE_EVERY`].
+const FIRST_PROBES: u32 = 8;
+const PROBE_EVERY: Duration = Duration::from_secs(30);
 
 /// What the server sends after the handshake.
 #[derive(Debug)]
@@ -53,6 +61,9 @@ pub struct Connection {
     pub events: mpsc::UnboundedReceiver<Event>,
     /// Compressed column bytes received (statistics).
     pub column_bytes: Arc<AtomicU64>,
+    /// The game time as the server runs it (kept up to date by the connection: `Time`
+    /// messages, clock probes).
+    pub time: Arc<ServerTime>,
     _endpoint: quinn::Endpoint,
 }
 
@@ -130,6 +141,7 @@ pub async fn connect_with(
         name: name.to_owned(),
         auth,
     });
+    let sent_ms = unix_ms();
     send.write_all(&frame(&to_bytes(&hello)?)).await?;
     let mut de = Deframer::new(MAX_CONTROL_FRAME);
     let first = loop {
@@ -148,6 +160,14 @@ pub async fn connect_with(
         ServerMsg::Refused { reason } => bail!("refused by the server: {reason}"),
         m => bail!("unexpected first message {m:?}"),
     };
+    let time = Arc::new(ServerTime::new(
+        hello.time,
+        Probe {
+            sent_ms,
+            received_ms: unix_ms(),
+            server_ms: hello.server_unix_ms,
+        },
+    ));
     let blocks = Blocks::new(BlockRegistry {
         blocks: hello.blocks.clone(),
     })
@@ -165,8 +185,27 @@ pub async fn connect_with(
         }
         let _ = send.finish();
     });
-    // Reader of the control stream.
-    let ev2 = ev.clone();
+    // Clock probes (the answers go to `time`). A weak sender: dropping the connection still
+    // ends the control stream.
+    let pings = out.downgrade();
+    tokio::spawn(async move {
+        for k in 0.. {
+            let client_ms = unix_ms();
+            let Some(tx) = pings.upgrade() else { break };
+            if tx.send(ClientMsg::Ping { client_ms }).is_err() {
+                break;
+            }
+            drop(tx);
+            let wait = if k < FIRST_PROBES {
+                Duration::from_secs(1)
+            } else {
+                PROBE_EVERY
+            };
+            tokio::time::sleep(wait).await;
+        }
+    });
+    // Reader of the control stream. The time and the clock probes are also read here.
+    let (ev2, time2) = (ev.clone(), time.clone());
     tokio::spawn(async move {
         let mut buf = vec![0u8; 16 << 10];
         let reason = loop {
@@ -174,6 +213,18 @@ pub async fn connect_with(
                 match de.next_frame() {
                     Ok(Some(f)) => match from_bytes::<ServerMsg>(&f) {
                         Ok(m) => {
+                            match m {
+                                ServerMsg::Pong {
+                                    client_ms,
+                                    server_unix_ms,
+                                } => time2.probe(Probe {
+                                    sent_ms: client_ms,
+                                    received_ms: unix_ms(),
+                                    server_ms: server_unix_ms,
+                                }),
+                                ServerMsg::Time(flow) => time2.set_flow(flow),
+                                _ => {}
+                            }
                             let _ = ev2.send(Event::Msg(m));
                         }
                         Err(e) => return drop(ev2.send(Event::Closed(format!("{e:#}")))),
@@ -254,6 +305,7 @@ pub async fn connect_with(
         out,
         events,
         column_bytes,
+        time,
         _endpoint: endpoint,
     })
 }

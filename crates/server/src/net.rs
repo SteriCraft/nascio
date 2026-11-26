@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use nascio_chunk::horizon::MAX_LEVELS;
+use nascio_core::TimeFlow;
 use nascio_core::consts::{CHUNK_SIZE, WORLD_SIZE_F64};
 use nascio_core::torus;
 use nascio_protocol::UniKind;
@@ -63,6 +64,9 @@ pub struct Shared {
     pub sessions: Mutex<BTreeMap<String, Session>>,
     /// Spawn sites and the points of the accounts.
     pub spawns: Arc<crate::spawn::Spawns>,
+    /// How the game time runs (real time unless the administrator set it; not saved: real
+    /// time again at the next start).
+    pub time: Mutex<TimeFlow>,
 }
 
 /// A player online.
@@ -139,6 +143,20 @@ impl Shared {
             .values()
         {
             let _ = s.link.out.send(msg.clone());
+        }
+    }
+
+    /// How the game time runs now.
+    pub fn time(&self) -> TimeFlow {
+        *self.time.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Sets how the game time runs, for the server and every player.
+    pub fn set_time(&self, flow: TimeFlow) {
+        let mut t = self.time.lock().unwrap_or_else(|e| e.into_inner());
+        if *t != flow {
+            *t = flow;
+            self.broadcast(&ServerMsg::Time(flow));
         }
     }
 
@@ -352,6 +370,7 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
     let mut sh = shared.hello.clone();
     sh.player = id;
     sh.server_unix_ms = unix_ms();
+    sh.time = shared.time();
     sh.spawn = last.unwrap_or(home.pos);
     sh.admin = shared.accounts.is_admin(&name);
     send.write_all(&frame(&to_bytes(&ServerMsg::Hello(Box::new(sh.clone())))?))
@@ -394,6 +413,9 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
             },
         );
     }
+    // Again now that the session is listed: a change between the hello and here was not
+    // broadcast to it.
+    let _ = link.out.send(ServerMsg::Time(shared.time()));
     shared.online.fetch_add(1, Ordering::Relaxed);
     crate::say!("{name} joined ({ip})");
     shared.broadcast(&ServerMsg::Chat(Chat::Joined(name.clone())));

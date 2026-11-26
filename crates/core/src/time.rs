@@ -42,6 +42,58 @@ impl GameClock {
     }
 }
 
+/// How the game time runs on a server: from UTC, or as its administrator set it. Either way
+/// it is a function of UTC (no internal clock): a set time is an anchor on the UTC timeline
+/// and a rate, so the server and its clients compute the same instant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum TimeFlow {
+    /// Real time (spec §2.3).
+    #[default]
+    Real,
+    /// Game time `anchor_s` at the real instant `anchor_unix_ms`, running at `rate` game
+    /// seconds per real second (0: paused, 1: normal speed, 3 600: one game day per second).
+    Set {
+        anchor_unix_ms: i64,
+        anchor_s: f64,
+        rate: f64,
+    },
+}
+
+impl TimeFlow {
+    /// Game time at the real instant `unix_ms` (UTC, ms since the Unix epoch).
+    pub fn at(&self, clock: &GameClock, unix_ms: i64) -> GameTime {
+        match *self {
+            TimeFlow::Real => {
+                GameTime::from_seconds((unix_ms - clock.epoch.as_millisecond()) as f64 / 1_000.0)
+            }
+            TimeFlow::Set {
+                anchor_unix_ms,
+                anchor_s,
+                rate,
+            } => GameTime::from_seconds(
+                anchor_s + (unix_ms - anchor_unix_ms) as f64 / 1_000.0 * rate,
+            ),
+        }
+    }
+
+    /// A set time: `time` at `unix_ms`, then running at `rate`.
+    pub fn set(time: GameTime, unix_ms: i64, rate: f64) -> Self {
+        TimeFlow::Set {
+            anchor_unix_ms: unix_ms,
+            anchor_s: time.seconds(),
+            rate,
+        }
+    }
+
+    /// Game seconds per real second.
+    pub fn rate(&self) -> f64 {
+        match *self {
+            TimeFlow::Real => 1.0,
+            TimeFlow::Set { rate, .. } => rate,
+        }
+    }
+}
+
 /// A game instant: real seconds since `GAME_EPOCH`.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct GameTime {
@@ -126,6 +178,19 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn time_flow_follows_utc() {
+        let clock = GameClock::default();
+        let ts: Timestamp = "2026-01-01T01:30:00Z".parse().unwrap();
+        let ms = ts.as_millisecond();
+        assert_eq!(TimeFlow::Real.at(&clock, ms), clock.time_at(ts));
+        let set = TimeFlow::set(GameTime::from_seconds(100.0), ms, 3_600.0);
+        assert_eq!(set.at(&clock, ms).seconds(), 100.0);
+        assert_eq!(set.at(&clock, ms + 2_000).seconds(), 7_300.0);
+        let paused = TimeFlow::set(GameTime::from_seconds(-5.0), ms, 0.0);
+        assert_eq!(paused.at(&clock, ms + 60_000).seconds(), -5.0);
     }
 
     #[test]

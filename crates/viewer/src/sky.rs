@@ -373,21 +373,22 @@ fn cell_heights(world: &World, res: usize) -> Vec<f64> {
         .collect()
 }
 
-/// Instant shown by the 3D mode: real time, or the fixed day of year and local solar hour of
-/// the settings. Returns `(day of year, days since the epoch, hour angle at x)`.
+/// Instant shown by the 3D mode: the server's game time when connected; on a local world,
+/// real time or the fixed day of year and local solar hour of the command line. Returns
+/// `(day of year, days since the epoch, hour angle at x)`.
 pub fn instant(info: &WorldInfo, settings: &FlySettings, x: f64) -> (f64, f64, f64) {
-    let now = info.clock.now();
+    let now = info.now();
+    let (fixed_hour, fixed_day) = match info.server_time {
+        Some(_) => (None, None),
+        None => (settings.fixed_hour, settings.fixed_day),
+    };
     let lon_frac = nascio_core::torus::wrap_f64(x) / WORLD_SIZE_F64;
     // Day fraction at the reference longitude (λ = 0).
-    let frac0 = match settings.fixed_hour {
+    let frac0 = match fixed_hour {
         Some(h) => (h / 24.0 - lon_frac).rem_euclid(1.0),
         None => now.day_frac(),
     };
-    let day = settings
-        .fixed_day
-        .unwrap_or_else(|| now.day_of_year())
-        .floor()
-        + frac0;
+    let day = fixed_day.unwrap_or_else(|| now.day_of_year()).floor() + frac0;
     let t_days = now.year() as f64 * 365.0 + day;
     let local = (frac0 + lon_frac).rem_euclid(1.0);
     (day, t_days, TAU * local - PI)

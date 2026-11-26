@@ -198,16 +198,11 @@ fn sample(mut gui: ResMut<Gui>, time: Res<Time<Real>>) {
     );
 }
 
-fn ui(
-    mut contexts: EguiContexts,
-    mut gui: ResMut<Gui>,
-    mut map: ResMut<map::MapState>,
-    time: Res<Time<Real>>,
-) -> Result {
+fn ui(mut contexts: EguiContexts, mut gui: ResMut<Gui>, mut map: ResMut<map::MapState>) -> Result {
     let ctx = contexts.ctx_mut()?.clone();
     let gui = &mut *gui;
-    map.advance_time(time.delta_secs_f64());
     let sh = gui.inputs.shared.clone();
+    map.advance_time(sh.time(), unix_ms());
     let players: Vec<map::Dot> = sh
         .list()
         .into_iter()
@@ -265,6 +260,10 @@ fn ui(
     ban_dialog(&ctx, gui);
     tell_dialog(&ctx, gui);
     teleport_dialog(&ctx, gui);
+    if let Some(flow) = map.new_flow.take() {
+        sh.set_time(flow);
+        map.advance_time(flow, unix_ms());
+    }
     if map.animated() {
         ctx.request_repaint();
     }

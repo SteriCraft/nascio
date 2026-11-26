@@ -32,6 +32,7 @@ Décisions en vigueur, sous leur forme actuelle. Une décision remplacée est r�
 | 2026-11-15 | Bande crépusculaire à la couture : soleil sous l'horizon, aurores en anneau au bord (visibles de loin), pas d'ombres ; couvert nuageux permanent (opaque jusqu'à `S_LIGHT`, dégagé à `S_CLEAR`), climatique et pas seulement visuel | Cacher le basculement inévitable du soleil et de la voûte céleste |
 | 2026-11-15 | Fuseaux horaires : heure solaire selon la longitude | Réalisme, jour et nuit sur la carte |
 | 2026-11-15 | 1 jour = 1 h réelle, 365 jours par an ; temps en secondes Unix depuis `GAME_EPOCH` (2026-01-01T00:00:00Z), `t < 0` valide | Déterminisme ; le site calcule l'heure seul |
+| 2026-11-26 | Le temps est celui du serveur : temps réel, ou `TimeFlow::Set` (instant ancré sur l'UTC et vitesse) réglé depuis sa carte, non sauvegardé ; envoyé dans le hello et par `ServerMsg::Time` (protocole v18) ; le client le lit sur l'UTC du serveur estimée par `Ping`/`Pong` et n'a plus de réglage d'heure | Tous les joueurs voient le même ciel ; reste dérivé de l'UTC |
 | 2026-11-15 | Obliquité fixe de 23,44° | Saisons terrestres |
 | 2026-11-15 | Azimut depuis le nord (−z) vers l'est (+x), dans [0, 2π) ; soleil = (cos e·sin A, sin e, −cos e·cos A) | Convention géographique, z vers le sud |
 | 2026-11-15 | `torus::delta(a, b)` vaut +S/2 à égalité exacte dans les deux sens | Conforme à la spec §1.2, testé |

@@ -31,11 +31,12 @@ pub mod varint;
 /// view distance bounds the columns it gets). v15: `BlockDef.render` (L3: foliage declared by
 /// the world's block table, not deduced from block names). v16: teleportation
 /// (`ServerMsg::Teleported`, `Chat::Teleported`, `Chat::Command`). v17: the air's drag on a fall
-/// (`PlayerParams.terminal_speed`, `drag_pressure_hpa`, `atmosphere`).
+/// (`PlayerParams.terminal_speed`, `drag_pressure_hpa`, `atmosphere`). v18: the game time
+/// set by the server (`ServerHello.time`, `ServerMsg::Time`).
 ///
 /// [`ClientMsg::Tiles`]: messages::ClientMsg::Tiles
 /// [`ClientMsg::Sky`]: messages::ClientMsg::Sky
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// First byte of a unidirectional stream from the server: what follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

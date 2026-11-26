@@ -11,7 +11,7 @@ use bevy_egui::egui;
 use nascio_core::astro::{AstroConfig, aurora_night_factor};
 use nascio_core::consts::{SECONDS_PER_DAY, WORLD_SIZE_F64};
 use nascio_core::geo::{latitude, longitude, seam_distance};
-use nascio_core::time::GameTime;
+use nascio_core::time::{GameTime, TimeFlow};
 use nascio_worldgen::biomes;
 use nascio_worldgen::preview;
 use nascio_worldgen::tectonics::flags;
@@ -60,12 +60,13 @@ pub struct MapState {
     graticule: bool,
     night: bool,
     sites: bool,
-    /// Displayed instant (day of year and hour of the reference longitude, continuous).
+    /// Displayed instant: the server's game time (day of year and hour of the reference
+    /// longitude, continuous).
     time: GameTime,
-    /// Follow the real clock.
-    real_time: bool,
-    /// Animation speed, game days per real second (0: paused).
-    days_per_second: f64,
+    /// How the server's game time runs, as last read.
+    flow: TimeFlow,
+    /// Set by the date controls: the server's time is to run so (taken by the window).
+    pub new_flow: Option<TimeFlow>,
     /// Player carried by a left drag that started on its dot (teleportation).
     carried: Option<String>,
 }
@@ -97,8 +98,8 @@ impl MapState {
             night: true,
             sites: true,
             time,
-            real_time: true,
-            days_per_second: 0.0,
+            flow: TimeFlow::Real,
+            new_flow: None,
             carried: None,
         }
     }
@@ -119,20 +120,20 @@ impl MapState {
         }
     }
 
-    /// Moves the displayed instant (real time, or the animation).
-    pub fn advance_time(&mut self, dt: f64) {
-        if self.real_time {
-            self.time = self.world.config.clock.now();
-        } else if self.days_per_second != 0.0 {
-            self.time = self
-                .time
-                .add_seconds(dt * self.days_per_second * SECONDS_PER_DAY);
-        }
+    /// The displayed instant: the server's game time now.
+    pub fn advance_time(&mut self, flow: TimeFlow, unix_ms: i64) {
+        self.flow = flow;
+        self.time = flow.at(&self.world.config.clock, unix_ms);
     }
 
     /// Whether the map changes by itself (animation).
     pub fn animated(&self) -> bool {
-        !self.real_time && self.days_per_second != 0.0
+        self.flow != TimeFlow::Real && self.flow.rate() != 0.0
+    }
+
+    /// The server's time is to run at `rate` from `time` on.
+    fn set_time(&mut self, time: GameTime, rate: f64) {
+        self.new_flow = Some(TimeFlow::set(time, nascio_server::net::unix_ms(), rate));
     }
 }
 
@@ -210,38 +211,53 @@ pub fn side_panel(ui: &mut egui::Ui, s: &mut MapState) {
     ui.small("Glisser : déplacer · molette : zoomer. Les points rouges sont les joueurs.");
 }
 
+/// The server's game time: every player sees it (spec §8). Real time, or set here: a day and
+/// an hour, paused, at normal speed or animated.
 fn date_controls(ui: &mut egui::Ui, s: &mut MapState) {
-    ui.strong("Date");
+    ui.strong("Date du serveur");
     ui.label(format!(
         "année {} · jour {:.1} · {} (λ = 0)",
         s.time.year(),
         s.time.day_of_year(),
         hhmm(s.time.day_frac())
     ));
-    ui.checkbox(&mut s.real_time, "Temps réel");
+    let real = s.flow == TimeFlow::Real;
+    let mut checked = real;
+    if ui.checkbox(&mut checked, "Temps réel").changed() {
+        if checked {
+            s.new_flow = Some(TimeFlow::Real);
+        } else {
+            // Paused where it is.
+            s.set_time(s.time, 0.0);
+        }
+    }
+    // A set time keeps running at its rate; real time, once moved, is paused.
+    let rate = if real { 0.0 } else { s.flow.rate() };
     let mut day = s.time.day_of_year();
     let mut hour = s.time.day_frac() * 24.0;
     let year = s.time.year();
     let d = ui.add(egui::Slider::new(&mut day, 0.0..=364.99).text("jour"));
     let h = ui.add(egui::Slider::new(&mut hour, 0.0..=23.99).text("heure"));
     if d.changed() || h.changed() {
-        s.real_time = false;
-        s.time = GameTime::from_year_day(year, day.floor() + hour / 24.0);
+        s.set_time(
+            GameTime::from_year_day(year, day.floor() + hour / 24.0),
+            rate,
+        );
     }
     ui.horizontal(|ui| {
-        ui.label("Animer");
+        ui.label("Vitesse");
         for (label, v) in [
             ("‖", 0.0),
-            ("1 j/s", 1.0),
-            ("10 j/s", 10.0),
-            ("30 j/s", 30.0),
+            ("×1", 1.0),
+            ("1 j/s", SECONDS_PER_DAY),
+            ("10 j/s", 10.0 * SECONDS_PER_DAY),
+            ("30 j/s", 30.0 * SECONDS_PER_DAY),
         ] {
             if ui
-                .selectable_label(s.days_per_second == v && !s.real_time, label)
+                .selectable_label(!real && s.flow.rate() == v, label)
                 .clicked()
             {
-                s.days_per_second = v;
-                s.real_time = false;
+                s.set_time(s.time, v);
             }
         }
     });
@@ -253,11 +269,11 @@ fn date_controls(ui: &mut egui::Ui, s: &mut MapState) {
             ("15 oct.", 287.5),
         ] {
             if ui.small_button(label).clicked() {
-                s.real_time = false;
-                s.time = GameTime::from_year_day(year, n);
+                s.set_time(GameTime::from_year_day(year, n), rate);
             }
         }
     });
+    ui.small("Les joueurs connectés voient cette date. Temps réel à chaque démarrage.");
 }
 
 fn hhmm(day_frac: f64) -> String {

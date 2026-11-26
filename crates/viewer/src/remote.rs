@@ -80,6 +80,8 @@ pub struct Remote {
     pub tiles: Arc<Mutex<Vec<HorizonTile>>>,
     /// Disk cache of this world (`None`: no cache).
     pub cache: Option<std::path::PathBuf>,
+    /// The game time as the server runs it.
+    pub time: Arc<nascio_client::ServerTime>,
 }
 
 /// Columns to mesh again.
@@ -201,6 +203,7 @@ impl Remote {
             Option<std::path::PathBuf>,
             Arc<Mutex<Player>>,
             bool,
+            Arc<nascio_client::ServerTime>,
         );
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<Ready>>();
         let (m, d, en) = (mirror.clone(), dirty.clone(), entities.clone());
@@ -225,6 +228,7 @@ impl Remote {
                     let cache = cache_dir(&root, c.hello.generator_version, &c.hello.fingerprint);
                     let (radius, blocks) = (c.hello.chunk_radius_m, c.blocks.clone());
                     let admin = c.hello.admin;
+                    let time = c.time.clone();
                     let pl = Arc::new(Mutex::new(Player::new(
                         &c.hello,
                         Shapes::new(&c.blocks),
@@ -239,6 +243,7 @@ impl Remote {
                             cache.clone(),
                             pl.clone(),
                             admin,
+                            time.clone(),
                         ))
                     };
                     // The sky: from the disk cache, else asked (ready once it arrives).
@@ -365,7 +370,7 @@ impl Remote {
                 });
             })?;
         // The sky may have to come first (about 400 KB once per world).
-        let (radius_m, blocks, spawn, sky, cache, player, admin) = ready_rx
+        let (radius_m, blocks, spawn, sky, cache, player, admin, time) = ready_rx
             .recv_timeout(Duration::from_secs(60))
             .context("no answer from the server")??;
         ensure!(radius_m >= 64, "server radius {radius_m} m too small");
@@ -388,6 +393,7 @@ impl Remote {
             sky,
             tiles,
             cache,
+            time,
         })
     }
 
