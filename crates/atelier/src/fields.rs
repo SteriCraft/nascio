@@ -170,6 +170,15 @@ pub const NUM_FIELDS: &[NumField] = &[
         set: |s, v| s.crown_bump = v,
     },
     NumField {
+        key: "leaf_hang_m",
+        label: "Rideaux de feuilles (m)",
+        range: bounds::LEAF_HANG_M,
+        speed: 0.05,
+        integer: false,
+        get: |s| s.leaf_hang_m,
+        set: |s, v| s.leaf_hang_m = v,
+    },
+    NumField {
         key: "trunk_lean_deg",
         label: "Penché max. (°)",
         range: bounds::TRUNK_LEAN_DEG,
@@ -258,8 +267,8 @@ pub fn used(key: &str, shape: Shape) -> bool {
         ),
         "limb_rise" | "trunk_lean_deg" => matches!(shape, Shape::Spreading | Shape::Palm),
         "branch_crown" => shape == Shape::Branched,
-        "crown_low" | "crown_bump" | "max_age" | "mature_age" | "wide_age" | "old_age"
-        | "young_loss" | "young_fade" => shape == Shape::Spreading,
+        "crown_low" | "crown_bump" | "leaf_hang_m" | "max_age" | "mature_age" | "wide_age"
+        | "old_age" | "young_loss" | "young_fade" => shape == Shape::Spreading,
         _ => true,
     }
 }

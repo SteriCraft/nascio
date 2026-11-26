@@ -191,6 +191,10 @@ pub struct Species {
     /// Spreading crowns: height of the bumps on top of the crown, blocks (0: none).
     #[serde(default, skip_serializing_if = "is_default_crown_bump")]
     pub crown_bump: f64,
+    /// Spreading crowns: longest strand of leaves hanging under the outer crown, blocks (0:
+    /// none). The strands are one block wide, like the curtains of a willow.
+    #[serde(default, skip_serializing_if = "is_default_leaf_hang_m")]
+    pub leaf_hang_m: f64,
     /// Spreading crowns: largest lean of the trunk, from its foot to the fork, degrees (0:
     /// straight trunks). Each model draws its lean, small ones being the most likely
     /// ([`lean_share`]), its direction and its bend.
@@ -314,6 +318,10 @@ fn is_default_crown_bump(v: &f64) -> bool {
     *v == 0.0
 }
 
+fn is_default_leaf_hang_m(v: &f64) -> bool {
+    *v == 0.0
+}
+
 fn is_default_trunk_lean_deg(v: &f64) -> bool {
     *v == 0.0
 }
@@ -401,6 +409,7 @@ pub mod bounds {
     pub const CROWN_LOW: RangeInclusive<f64> = 0.3..=1.0;
     pub const LIMB_RISE: RangeInclusive<f64> = 0.0..=2.0;
     pub const CROWN_BUMP: RangeInclusive<f64> = 0.0..=4.0;
+    pub const LEAF_HANG_M: RangeInclusive<f64> = 0.0..=16.0;
     pub const TRUNK_LEAN_DEG: RangeInclusive<f64> = 0.0..=75.0;
     pub const VARIANTS: RangeInclusive<i32> = 1..=64;
     pub const MAX_AGE: RangeInclusive<f64> = 0.0..=1000.0;
@@ -442,6 +451,7 @@ impl Species {
         range("crown_low", self.crown_low, bounds::CROWN_LOW)?;
         range("limb_rise", self.limb_rise, bounds::LIMB_RISE)?;
         range("crown_bump", self.crown_bump, bounds::CROWN_BUMP)?;
+        range("leaf_hang_m", self.leaf_hang_m, bounds::LEAF_HANG_M)?;
         range(
             "trunk_lean_deg",
             self.trunk_lean_deg,
@@ -507,6 +517,7 @@ pub fn default_species() -> Vec<Species> {
             crown_low: default_crown_low(),
             limb_rise: default_limb_rise(),
             crown_bump: 0.0,
+            leaf_hang_m: 0.0,
             trunk_lean_deg: 0.0,
             max_age: default_max_age(),
             mature_age: default_mature_age(),
@@ -538,6 +549,7 @@ pub fn default_species() -> Vec<Species> {
             crown_low: default_crown_low(),
             limb_rise: default_limb_rise(),
             crown_bump: 0.0,
+            leaf_hang_m: 0.0,
             trunk_lean_deg: 0.0,
             max_age: default_max_age(),
             mature_age: default_mature_age(),
@@ -1437,6 +1449,11 @@ fn build_spreading(
                 }
             }
         }
+        if s.leaf_hang_m > 0.0 {
+            // The strands stop well above the ground: the trunk shows under them.
+            let floor = (0.3 * hf).round() as i32;
+            hang_strands(&mut cells, s.leaf_hang_m, floor, |k, x, z| draw(k, x, 0, z));
+        }
     }
     // Leaning trunk: each layer of the plant slides sideways, more and more up to the fork, then
     // the same amount. Where the trunk steps aside, logs fill the step.
@@ -1482,6 +1499,54 @@ fn build_spreading(
         .into_iter()
         .map(|((x, y, z), p)| (x, y, z, p))
         .collect()
+}
+
+/// Strands of leaves, one block wide, hanging under the outer part of a crown: from the lowest
+/// leaf of a column, down by up to `longest` blocks, never under `floor` and stopping at any
+/// block. Only columns far enough from the trunk carry strands, about half of them, of uneven
+/// lengths.
+fn hang_strands(
+    cells: &mut std::collections::BTreeMap<(i32, i32, i32), Part>,
+    longest: f64,
+    floor: i32,
+    draw: impl Fn(u64, i32, i32) -> f64,
+) {
+    use std::collections::BTreeMap;
+    // The trunk's middle at the foot, and the lowest leaf of each column.
+    let foot: Vec<(i32, i32)> = cells
+        .iter()
+        .filter(|&(&(_, y, _), &p)| y == 0 && p == Part::Log)
+        .map(|(&(x, _, z), _)| (x, z))
+        .collect();
+    let n = foot.len().max(1) as f64;
+    let cx = foot.iter().map(|p| f64::from(p.0)).sum::<f64>() / n;
+    let cz = foot.iter().map(|p| f64::from(p.1)).sum::<f64>() / n;
+    let mut lowest: BTreeMap<(i32, i32), i32> = BTreeMap::new();
+    for (&(x, y, z), &p) in cells.iter() {
+        if p == Part::Leaves {
+            let e = lowest.entry((x, z)).or_insert(y);
+            *e = (*e).min(y);
+        }
+    }
+    let reach = lowest
+        .keys()
+        .map(|&(x, z)| ((f64::from(x) - cx).powi(2) + (f64::from(z) - cz).powi(2)).sqrt())
+        .fold(0.0, f64::max);
+    for (&(x, z), &y) in &lowest {
+        let d = ((f64::from(x) - cx).powi(2) + (f64::from(z) - cz).powi(2)).sqrt() / reach.max(1.0);
+        if d < 0.4 || draw(23, x, z) < 0.5 {
+            continue;
+        }
+        // Longer strands towards the rim.
+        let length = longest * (0.35 + 0.65 * d) * (0.4 + 0.6 * draw(24, x, z));
+        let bottom = (f64::from(y) - length).round() as i32;
+        for dy in (bottom.max(floor.max(1))..y).rev() {
+            if cells.contains_key(&(x, dy, z)) {
+                break;
+            }
+            cells.insert((x, dy, z), Part::Leaves);
+        }
+    }
 }
 
 /// The palm model of `s` at `height` (see [`Shape::Palm`]).
@@ -2174,6 +2239,35 @@ mod tests {
                     }
                 }
                 assert_eq!(seen, logs, "height {h}, variant {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn willow_strands_hang_under_the_crown_and_above_the_floor() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Spreading;
+        (s.height_m, s.crown_radius_m, s.trunk_share) = (12.0, 6.5, 0.4);
+        (s.trunk_width, s.clump_size, s.crown_low) = (2, 0.4, 0.85);
+        let b = Blocks::builtin();
+        let bare = SpeciesModels::new(&s, &b).expect("valid species");
+        s.leaf_hang_m = 6.0;
+        let hung = SpeciesModels::new(&s, &b).expect("valid species");
+        for h in 9..=15 {
+            for v in 0..4 {
+                let set = |m: &SpeciesModels| -> std::collections::BTreeSet<_> {
+                    m.model(h, v).iter().copied().collect()
+                };
+                let (before, after) = (set(&bare), set(&hung));
+                // Only leaves are added, nothing is removed.
+                assert!(before.is_subset(&after), "height {h}, variant {v}");
+                let added: Vec<_> = after.difference(&before).collect();
+                assert!(added.len() > 10, "height {h}, variant {v}: {}", added.len());
+                let floor = (0.3 * f64::from(h)).round() as i32;
+                for q in added {
+                    assert_eq!(q.3, Part::Leaves);
+                    assert!(q.1 >= floor, "height {h}, variant {v}: {q:?}");
+                }
             }
         }
     }

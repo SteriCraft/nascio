@@ -171,3 +171,23 @@ density = 200.0
 top = "oak_leaves"
 side = "oak_leaves"
 bottom = "oak_leaves"
+
+# Willow (vegetation step 5): soft sage green leaves. TODO: no texture of its own yet, the
+# oak's bark and the birch's leaves stand in; once willow_log, willow_log_end and
+# willow_leaves exist, remove the faces.
+[[block]]
+name = "willow_log"
+color = [110, 86, 62]
+top = "oak_log_end"
+side = "oak_log"
+bottom = "oak_log_end"
+
+[[block]]
+name = "willow_leaves"
+color = [96, 140, 74]
+render = "cutout"
+tint = { fixed = [96, 140, 74] }
+density = 200.0
+top = "birch_leaves"
+side = "birch_leaves"
+bottom = "birch_leaves"

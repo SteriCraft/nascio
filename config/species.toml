@@ -200,10 +200,32 @@ variants = 8
 log = "kapok_log"
 leaves = "kapok_leaves"
 
+[[voxel.species]]
+name = "willow"
+shape = "spreading"
+ground = "soil"
+height_m = 12.0
+size_jitter = 0.3
+trunk_share = 0.4
+crown_radius_m = 6.5
+apex_share = 0.0
+trunk_width = 2
+clump_size = 0.4
+branch_min = 3
+branch_max = 4
+crown_low = 0.85
+limb_rise = 0.6
+crown_bump = 1.0
+leaf_hang_m = 6.0
+trunk_lean_deg = 20.0
+variants = 8
+log = "willow_log"
+leaves = "willow_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
-plants = ["spruce", "birch"]
+plants = ["spruce", "birch", "willow"]
 
 [[voxel.vegetation]]
 biome = "tundra"
@@ -253,4 +275,4 @@ plants = ["spruce", "palm"]
 [[voxel.vegetation]]
 biome = "marsh"
 density = 0.06
-plants = ["spruce", "birch"]
+plants = ["spruce", "birch", "willow"]
