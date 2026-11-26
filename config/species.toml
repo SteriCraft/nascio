@@ -119,6 +119,24 @@ variants = 32
 log = "olive_log"
 leaves = "olive_leaves"
 
+[[voxel.species]]
+name = "palm"
+shape = "palm"
+ground = "soil"
+height_m = 12.0
+size_jitter = 0.3
+trunk_share = 0.0
+crown_radius_m = 5.5
+apex_share = 0.0
+trunk_width = 1
+branch_min = 6
+branch_max = 9
+limb_rise = 0.45
+trunk_lean_deg = 40.0
+variants = 8
+log = "palm_log"
+leaves = "palm_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
@@ -162,12 +180,12 @@ plants = ["spruce"]
 [[voxel.vegetation]]
 biome = "tropical rainforest"
 density = 0.45
-plants = ["spruce"]
+plants = ["spruce", "palm"]
 
 [[voxel.vegetation]]
 biome = "mangrove"
 density = 0.22
-plants = ["spruce"]
+plants = ["spruce", "palm"]
 
 [[voxel.vegetation]]
 biome = "marsh"

@@ -91,3 +91,23 @@ density = 200.0
 top = "oak_leaves"
 side = "oak_leaves"
 bottom = "oak_leaves"
+
+# Palm (vegetation step 5): bright green leaves. TODO: no texture of its own yet, the oak's
+# bark and the birch's leaves stand in; once palm_log, palm_log_end and palm_leaves exist,
+# remove the faces.
+[[block]]
+name = "palm_log"
+color = [140, 104, 66]
+top = "oak_log_end"
+side = "oak_log"
+bottom = "oak_log_end"
+
+[[block]]
+name = "palm_leaves"
+color = [92, 150, 52]
+render = "cutout"
+tint = { fixed = [92, 150, 52] }
+density = 200.0
+top = "birch_leaves"
+side = "birch_leaves"
+bottom = "birch_leaves"

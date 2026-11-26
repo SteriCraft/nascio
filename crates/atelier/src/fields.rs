@@ -246,16 +246,20 @@ pub const NUM_FIELDS: &[NumField] = &[
 /// Whether a shape's model depends on a numeric field (the panel hides the others).
 pub fn used(key: &str, shape: Shape) -> bool {
     match key {
-        "trunk_share" | "crown_radius_m" => shape != Shape::Column,
+        "trunk_share" => !matches!(shape, Shape::Column | Shape::Palm),
+        "crown_radius_m" => shape != Shape::Column,
         "apex_share" => matches!(shape, Shape::Conic | Shape::Tiered),
         "dense_share" => matches!(shape, Shape::Tiered | Shape::Branched),
         "tier_gap" | "tuft_density" => shape == Shape::Tiered,
-        "clump_size" | "branch_min" | "branch_max" | "variants" => {
-            matches!(shape, Shape::Branched | Shape::Spreading | Shape::Layered)
-        }
+        "clump_size" => matches!(shape, Shape::Branched | Shape::Spreading | Shape::Layered),
+        "branch_min" | "branch_max" | "variants" => matches!(
+            shape,
+            Shape::Branched | Shape::Spreading | Shape::Layered | Shape::Palm
+        ),
+        "limb_rise" | "trunk_lean_deg" => matches!(shape, Shape::Spreading | Shape::Palm),
         "branch_crown" => shape == Shape::Branched,
-        "crown_low" | "limb_rise" | "crown_bump" | "trunk_lean_deg" | "max_age" | "mature_age"
-        | "wide_age" | "old_age" | "young_loss" | "young_fade" => shape == Shape::Spreading,
+        "crown_low" | "crown_bump" | "max_age" | "mature_age" | "wide_age" | "old_age"
+        | "young_loss" | "young_fade" => shape == Shape::Spreading,
         _ => true,
     }
 }
@@ -269,6 +273,7 @@ pub fn shape_label(s: Shape) -> &'static str {
         Shape::Branched => "ramifiée",
         Shape::Spreading => "étalée",
         Shape::Layered => "en plateaux",
+        Shape::Palm => "palmier",
     }
 }
 

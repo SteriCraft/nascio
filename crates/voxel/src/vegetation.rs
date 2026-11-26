@@ -72,17 +72,21 @@ pub enum Shape {
     /// rounded crown; a tall one has a long bare trunk, then branches close to the horizontal
     /// with flat clumps at their tips, shorter towards a leafy top.
     Layered,
+    /// Palm: a bare stem, leaning and bent at random, with no wooden branch; fronds of leaves
+    /// leave its top, rise a little, then droop.
+    Palm,
 }
 
 impl Shape {
     /// Every shape (the structure workshop lists them).
-    pub const ALL: [Shape; 6] = [
+    pub const ALL: [Shape; 7] = [
         Shape::Conic,
         Shape::Column,
         Shape::Tiered,
         Shape::Branched,
         Shape::Spreading,
         Shape::Layered,
+        Shape::Palm,
     ];
 }
 
@@ -602,7 +606,10 @@ impl SpeciesModels {
             .name
             .bytes()
             .fold(0x5eed_u64, |a, b| mix64(a ^ u64::from(b)));
-        let variants = if matches!(s.shape, Shape::Branched | Shape::Spreading | Shape::Layered) {
+        let variants = if matches!(
+            s.shape,
+            Shape::Branched | Shape::Spreading | Shape::Layered | Shape::Palm
+        ) {
             s.variants
         } else {
             1
@@ -810,6 +817,7 @@ fn build(
         Shape::Branched => return build_branched(s, height, has_crown, seed),
         Shape::Spreading => return build_spreading(s, height, has_crown, seed, variant),
         Shape::Layered => return build_layered(s, height, has_crown, seed),
+        Shape::Palm => return build_palm(s, height, has_crown, seed),
         Shape::Column => {
             for dy in 0..height {
                 for dz in 0..w {
@@ -1476,6 +1484,126 @@ fn build_spreading(
         .collect()
 }
 
+/// The palm model of `s` at `height` (see [`Shape::Palm`]).
+fn build_palm(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock> {
+    use std::collections::BTreeMap;
+    use std::f64::consts::TAU;
+
+    let w = s.trunk_width;
+    let h = height;
+    let hf = f64::from(h);
+    let c = f64::from(w - 1) / 2.0;
+    let draw = |tag: u64, a: i32, b: i32, d: i32| {
+        unit(mix64(
+            seed ^ mix64(
+                (tag << 56)
+                    ^ (u64::from(h as u32) << 40)
+                    ^ (u64::from(b as u32) << 20)
+                    ^ (u64::from((a + 128) as u32) << 9)
+                    ^ u64::from((d + 128) as u32),
+            ),
+        ))
+    };
+    let mut cells: BTreeMap<(i32, i32, i32), Part> = BTreeMap::new();
+    let mut put = |dx: i32, dy: i32, dz: i32, part: Part| {
+        let e = cells.entry((dx, dy, dz)).or_insert(part);
+        if part > *e {
+            *e = part;
+        }
+    };
+
+    // The stem keeps its length: leaning, its top comes down and aside, bending as it goes.
+    let length = (hf - 1.0).max(1.0);
+    let lean = s.trunk_lean_deg * lean_share(draw(1, 0, 0, 0), draw(1, 1, 0, 0));
+    let (sin, cos) = lean.to_radians().det_sin_cos();
+    let top = ((length * cos).round() as i32).max(1) - 1;
+    let shift = length * sin;
+    let bend = 0.6 + 1.0 * draw(2, 0, 0, 0);
+    let (ds, dc) = (TAU * draw(3, 0, 0, 0)).det_sin_cos();
+    let slide = |dy: i32| -> (i32, i32) {
+        let t = (f64::from(dy) / f64::from(top.max(1))).clamp(0.0, 1.0);
+        let along = shift * t.det_powf(bend);
+        ((along * dc).round() as i32, (along * ds).round() as i32)
+    };
+    // The stem is never wider than itself: one step aside at most per layer, on one axis, so
+    // that two layers always share an edge (it lags behind a steep lean).
+    let mut at = (0, 0);
+    for dy in 0..=top {
+        let to = slide(dy);
+        if at.0 != to.0 {
+            at.0 += (to.0 - at.0).signum();
+        } else if at.1 != to.1 {
+            at.1 += (to.1 - at.1).signum();
+        }
+        for dz in 0..w {
+            for dx in 0..w {
+                put(dx + at.0, dy, dz + at.1, Part::Log);
+            }
+        }
+    }
+    if !has_crown {
+        return cells
+            .into_iter()
+            .map(|((x, y, z), p)| (x, y, z, p))
+            .collect();
+    }
+
+    // The crown's heart: leaves around the top of the stem and one above.
+    let (cx, cz) = (c + f64::from(at.0), c + f64::from(at.1));
+    let ty = top + 1;
+    for (ox, oz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+        put(at.0 + ox, ty, at.1 + oz, Part::Leaves);
+    }
+    put(at.0, ty + 1, at.1, Part::Leaves);
+    // Fronds: one block wide, rising a little then drooping, some leaves hanging under them.
+    let reach = s.crown_radius_m * hf / s.height_m;
+    let n = branch_number(s, h, draw(5, 0, 0, 0)).max(1);
+    let first = TAU * draw(6, 0, 0, 0);
+    for k in 0..n {
+        let a = first + TAU * (f64::from(k) + 0.6 * (draw(7, k, 0, 0) - 0.5)) / f64::from(n);
+        let (sin, cos) = a.det_sin_cos();
+        let len = (reach * (0.75 + 0.25 * draw(8, k, 0, 0))).max(1.5);
+        let rise = s.limb_rise * (0.6 + 0.8 * draw(9, k, 0, 0));
+        // The tip ends this share of the length under the top.
+        let droop = rise + 0.42 + 0.24 * draw(10, k, 0, 0);
+        let side = if draw(11, k, 0, 0) < 0.5 { 1.0 } else { -1.0 };
+        let mut last: Option<(i32, i32, i32)> = None;
+        let steps = (2.0 * len).ceil() as i32;
+        for i in 1..=steps {
+            let u = f64::from(i) / f64::from(steps);
+            let d = 0.5 + len * u;
+            let x = (cx + d * cos).round() as i32;
+            let z = (cz + d * sin).round() as i32;
+            let y = (f64::from(ty) + len * (rise * u - droop * u * u)).round() as i32;
+            if y < 1 {
+                break;
+            }
+            // No gap where the frond falls faster than it goes out.
+            if let Some((_, ly, _)) = last {
+                for fill in (y + 1)..ly {
+                    put(x, fill, z, Part::Leaves);
+                }
+            }
+            put(x, y, z, Part::Leaves);
+            // Leaflets on one side then the other, in the middle of the frond.
+            if (0.3..0.75).contains(&u) && draw(12, k, i, 0) < 0.3 {
+                let s2 = if i % 2 == 0 { side } else { -side };
+                let px = (f64::from(x) - s2 * sin).round() as i32;
+                let pz = (f64::from(z) + s2 * cos).round() as i32;
+                put(px, y, pz, Part::Leaves);
+                if y > 1 && draw(13, k, i, 0) < 0.5 {
+                    put(px, y - 1, pz, Part::Leaves);
+                }
+            }
+            last = Some((x, y, z));
+        }
+    }
+    cells
+        .into_iter()
+        .map(|((x, y, z), p)| (x, y, z, p))
+        .collect()
+}
+
 /// The layered model of `s` at `height` (see [`Shape::Layered`]).
 fn build_layered(s: &Species, height: i32, has_crown: bool, seed: u64) -> Vec<ModelBlock> {
     use std::collections::BTreeMap;
@@ -2048,6 +2176,50 @@ mod tests {
                 assert_eq!(seen, logs, "height {h}, variant {v}");
             }
         }
+    }
+
+    #[test]
+    fn palms_have_a_bare_stem_and_fronds() {
+        let mut s = default_species()[0].clone();
+        s.shape = Shape::Palm;
+        (s.height_m, s.crown_radius_m, s.trunk_lean_deg) = (12.0, 4.5, 40.0);
+        (s.branch_min, s.branch_max, s.limb_rise, s.variants) = (6, 9, 0.35, 8);
+        let m = SpeciesModels::new(&s, &Blocks::builtin()).expect("valid species");
+        let mut leaning = 0;
+        for h in 8..=16 {
+            for v in 0..8 {
+                let model = m.model(h, v);
+                let logs: std::collections::BTreeSet<_> = model
+                    .iter()
+                    .filter(|q| q.3 == Part::Log)
+                    .map(|q| (q.0, q.1, q.2))
+                    .collect();
+                // One log a layer, each sharing a face or an edge with the one below.
+                let top = logs.iter().map(|q| q.1).max().unwrap();
+                assert_eq!(logs.len() as i32, top + 1, "height {h}, variant {v}");
+                let layer = |y: i32| *logs.iter().find(|q| q.1 == y).unwrap();
+                assert_eq!(layer(0), (0, 0, 0));
+                for y in 1..=top {
+                    let (a, b) = (layer(y - 1), layer(y));
+                    assert!(
+                        (a.0 - b.0).abs() + (a.2 - b.2).abs() <= 1,
+                        "height {h}, {v}"
+                    );
+                }
+                // No leaf below the top third of the stem, none on the ground.
+                let low = model
+                    .iter()
+                    .filter(|q| q.3 == Part::Leaves)
+                    .map(|q| q.1)
+                    .min();
+                assert!(
+                    low.unwrap() >= 1 && low.unwrap() * 3 > top,
+                    "height {h}, {v}"
+                );
+                leaning += i32::from(logs.iter().any(|q| q.0 != 0 || q.2 != 0));
+            }
+        }
+        assert!(leaning > 20, "{leaning} leaning stems");
     }
 
     #[test]
