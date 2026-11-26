@@ -158,6 +158,27 @@ variants = 8
 log = "acacia_log"
 leaves = "acacia_leaves"
 
+[[voxel.species]]
+name = "baobab"
+shape = "spreading"
+ground = "soil"
+height_m = 20.0
+size_jitter = 0.25
+trunk_share = 0.72
+crown_radius_m = 5.5
+apex_share = 0.0
+trunk_width = 3
+clump_size = 0.26
+branch_min = 5
+branch_max = 7
+crown_low = 0.85
+limb_rise = 0.8
+crown_bump = 1.5
+trunk_lean_deg = 8.0
+variants = 8
+log = "baobab_log"
+leaves = "baobab_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
@@ -196,7 +217,7 @@ plants = ["cactus"]
 [[voxel.vegetation]]
 biome = "savanna"
 density = 0.04
-plants = ["spruce", "acacia"]
+plants = ["spruce", "acacia", "baobab"]
 
 [[voxel.vegetation]]
 biome = "tropical rainforest"

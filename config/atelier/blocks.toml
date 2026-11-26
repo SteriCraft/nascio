@@ -131,3 +131,23 @@ density = 200.0
 top = "birch_leaves"
 side = "birch_leaves"
 bottom = "birch_leaves"
+
+# Baobab (vegetation step 5): dark green leaves. TODO: no texture of its own yet, the
+# spruce's bark and the oak's leaves stand in; once baobab_log, baobab_log_end and
+# baobab_leaves exist, remove the faces.
+[[block]]
+name = "baobab_log"
+color = [150, 120, 100]
+top = "spruce_log_end"
+side = "spruce_log"
+bottom = "spruce_log_end"
+
+[[block]]
+name = "baobab_leaves"
+color = [72, 112, 46]
+render = "cutout"
+tint = { fixed = [72, 112, 46] }
+density = 200.0
+top = "oak_leaves"
+side = "oak_leaves"
+bottom = "oak_leaves"
