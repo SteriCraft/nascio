@@ -44,7 +44,7 @@ pub struct Account {
     /// Where the player was when it left (feet, metres, exact); `None`: never left alive.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<[f64; 3]>,
-    /// The walk mode inventory, by block name (an unknown name is dropped at login).
+    /// The survival mode inventory, by block name (an unknown name is dropped at login).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventory: Vec<SavedStack>,
 }

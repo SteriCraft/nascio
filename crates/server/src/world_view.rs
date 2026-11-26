@@ -210,6 +210,15 @@ impl WorldView {
         })
     }
 
+    /// Lowest and highest cells of the held column of `(x, z)` (above: air; below: unknown).
+    pub fn span(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        let c = BlockPos::new(x, 0, z).chunk();
+        let col = &self.held.get(&wrap_column(c.cx, c.cz))?.col;
+        let n = CHUNK_SIZE;
+        let top = (col.cy_min + col.chunks.len() as i32) * n - 1;
+        Some((col.cy_min * n, top))
+    }
+
     /// Columns held, and columns on their way.
     pub fn len(&self) -> (usize, usize) {
         (self.held.len(), self.pending.len())

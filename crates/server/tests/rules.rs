@@ -1,15 +1,17 @@
 //! Chantier 5.3, the rules of the simulated players: no block placed inside a player, edits
 //! within 5 m of the eyes, a player arriving inside blocks put beside them (5.3bis), the
-//! inventory in walk mode, god mode and flight for administrators only. (Deaths and respawns: unit tests of `movement`, `arrival.rs`.)
+//! inventory in survival mode, god mode, flight and teleportation for administrators only. (Deaths and respawns: unit tests of `movement`, `arrival.rs`.)
 
 use std::time::{Duration, Instant};
 
 use nascio_client::{Connection, Event, connect};
+use nascio_core::torus;
 use nascio_physics::{Input, Mode, State, keys};
 use nascio_protocol::inventory::Inventory;
-use nascio_protocol::messages::{ClientMsg, ServerMsg};
+use nascio_protocol::messages::{Chat, ClientMsg, CommandError, ServerMsg};
 use nascio_protocol::player::{Commands, PlayerState};
 use nascio_server::config::SecretLogin;
+use nascio_server::teleport::Asker;
 use nascio_server::{RunningServer, ServerConfig};
 use nascio_worldgen::config::{Scale, WorldConfig};
 use nascio_worldgen::generate::generate_full;
@@ -94,7 +96,7 @@ impl Player {
         });
     }
 
-    /// The inventory after a walk mode edit, or the refusal.
+    /// The inventory after a survival mode edit, or the refusal.
     async fn stock(&mut self, pos: [i32; 3], block: u16) -> Result<Inventory, String> {
         self.set_block(pos, block);
         match self
@@ -157,7 +159,7 @@ async fn edits_arrivals_and_flight() {
     a.run(1_000, Input::default()).await;
     let here = a.state.expect("a state").pos;
 
-    // Walk mode: a block placed must come from the inventory; one destroyed goes in it.
+    // Survival mode: a block placed must come from the inventory; one destroyed goes in it.
     let refused = a.stock(cell(3), granite).await.unwrap_err();
     assert!(refused.contains("not in the inventory"), "{refused}");
     let ground = [cell(0)[0] - 2, cell(0)[1] - 2, cell(0)[2]];
@@ -242,6 +244,80 @@ async fn edits_arrivals_and_flight() {
     c.run(500, Input::default()).await;
     assert_eq!(c.state.unwrap().mode, Mode::Walk);
     assert!(!server.shared.fly("nobody", true));
+
+    // Teleportation: refused to a player, done for an administrator (chat), for another
+    // player (chat, with a name) and from the console, across the seam.
+    let near = |pos: [f64; 3], x: f64, z: f64| {
+        torus::delta_f64(pos[0], x).abs() <= 11.0 && torus::delta_f64(pos[2], z).abs() <= 11.0
+    };
+    a.c.send(ClientMsg::Chat {
+        text: "/teleport 300 300".into(),
+    });
+    let m = a
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Command(_))))
+        .await;
+    assert_eq!(m, ServerMsg::Chat(Chat::Command(CommandError::NotAdmin)));
+    c.c.send(ClientMsg::Chat {
+        text: "/teleport 1".into(),
+    });
+    let m = c
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Command(_))))
+        .await;
+    assert!(matches!(
+        m,
+        ServerMsg::Chat(Chat::Command(CommandError::Usage(_)))
+    ));
+    c.c.send(ClientMsg::Chat {
+        text: "/teleport 300 400".into(),
+    });
+    let ServerMsg::Teleported { pos } = c.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(near(pos, 300.0, 400.0), "{pos:?}");
+    c.run(1_000, Input::default()).await;
+    let now = c.state.unwrap().pos;
+    assert!(
+        near(now, 300.0, 400.0),
+        "the server keeps it there: {now:?}"
+    );
+    c.c.send(ClientMsg::Chat {
+        text: "/teleport builder 320 400 250".into(),
+    });
+    let ServerMsg::Teleported { pos } = a.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(near(pos, 320.0, 400.0) && pos[1] >= 239.0, "{pos:?}");
+    let m = c
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Teleported { .. })))
+        .await;
+    assert!(matches!(m, ServerMsg::Chat(Chat::Teleported { name, .. }) if name == "builder"));
+    c.c.send(ClientMsg::Chat {
+        text: "/teleport nobody 1 1".into(),
+    });
+    let m = c
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Command(_))))
+        .await;
+    assert_eq!(
+        m,
+        ServerMsg::Chat(Chat::Command(CommandError::NotOnline("nobody".into())))
+    );
+    assert!(
+        server
+            .shared
+            .teleport("unlucky", 99_999.5, 0.5, None, Asker::Console)
+    );
+    let ServerMsg::Teleported { pos } = c.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(near(pos, 99_999.5, 0.5), "{pos:?}");
+    assert!(
+        !server
+            .shared
+            .teleport("nobody", 1.0, 1.0, None, Asker::Console)
+    );
 
     let stats = server.stats.lock().unwrap().clone();
     assert_eq!(stats.deaths, 0);

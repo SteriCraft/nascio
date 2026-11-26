@@ -144,7 +144,7 @@ pub async fn connect_with(
         de.push(&buf[..n]);
     };
     let hello = match from_bytes::<ServerMsg>(&first)? {
-        ServerMsg::Hello(h) => h,
+        ServerMsg::Hello(h) => *h,
         ServerMsg::Refused { reason } => bail!("refused by the server: {reason}"),
         m => bail!("unexpected first message {m:?}"),
     };

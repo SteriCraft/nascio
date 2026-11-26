@@ -28,11 +28,14 @@ pub mod varint;
 /// `ClientMsg::Resend` (the client's prediction, chantier 5.4). v12: `ServerHello.admin` (only
 /// administrators ask to fly). v13: god mode and the inventory (`ClientMsg::God`,
 /// `SetBlock.slot`, `ServerMsg::God` and `Inventory`). v14: `ClientMsg::ViewRadius` (the client's
-/// view distance bounds the columns it gets).
+/// view distance bounds the columns it gets). v15: `BlockDef.render` (L3: foliage declared by
+/// the world's block table, not deduced from block names). v16: teleportation
+/// (`ServerMsg::Teleported`, `Chat::Teleported`, `Chat::Command`). v17: the air's drag on a fall
+/// (`PlayerParams.terminal_speed`, `drag_pressure_hpa`, `atmosphere`).
 ///
 /// [`ClientMsg::Tiles`]: messages::ClientMsg::Tiles
 /// [`ClientMsg::Sky`]: messages::ClientMsg::Sky
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// First byte of a unidirectional stream from the server: what follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

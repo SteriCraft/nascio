@@ -1,6 +1,7 @@
 //! Tunable values of the player's physics (`[player]` of the server configuration). The
 //! server sends them to the client in its handshake, so both simulate with the same values.
 
+use nascio_core::atmosphere::AtmosphereConfig;
 use serde::{Deserialize, Serialize};
 
 /// Player physics parameters. Lengths in m, speeds in m/s, accelerations in m/s².
@@ -24,8 +25,15 @@ pub struct PlayerParams {
     pub gravity: f64,
     /// Height of a jump from the ground.
     pub jump_height: f64,
-    /// Fastest fall.
+    /// Fastest fall: a safety cap, far above the terminal speeds of the lower air.
     pub max_fall_speed: f64,
+    /// Terminal speed of a free fall where the pressure is `drag_pressure_hpa`. The air's drag
+    /// on a falling player grows with the pressure and the square of the speed: the terminal
+    /// speed is `terminal_speed · √(drag_pressure_hpa / p)`, higher in thin air.
+    pub terminal_speed: f64,
+    pub drag_pressure_hpa: f64,
+    /// The world's atmosphere (pressure against altitude), set by the server from the world.
+    pub atmosphere: AtmosphereConfig,
     /// Highest ledge climbed without jumping (a snow layer, a slab later; not a full block).
     pub step_height: f64,
     /// Swimming speed, horizontal and up (jump) or down (crouch).
@@ -52,7 +60,11 @@ impl Default for PlayerParams {
             air_accel: 10.0,
             gravity: 28.0,
             jump_height: 1.25,
-            max_fall_speed: 60.0,
+            max_fall_speed: 300.0,
+            // 210 km/h at 1 000 hPa.
+            terminal_speed: 210.0 / 3.6,
+            drag_pressure_hpa: 1_000.0,
+            atmosphere: AtmosphereConfig::default(),
             step_height: 0.5,
             swim_speed: 2.0,
             sink_speed: 1.0,
@@ -66,6 +78,13 @@ impl PlayerParams {
     /// Duration of a step, s.
     pub fn dt(&self) -> f64 {
         1.0 / f64::from(self.step_hz)
+    }
+
+    /// Drag of the air at altitude `y` (feet, m): the factor `k` of the deceleration `k · v²`
+    /// of a fall.
+    pub fn drag(&self, y: f64) -> f64 {
+        let p = self.atmosphere.pressure_hpa(y);
+        self.gravity / (self.terminal_speed * self.terminal_speed) * p / self.drag_pressure_hpa
     }
 
     /// Checks values the simulation relies on.
@@ -86,6 +105,8 @@ impl PlayerParams {
             ("air_accel", self.air_accel),
             ("gravity", self.gravity),
             ("max_fall_speed", self.max_fall_speed),
+            ("terminal_speed", self.terminal_speed),
+            ("drag_pressure_hpa", self.drag_pressure_hpa),
             ("swim_speed", self.swim_speed),
             ("fluid_accel", self.fluid_accel),
             ("fly_max_speed", self.fly_max_speed),

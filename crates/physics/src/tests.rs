@@ -69,9 +69,32 @@ fn falls_and_lands_on_the_ground() {
 }
 
 #[test]
-fn fall_speed_is_capped() {
-    let mut s = State::new([500.5, 5_000.0, 500.5], Mode::Walk);
-    run(&mut s, Input::default(), 600, &Scene::default());
+fn the_air_sets_the_fall_speed() {
+    let p = PlayerParams::default();
+    let terminal =
+        |y: f64| p.terminal_speed * (p.drag_pressure_hpa / p.atmosphere.pressure_hpa(y)).sqrt();
+    // Near sea level: about 210 km/h, reached in a few seconds.
+    let mut s = State::new([500.5, 1_500.0, 500.5], Mode::Walk);
+    run(&mut s, Input::default(), 60 * 20, &Scene::default());
+    let v = -s.vel[1];
+    assert!((v - terminal(s.pos[1])).abs() < 0.5, "{v} at {}", s.pos[1]);
+    assert!((v * 3.6 - 210.0).abs() < 25.0, "{} km/h", v * 3.6);
+    // From high up: fast in the thin air, slowed down by the denser air below.
+    let mut s = State::new([500.5, 12_000.0, 500.5], Mode::Walk);
+    let mut fastest: f64 = 0.0;
+    for _ in 0..60 * 60 {
+        run(&mut s, Input::default(), 1, &Scene::default());
+        fastest = fastest.max(-s.vel[1]);
+    }
+    assert!(fastest > 2.0 * terminal(0.0), "{fastest}");
+    assert!(s.pos[1] < 6_000.0);
+    assert!(-s.vel[1] < fastest - 10.0 && (-s.vel[1] - terminal(s.pos[1])).abs() < 5.0);
+}
+
+#[test]
+fn fall_speed_is_capped_above_the_air() {
+    let mut s = State::new([500.5, 60_000.0, 500.5], Mode::Walk);
+    run(&mut s, Input::default(), 60 * 20, &Scene::default());
     assert_eq!(s.vel[1], -PlayerParams::default().max_fall_speed);
 }
 
@@ -382,7 +405,7 @@ fn trajectory_is_deterministic() {
     assert_eq!(h, TRAJECTORY_HASH, "{h:#018x}");
 }
 
-const TRAJECTORY_HASH: u64 = 0xec81_fcd1_c791_6b81;
+const TRAJECTORY_HASH: u64 = 0x8677_84c7_b33d_dedd;
 
 /// A periodic scene (period 20 divides `WORLD_SIZE`): stone pillars on a grid.
 struct Pillars;

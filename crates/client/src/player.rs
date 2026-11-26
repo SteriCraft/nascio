@@ -20,8 +20,9 @@
 //!   is frozen); the waiting ones are still sent.
 //! - **Sending**: every 3 steps, the 32 newest commands not acknowledged; [`Player::update`]
 //!   returns them and the caller sends them.
-//! - **Respawn**: states come by datagrams, `Respawned` by the control stream; until a state
-//!   acknowledges a command made after `Respawned`, states may predate it and are ignored.
+//! - **Respawn and teleportation**: states come by datagrams, `Respawned` and `Teleported` by
+//!   the control stream; until a state acknowledges a command made after one of them, states
+//!   may predate it and are ignored.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -514,7 +515,7 @@ impl Player {
         }
     }
 
-    /// Control messages about the player: death and respawn.
+    /// Control messages about the player: death, respawn and teleportation.
     pub fn on_msg(&mut self, m: &ServerMsg) {
         match m {
             ServerMsg::Died { cause } => {
@@ -530,6 +531,12 @@ impl Player {
                 self.predicted = State::new(*pos, self.predicted.mode);
                 self.applied = self.pending.len();
                 self.events.push(PlayerEvent::Respawned);
+                self.snap();
+            }
+            ServerMsg::Teleported { pos } => {
+                self.fence = Some(self.next);
+                self.predicted = State::new(*pos, self.predicted.mode);
+                self.applied = self.pending.len();
                 self.snap();
             }
             _ => {}

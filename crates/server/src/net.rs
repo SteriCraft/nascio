@@ -18,7 +18,8 @@ use nascio_protocol::entity::pitch_radians;
 use nascio_protocol::frame::{Deframer, MAX_CONTROL_FRAME, frame};
 use nascio_protocol::horizon::MAX_TILES_PER_REQUEST;
 use nascio_protocol::messages::{
-    Auth, Chat, ClientMsg, MAX_CHAT_CHARS, ServerHello, ServerMsg, from_bytes, to_bytes,
+    Auth, Chat, ClientMsg, CommandError, MAX_CHAT_CHARS, ServerHello, ServerMsg, from_bytes,
+    to_bytes,
 };
 use nascio_protocol::player::{Commands, InputQueue};
 use tokio::sync::mpsc;
@@ -29,6 +30,7 @@ use crate::columns::{ColumnCache, wrap_column};
 use crate::config::{SecretLogin, ServerConfig};
 use crate::security::{AbuseLog, Bucket, LoginGuard, Overrun};
 use crate::sim::{Input, MAX_QUEUED_COMMANDS, PlayerLink, View};
+use crate::teleport::{Asker, Teleport};
 
 /// What every connection needs.
 pub struct Shared {
@@ -171,6 +173,16 @@ impl Shared {
         true
     }
 
+    /// Teleports a player online to `(x, z)`, at height `y` or on the surface (console, or an
+    /// administrator in the chat); false if not online. How it went is told to `by`.
+    pub fn teleport(&self, name: &str, x: f64, z: f64, y: Option<f64>, by: Asker) -> bool {
+        let Some(id) = self.session_id(name) else {
+            return false;
+        };
+        self.input(Input::Teleport(id, Teleport { x, z, y, by }));
+        true
+    }
+
     /// God mode on or off for a player online (console); false if not online.
     pub fn god(&self, name: &str, on: bool) -> bool {
         let Some(id) = self.session_id(name) else {
@@ -196,6 +208,31 @@ impl Shared {
             .send(i);
     }
 }
+
+/// Runs a command written in the chat by player `id` (`name`), the `/` removed.
+fn chat_command(shared: &Shared, id: u32, name: &str, line: &str) -> Result<(), CommandError> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    match words.first().copied() {
+        Some("teleport") => {
+            if !shared.accounts.is_admin(name) {
+                return Err(CommandError::NotAdmin);
+            }
+            let (who, x, z, y) = crate::teleport::parse(&words[1..])
+                .ok_or_else(|| CommandError::Usage(TELEPORT_USAGE.to_owned()))?;
+            let who = who.unwrap_or(name);
+            if shared.teleport(who, x, z, y, Asker::Player(id)) {
+                Ok(())
+            } else {
+                Err(CommandError::NotOnline(who.to_owned()))
+            }
+        }
+        Some(c) => Err(CommandError::Unknown(c.to_owned())),
+        None => Err(CommandError::Unknown(String::new())),
+    }
+}
+
+/// How to write the teleportation in the chat.
+const TELEPORT_USAGE: &str = "teleport [name] <x> <z> [y]";
 
 /// A chat line as sent: control characters removed, spaces trimmed, at most
 /// [`MAX_CHAT_CHARS`] characters.
@@ -317,7 +354,7 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
     sh.server_unix_ms = unix_ms();
     sh.spawn = last.unwrap_or(home.pos);
     sh.admin = shared.accounts.is_admin(&name);
-    send.write_all(&frame(&to_bytes(&ServerMsg::Hello(sh.clone()))?))
+    send.write_all(&frame(&to_bytes(&ServerMsg::Hello(Box::new(sh.clone())))?))
         .await?;
     let (out, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
     let (dg_tx, mut dg_rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -578,6 +615,17 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
                     }
                     if !chat.take(now) {
                         abuse("chat", "chat line over the limit, dropped");
+                        continue;
+                    }
+                    // A command: never broadcast; refusals are told to the player only.
+                    if let Some(line) = text.strip_prefix('/') {
+                        crate::say!("{name} runs /{line}");
+                        if let Err(e) = chat_command(&shared, id, &name, line) {
+                            if e == CommandError::NotAdmin {
+                                abuse("command", "command of a player who is not an administrator");
+                            }
+                            let _ = link.out.send(ServerMsg::Chat(Chat::Command(e)));
+                        }
                         continue;
                     }
                     crate::say!("<{name}> {text}");

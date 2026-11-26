@@ -864,11 +864,12 @@ pub fn fly_input(
     if cam.scripted {
         return;
     }
-    // God mode captures the mouse for good (cross at the centre, right click places), and so
-    // does playing connected; the in-game menu, the chat and death free it.
-    let playing = remote.is_some() && life.playing() && !chat.open;
-    let looking =
-        !pause.open && (god.on || playing || (buttons.pressed(MouseButton::Right) && !ui.0));
+    // God mode captures the mouse (cross at the centre, right click places), and so does
+    // playing connected; the in-game menu and the chat free it in both modes, death too.
+    let playing = remote.is_some() && life.playing();
+    let looking = !pause.open
+        && !chat.open
+        && (god.on || playing || (buttons.pressed(MouseButton::Right) && !ui.0));
     if let Ok(mut c) = cursor.single_mut() {
         let (grab, visible) = if looking {
             (CursorGrabMode::Locked, false)

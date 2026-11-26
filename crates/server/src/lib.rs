@@ -16,6 +16,7 @@ pub mod replicate;
 pub mod security;
 pub mod sim;
 pub mod spawn;
+pub mod teleport;
 pub mod token;
 pub mod world_view;
 
@@ -95,6 +96,9 @@ impl RunningServer {
     /// (`deltas/`, `server/`). Call from inside a tokio runtime.
     pub fn start(world: &World, cfg: ServerConfig, data_dir: &Path) -> anyhow::Result<Self> {
         cfg.validate()?;
+        // The air's drag on a fall reads the world's atmosphere.
+        let mut cfg = cfg;
+        cfg.player.atmosphere = world.config.atmosphere;
         let gen_cfg = GenConfig::standard();
         let fingerprint = gen_cfg.fingerprint(world);
         let terrain = Arc::new(Terrain::from_world(world, gen_cfg.voxel.clone())?);

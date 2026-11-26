@@ -3,7 +3,7 @@
 //! wheel moves the cursor over the [`SLOTS`] slots of the bar, and the block's name shows for
 //! [`NAME_S`] above the bar when the cursor moves (author's decisions: no other message).
 //!
-//! Connected, the server decides: in walk mode the bar is the inventory it sends (a destroyed
+//! Connected, the server decides: in survival mode the bar is the inventory it sends (a destroyed
 //! block goes in it, a placed one comes from the slot, an empty slot places nothing); in god
 //! mode (G, administrators only, confirmed by the server) the slots hold [`GOD_BLOCKS`],
 //! unlimited, and the player may fly. The ray starts at the eyes and reaches 5 m (the
@@ -92,7 +92,7 @@ impl God {
         }
     }
 
-    /// Back to the menu or to a new connection: walk mode, first slot.
+    /// Back to the menu or to a new connection: survival mode, first slot.
     pub fn reset(&mut self) {
         self.on = false;
         self.cursor = 0;

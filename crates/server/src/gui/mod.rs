@@ -5,7 +5,9 @@
 //!
 //! The window reads the server's state (players, bans, measurements) and acts only through
 //! console commands, sent to the console task like lines typed on the terminal: every action
-//! leaves its line in the console. A right click on a player bans them or writes to them.
+//! leaves its line in the console. A right click on a player bans them or writes to them; a
+//! player dragged on the map with the left button is teleported where it is dropped, once
+//! confirmed.
 
 mod charts;
 mod map;
@@ -71,6 +73,13 @@ struct BanDialog {
     reason: String,
 }
 
+/// Dialog confirming a teleportation from the map.
+struct TeleportDialog {
+    name: String,
+    x: f64,
+    z: f64,
+}
+
 /// Dialog writing to a player.
 struct TellDialog {
     name: String,
@@ -94,6 +103,7 @@ struct Gui {
     ban_selected: Option<String>,
     ban_dialog: Option<BanDialog>,
     tell_dialog: Option<TellDialog>,
+    teleport_dialog: Option<TeleportDialog>,
 }
 
 impl Gui {
@@ -111,6 +121,7 @@ impl Gui {
             ban_selected: None,
             ban_dialog: None,
             tell_dialog: None,
+            teleport_dialog: None,
         }
     }
 
@@ -242,11 +253,18 @@ fn ui(
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(&mut root, |ui| {
-            map::map(ui, &mut map, &players, gui.selected.as_deref(), &sites);
+            if let Some(d) = map::map(ui, &mut map, &players, gui.selected.as_deref(), &sites) {
+                gui.teleport_dialog = Some(TeleportDialog {
+                    name: d.name,
+                    x: d.x,
+                    z: d.z,
+                });
+            }
         });
     bans_window(&ctx, gui);
     ban_dialog(&ctx, gui);
     tell_dialog(&ctx, gui);
+    teleport_dialog(&ctx, gui);
     if map.animated() {
         ctx.request_repaint();
     }
@@ -460,6 +478,36 @@ fn ban_dialog(ctx: &egui::Context, gui: &mut Gui) {
     }
     if close {
         gui.ban_dialog = None;
+    }
+}
+
+fn teleport_dialog(ctx: &egui::Context, gui: &mut Gui) {
+    let Some(d) = &gui.teleport_dialog else {
+        return;
+    };
+    let mut close = false;
+    let mut command = None;
+    egui::Window::new("Téléportation")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.label(format!("Téléporter {} en {:.0}, {:.0} ?", d.name, d.x, d.z));
+            ui.horizontal(|ui| {
+                if ui.button("Confirmer").clicked() {
+                    command = Some(format!("teleport {} {:.1} {:.1}", d.name, d.x, d.z));
+                    close = true;
+                }
+                if ui.button("Annuler").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if let Some(c) = command {
+        gui.command(c);
+    }
+    if close {
+        gui.teleport_dialog = None;
     }
 }
 

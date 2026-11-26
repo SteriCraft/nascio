@@ -16,7 +16,7 @@ use nascio_physics::{Mode, PlayerParams, Shapes};
 use nascio_protocol::ServerDatagram;
 use nascio_protocol::entity::QState;
 use nascio_protocol::inventory::{Inventory, SLOTS};
-use nascio_protocol::messages::{ClientMsg, DeathCause, ServerMsg};
+use nascio_protocol::messages::{Chat, ClientMsg, CommandError, DeathCause, ServerMsg};
 use nascio_protocol::player::{InputQueue, PlayerState};
 use nascio_voxel::DeltaStore;
 use rayon::prelude::*;
@@ -27,6 +27,7 @@ use crate::columns::{ColumnCache, wrap_column};
 use crate::movement::{Body, FREE_RADIUS_M, Rules, Settle, reach, solid_top};
 use crate::replicate::{Entity, Grid, ReplConfig, Replicator};
 use crate::spawn::{Home, Spawns};
+use crate::teleport::{Asker, Teleport, surface};
 use crate::world_view::WorldView;
 
 /// Block changes of one chunk in a tick: number of the last edit, `(index, block)` in order.
@@ -91,6 +92,8 @@ pub enum Input {
     /// A message of the player; `Fly` and `God` come only from an administrator or the
     /// console.
     Msg(u32, ClientMsg),
+    /// Teleports a player (asked by an administrator or the console).
+    Teleport(u32, Teleport),
 }
 
 /// Tick statistics since the start.
@@ -172,6 +175,8 @@ struct Player {
     repl: Replicator,
     /// The `PlayerState` datagram of this tick, sent with the entities.
     state: Option<Vec<u8>>,
+    /// A teleportation waiting for the columns around its target.
+    teleport: Option<Teleport>,
 }
 
 pub struct Sim {
@@ -221,10 +226,22 @@ fn kept_of(p: &Player, names: &[String]) -> [Change; 2] {
     ]
 }
 
+/// Tells who asked a command that it was refused (the console, or the player in its chat).
+fn tell(players: &BTreeMap<u32, Player>, by: Asker, e: CommandError) {
+    match by {
+        Asker::Console => crate::say!("teleport refused: {e:?}"),
+        Asker::Player(id) => {
+            if let Some(a) = players.get(&id) {
+                let _ = a.link.out.send(ServerMsg::Chat(Chat::Command(e)));
+            }
+        }
+    }
+}
+
 /// What a player left, kept by name until its account has it.
 type Departed = BTreeMap<String, (Option<[f64; 3]>, Inventory)>;
 
-/// In walk mode, whether the edit fits the inventory: a placed block must be in its slot, a
+/// In survival mode, whether the edit fits the inventory: a placed block must be in its slot, a
 /// destroyed one must be known (`was`: the block there, if its column is held).
 fn stock(p: &Player, e: &Edit, was: Option<BlockId>) -> Result<(), String> {
     if p.god {
@@ -276,7 +293,7 @@ impl Sim {
             let mut inputs: Vec<Input> = rx.try_iter().collect();
             inputs.sort_by_key(|i| match i {
                 Input::Join(p) => p.id,
-                Input::Leave(id) | Input::Msg(id, _) => *id,
+                Input::Leave(id) | Input::Msg(id, _) | Input::Teleport(id, _) => *id,
             });
             for input in inputs {
                 self.input(input, tick, &mut players, &mut world, &mut departed);
@@ -368,6 +385,7 @@ impl Sim {
                         out_of_reach: 0,
                         repl: Replicator::default(),
                         state: None,
+                        teleport: None,
                     },
                 );
             }
@@ -377,6 +395,18 @@ impl Sim {
                     departed.insert(p.link.name.clone(), (pos, p.inventory.clone()));
                     let _ = self.accounts.send(kept_of(&p, &self.block_names).to_vec());
                 }
+            }
+            Input::Teleport(id, t) => {
+                let Some(p) = players.get_mut(&id) else {
+                    return;
+                };
+                if p.body.dead {
+                    let name = p.link.name.clone();
+                    tell(players, t.by, CommandError::Dead(name));
+                    return;
+                }
+                world.want_around(t.x, t.z, FREE_RADIUS_M + 1.0);
+                p.teleport = Some(t);
             }
             Input::Msg(id, msg) => {
                 let Some(p) = players.get_mut(&id) else {
@@ -589,7 +619,16 @@ impl Sim {
         changed: &[([i32; 3], f64)],
     ) -> (u64, u64, u64) {
         let (mut steps, mut filled, mut deaths) = (0, 0, 0);
+        let mut told = Vec::new();
         for p in players.values_mut() {
+            if let Some(t) = p.teleport {
+                if p.body.dead {
+                    p.teleport = None;
+                } else if let Some(r) = self.teleport(p, &t, world) {
+                    p.teleport = None;
+                    told.push((t.by, r));
+                }
+            }
             let b = &mut p.body;
             let pos = b.state.pos;
             // The cells a step may reach (2 m at 120 m/s), asked ahead; around a body being
@@ -680,7 +719,74 @@ impl Sim {
             // Sent with the entities (same budget, same skipping when the link is full).
             p.state = state.encode().ok();
         }
+        for (by, r) in told {
+            match r {
+                Ok((name, at)) => {
+                    let line = Chat::Teleported {
+                        name: name.clone(),
+                        at,
+                    };
+                    if let Some(t) = players.values().find(|p| p.link.name == name) {
+                        let _ = t.link.out.send(ServerMsg::Chat(line.clone()));
+                    }
+                    if let Asker::Player(id) = by
+                        && let Some(a) = players.get(&id)
+                        && a.link.name != name
+                    {
+                        let _ = a.link.out.send(ServerMsg::Chat(line));
+                    }
+                    crate::say!("{name} teleported to {}, {}, {}", at[0], at[1], at[2]);
+                }
+                Err(e) => tell(players, by, e),
+            }
+        }
         (steps, filled, deaths)
+    }
+
+    /// Carries out a teleportation once the columns around its target are there (`None`
+    /// until then): the player's name and the cell of its feet, or why it failed.
+    fn teleport(
+        &self,
+        p: &mut Player,
+        t: &Teleport,
+        world: &mut WorldView,
+    ) -> Option<Result<(String, [i32; 3]), CommandError>> {
+        let margin = FREE_RADIUS_M + 1.0;
+        world.want_around(t.x, t.z, margin);
+        if !world.has_around(t.x, t.z, margin) {
+            return None;
+        }
+        let name = p.link.name.clone();
+        let (bx, bz) = (t.x.floor() as i32, t.z.floor() as i32);
+        let y = t.y.or_else(|| {
+            let (lo, hi) = world.span(bx, bz)?;
+            surface(&self.shapes, hi, lo, |y| world.block(bx, y, bz))
+        });
+        let Some(y) = y else {
+            return Some(Err(CommandError::NoPlace(name)));
+        };
+        let mut s = nascio_physics::State::new([t.x, y, t.z], p.body.state.mode);
+        let placed =
+            nascio_physics::free_place(&mut s, &self.player, &self.shapes, &*world, FREE_RADIUS_M);
+        if placed == nascio_physics::Placed::Nowhere {
+            return Some(Err(CommandError::NoPlace(name)));
+        }
+        // The commands made before the jump are dropped (acknowledged): the client drops
+        // them too when `Teleported` reaches it.
+        {
+            let mut q = p.link.inputs.lock().unwrap_or_else(|e| e.into_inner());
+            while q.pop().is_some() {}
+        }
+        p.body.restart(s.pos, Settle::Last);
+        p.body.settle = None;
+        p.link.view.lock().unwrap_or_else(|e| e.into_inner()).pos = s.pos;
+        let _ = p.link.out.send(ServerMsg::Teleported { pos: s.pos });
+        let at = [
+            s.pos[0].floor() as i32,
+            s.pos[1].floor() as i32,
+            s.pos[2].floor() as i32,
+        ];
+        Some(Ok((name, at)))
     }
 
     /// Sends every player its state, then the entities around it; returns datagrams and

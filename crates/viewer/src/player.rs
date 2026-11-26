@@ -8,7 +8,7 @@
 //! - The mouse turns the view (captured while playing; Échap, the chat and death free it).
 //! - God mode (administrators, [`crate::god`]): two presses of Space within 300 ms ask to fly,
 //!   or to walk again; the view widens the same way while flying, at a fixed 20 m/s, and coming
-//!   down onto a block walks again (author's decisions). In walk mode they do nothing.
+//!   down onto a block walks again (author's decisions). In survival mode they do nothing.
 //! - Death: a grey veil with its cause and a "Réapparaître" button.
 //!
 //! The network thread gives the player the server's states, its death and respawn and the

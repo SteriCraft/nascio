@@ -35,7 +35,7 @@ pub struct ServerHello {
     pub generator_version: u32,
     /// Generation fingerprint (world hash and `[voxel]` config): client cache key.
     pub fingerprint: String,
-    /// The block table of the world (names, colours, matter); the index is the block id of
+    /// The block table of the world (names, colours, matter, render); the index is the block id of
     /// the session. The client meshes with it and reads no block file of its own.
     pub blocks: Vec<BlockDef>,
     /// Server UTC time, milliseconds since the Unix epoch, when the message was built.
@@ -68,7 +68,7 @@ pub enum ClientMsg {
     /// (`None`: none sent yet): the server measures the reach from the eyes as they were
     /// after that command, whatever the latency.
     ///
-    /// In walk mode a destroyed block goes to the inventory, and a placed one comes from
+    /// In survival mode a destroyed block goes to the inventory, and a placed one comes from
     /// `slot`, which must hold `block`; in god mode blocks are unlimited and `slot` is
     /// ignored.
     SetBlock {
@@ -121,7 +121,7 @@ pub enum ClientMsg {
 /// Messages from the server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
-    Hello(ServerHello),
+    Hello(Box<ServerHello>),
     /// Refusal of the handshake (other protocol version, server full…), then the connection
     /// closes.
     Refused {
@@ -163,6 +163,10 @@ pub enum ServerMsg {
     Respawned {
         pos: [f64; 3],
     },
+    /// The player was moved to `pos` (a teleportation; its state follows in a `PlayerState`).
+    Teleported {
+        pos: [f64; 3],
+    },
     /// The player's inventory, whole: after the hello and at each change.
     Inventory(crate::inventory::Inventory),
     /// God mode is on or off for the player (asked, or set by the console).
@@ -194,6 +198,27 @@ pub enum Chat {
     Say { from: String, text: String },
     /// An administrator wrote, to everyone or to this player only (`[Admin]: <text>`).
     Admin(String),
+    /// A player was teleported to the cell `at` (told to it and to the one who asked).
+    Teleported { name: String, at: [i32; 3] },
+    /// A command of this player (`/…` line) was refused.
+    Command(CommandError),
+}
+
+/// Why a command written in the chat was refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandError {
+    /// No such command (its name).
+    Unknown(String),
+    /// Wrong arguments: how to write it.
+    Usage(String),
+    /// Only for administrators.
+    NotAdmin,
+    /// No such player online.
+    NotOnline(String),
+    /// The player is dead.
+    Dead(String),
+    /// No free place for the player there.
+    NoPlace(String),
 }
 
 /// Serializes a message (`postcard`).
@@ -214,7 +239,7 @@ mod tests {
 
     #[test]
     fn messages_round_trip_and_stay_small() {
-        let hello = ServerMsg::Hello(ServerHello {
+        let hello = ServerMsg::Hello(Box::new(ServerHello {
             protocol: crate::PROTOCOL_VERSION,
             generator_version: 19,
             fingerprint: "abc".into(),
@@ -226,7 +251,7 @@ mod tests {
             physics: PlayerParams::default(),
             mode: Mode::Walk,
             admin: true,
-        });
+        }));
         let client = ClientMsg::Hello(ClientHello {
             protocol: crate::PROTOCOL_VERSION,
             name: "alice".into(),
@@ -258,6 +283,14 @@ mod tests {
             ServerMsg::Respawned {
                 pos: [0.5, -12.25, 99_999.75],
             },
+            ServerMsg::Teleported {
+                pos: [12.5, 80.0, 0.5],
+            },
+            ServerMsg::Chat(Chat::Teleported {
+                name: "alice".into(),
+                at: [12, 80, 0],
+            }),
+            ServerMsg::Chat(Chat::Command(CommandError::Usage("teleport".into()))),
             ServerMsg::God(true),
             ServerMsg::Inventory(crate::inventory::Inventory::default()),
         ];

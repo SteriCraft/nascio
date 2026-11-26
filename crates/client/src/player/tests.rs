@@ -265,6 +265,44 @@ fn death_and_respawn_snap() {
 }
 
 #[test]
+fn a_teleportation_snaps_and_ignores_older_states() {
+    let t0 = Instant::now();
+    let m = ground(&[]);
+    let mut p = player(t0);
+    p.on_state(&state(1, None, [16.5, 32.0, 16.5]), &m);
+    let fwd = Controls {
+        forward: true,
+        ..Controls::default()
+    };
+    let mut c = None;
+    for i in 1..=30 {
+        c = p.update(ms(t0, i * 17), &fwd, &m).or(c);
+    }
+    let c = c.unwrap();
+    p.events();
+    p.on_msg(&ServerMsg::Teleported {
+        pos: [40.5, 32.0, 40.5],
+    });
+    assert!(!p.dead());
+    assert_eq!(p.display_pos(), [40.5, 32.0, 40.5]);
+    assert_eq!(p.events(), vec![PlayerEvent::Snapped]);
+    // A state from before the jump, arriving after it: ignored.
+    let stale = p.stats().stale;
+    p.on_state(&state(2, Some(c.last), [17.5, 32.0, 16.5]), &m);
+    assert_eq!(p.display_pos(), [40.5, 32.0, 40.5]);
+    assert_eq!(p.stats().stale, stale + 1);
+    // One acknowledging a command made after it is taken.
+    let mut after = None;
+    for i in 31..=40 {
+        after = p.update(ms(t0, i * 17), &Controls::default(), &m).or(after);
+    }
+    let newest = after.unwrap().last;
+    p.on_state(&state(3, Some(newest), [40.5, 32.0, 40.5]), &m);
+    assert_eq!(p.stats().stale, stale + 1);
+    assert_eq!(p.state().pos, [40.5, 32.0, 40.5]);
+}
+
+#[test]
 fn a_freeze_takes_three_steps_and_drops_the_rest() {
     let t0 = Instant::now();
     let m = ground(&[]);

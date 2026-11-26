@@ -403,7 +403,15 @@ pub fn step(
                 if s.on_ground && jump {
                     s.vel[1] = (2.0 * p.gravity * p.jump_height).sqrt();
                 }
-                s.vel[1] = (s.vel[1] - p.gravity * dt).max(-p.max_fall_speed);
+                let v = s.vel[1] - p.gravity * dt;
+                // Falling: the air's drag, implicit (stable at any speed; its fixed point is
+                // the terminal speed of the air at the feet).
+                let v = if v < 0.0 {
+                    v / (1.0 + p.drag(s.pos[1]) * -v * dt)
+                } else {
+                    v
+                };
+                s.vel[1] = v.max(-p.max_fall_speed);
             }
         }
     }

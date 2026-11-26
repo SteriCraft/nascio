@@ -469,6 +469,12 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
         "In god mode the player places any block without using its inventory, and may fly. Leaving it walks again. Administrators may also switch it from their client (G). Off at each login.",
     ),
     (
+        "teleport",
+        "<name> <x> <z> [y]",
+        "teleports a player online",
+        "x and z in metres (wrapped on the torus). Without y, the player lands on the highest block that is not air (a tree, the surface of the water), once the columns there are generated; then, as at a respawn, at the nearest free place within 10 m. Players keep their mode. Administrators may write /teleport [name] <x> <z> [y] in the chat.",
+    ),
+    (
         "seed",
         "",
         "the world's seed",
@@ -629,6 +635,20 @@ fn command(server: &RunningServer, line: &str) -> bool {
             }
             _ => say!("god <name> on|off"),
         },
+        Some("teleport") => {
+            let args: Vec<&str> = words.collect();
+            match nascio_server::teleport::parse(&args) {
+                Some((Some(name), x, z, y)) => {
+                    let by = nascio_server::teleport::Asker::Console;
+                    if sh.teleport(name, x, z, y, by) {
+                        say!("{name}: teleportation to {x:.0}, {z:.0} asked");
+                    } else {
+                        say!("{name} is not online");
+                    }
+                }
+                _ => say!("teleport <name> <x> <z> [y]"),
+            }
+        }
         Some("stats") => print_stats(server),
         Some("seed") => say!("seed {}", sh.seed),
         Some("spawns") => {

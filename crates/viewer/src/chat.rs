@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use nascio_protocol::messages::{Chat, ClientMsg, MAX_CHAT_CHARS};
+use nascio_protocol::messages::{Chat, ClientMsg, CommandError, MAX_CHAT_CHARS};
 
 use crate::remote::Remote;
 
@@ -36,6 +36,23 @@ fn wording(line: Chat) -> (String, egui::Color32) {
         Chat::Banned(n) => (format!("{n} a été banni"), event),
         Chat::Say { from, text } => (format!("<{from}> {text}"), egui::Color32::WHITE),
         Chat::Admin(text) => (format!("[Admin]: {text}"), admin),
+        Chat::Teleported { name, at } => (
+            format!("{name} téléporté en {}, {}, {}", at[0], at[1], at[2]),
+            event,
+        ),
+        Chat::Command(e) => (refusal(e), admin),
+    }
+}
+
+/// How a refused command reads.
+fn refusal(e: CommandError) -> String {
+    match e {
+        CommandError::Unknown(c) => format!("Commande inconnue : /{c}"),
+        CommandError::Usage(u) => format!("Usage : /{u}"),
+        CommandError::NotAdmin => "Commande réservée aux administrateurs".to_owned(),
+        CommandError::NotOnline(n) => format!("{n} n'est pas connecté"),
+        CommandError::Dead(n) => format!("{n} est mort"),
+        CommandError::NoPlace(n) => format!("Aucune place libre pour {n} à cet endroit"),
     }
 }
 

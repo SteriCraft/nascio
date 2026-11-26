@@ -66,7 +66,19 @@ pub struct MapState {
     real_time: bool,
     /// Animation speed, game days per real second (0: paused).
     days_per_second: f64,
+    /// Player carried by a left drag that started on its dot (teleportation).
+    carried: Option<String>,
 }
+
+/// A player dropped on the map: its name and the point under the cursor (world metres).
+pub struct Drop {
+    pub name: String,
+    pub x: f64,
+    pub z: f64,
+}
+
+/// Distance from a player's dot within which a press takes it, screen points.
+const PICK_RADIUS: f32 = 8.0;
 
 impl MapState {
     pub fn new(world: World) -> Self {
@@ -87,6 +99,7 @@ impl MapState {
             time,
             real_time: true,
             days_per_second: 0.0,
+            carried: None,
         }
     }
 
@@ -409,22 +422,49 @@ fn to_world(s: &MapState, rect: egui::Rect, pos: egui::Pos2) -> Option<(f64, f64
     ((0.0..WORLD_SIZE_F64).contains(&x) && (0.0..WORLD_SIZE_F64).contains(&z)).then_some((x, z))
 }
 
-/// The map, with the players (`selected`: ringed and named) and the spawn sites.
+/// The map, with the players (`selected`: ringed and named) and the spawn sites. A left drag
+/// that starts on a player carries it (a translucent red dot under the cursor) instead of
+/// panning; the player dropped on the world is returned.
 pub fn map(
     ui: &mut egui::Ui,
     s: &mut MapState,
     players: &[Dot],
     selected: Option<&str>,
     sites: &[(f64, f64)],
-) {
+) -> Option<Drop> {
     let (rect, response) =
         ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     ui.painter()
         .rect_filled(rect, 0.0, egui::Color32::from_gray(24));
     clamp_view(s, rect);
 
+    // A left drag from a player's dot carries it (the nearest dot within reach).
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        s.carried = players
+            .iter()
+            .map(|p| (to_screen(s, rect, p.pos[0], p.pos[2]).distance(origin), p))
+            .filter(|(d, _)| *d <= PICK_RADIUS)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, p)| p.name.clone());
+    }
+    let mut dropped = None;
+    if response.drag_stopped()
+        && let Some(name) = s.carried.take()
+        && let Some(pos) = response.interact_pointer_pos().or(response.hover_pos())
+        && let Some((x, z)) = to_world(s, rect, pos)
+    {
+        dropped = Some(Drop { name, x, z });
+    }
+    // A player that left is no longer carried.
+    if let Some(n) = &s.carried
+        && !players.iter().any(|p| &p.name == n)
+    {
+        s.carried = None;
+    }
     // Pan (left drag) and zoom (the point under the cursor stays put while zooming).
-    if response.dragged_by(egui::PointerButton::Primary) {
+    if s.carried.is_none() && response.dragged_by(egui::PointerButton::Primary) {
         let d = response.drag_delta();
         s.center.0 -= f64::from(d.x) * s.mpp;
         s.center.1 -= f64::from(d.y) * s.mpp;
@@ -506,11 +546,24 @@ pub fn map(
         );
     }
 
+    // The carried player under the cursor.
+    if s.carried.is_some()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        painter.circle(
+            pos,
+            5.5,
+            egui::Color32::from_rgba_unmultiplied(230, 30, 30, 150),
+            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 150)),
+        );
+    }
+
     if let Some(pos) = response.hover_pos()
         && let Some((x, z)) = to_world(s, rect, pos)
     {
         response.on_hover_ui_at_pointer(|ui| tooltip(ui, s, x, z));
     }
+    dropped
 }
 
 fn draw_graticule(painter: &egui::Painter, rect: egui::Rect, world: egui::Rect, s: &MapState) {

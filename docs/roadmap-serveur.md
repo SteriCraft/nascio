@@ -43,6 +43,9 @@ Le serveur simule les joueurs (crate `nascio-physics` partagée), le client pré
 - Commits : 27080e1 (5.1 physique), 31b7f47 (5.2 protocole v9), bc14176 (5.3 serveur, v10), 40679c5 (5.3bis dernière position, expulsion, point obstrué), e58749b et 7530464 (5.4 prédiction, v11, renumérotation), 9c502f8 (5.5 visualiseur), b461e05 (vol par double Espace, v12), 0083c5a (5.6 tests de bout en bout), 88cef5e (spec), 3ce27eb (mesure à 500 bots).
 - **Validation** : tests `movement`, `rules`, `arrival`, `prediction` et `journey` verts (marche sans correction, saut de 1,21 m, portée de 5 m, mort et réapparition, nouveau tirage d'un point obstrué) ; 460 joueurs avec de vraies commandes depuis une seconde machine : mouvement p99 < 3 ms, tick p99 ≈ 8 ms, 0,5 à 0,8 % de pas sans commandes.
 
+### Téléportation — fait (2026-11-26)
+Commande `teleport` (console, chat des administrateurs `/teleport [nom] <x> <z> [y]`, glisser d'un joueur sur la carte de la fenêtre), protocole 16 ; spec §8.4bis. **Validation** : tests `teleport` (arguments, surface) et `rules` (refus, chat, nom, console, couture), `a_teleportation_snaps_and_ignores_older_states` (client) ; essai de l'auteur.
+
 ## Reste à faire
 Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou retirer une ligne quand elle est faite.
 

@@ -304,7 +304,9 @@ impl Remote {
                                     p.on_state(&s, &lock(&m));
                                 }
                                 Some(Event::Msg(
-                                    msg @ (ServerMsg::Died { .. } | ServerMsg::Respawned { .. }),
+                                    msg @ (ServerMsg::Died { .. }
+                                    | ServerMsg::Respawned { .. }
+                                    | ServerMsg::Teleported { .. }),
                                 )) => lock(&pl).on_msg(&msg),
                                 Some(Event::Entities(bytes)) => {
                                     let now = epoch.elapsed().as_secs_f64();

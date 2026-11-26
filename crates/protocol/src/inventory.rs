@@ -1,4 +1,4 @@
-//! The player's inventory in walk mode: [`SLOTS`] slots of at most [`STACK`] blocks of one
+//! The player's inventory in survival mode: [`SLOTS`] slots of at most [`STACK`] blocks of one
 //! kind (author's decisions). The server holds it and sends it whole
 //! ([`crate::messages::ServerMsg::Inventory`]); in god mode it is not used (unlimited blocks).
 
