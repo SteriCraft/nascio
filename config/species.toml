@@ -179,6 +179,27 @@ variants = 8
 log = "baobab_log"
 leaves = "baobab_leaves"
 
+[[voxel.species]]
+name = "kapok"
+shape = "spreading"
+ground = "soil"
+height_m = 32.0
+size_jitter = 0.25
+trunk_share = 0.5
+crown_radius_m = 11.0
+apex_share = 0.0
+trunk_width = 2
+clump_size = 0.38
+branch_min = 5
+branch_max = 7
+crown_low = 0.75
+limb_rise = 0.6
+crown_bump = 2.0
+trunk_lean_deg = 6.0
+variants = 8
+log = "kapok_log"
+leaves = "kapok_leaves"
+
 [[voxel.vegetation]]
 biome = "lake"
 density = 0.04
@@ -222,7 +243,7 @@ plants = ["spruce", "acacia", "baobab"]
 [[voxel.vegetation]]
 biome = "tropical rainforest"
 density = 0.45
-plants = ["spruce", "palm"]
+plants = ["spruce", "palm", "kapok"]
 
 [[voxel.vegetation]]
 biome = "mangrove"

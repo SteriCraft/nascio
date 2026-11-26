@@ -151,3 +151,23 @@ density = 200.0
 top = "oak_leaves"
 side = "oak_leaves"
 bottom = "oak_leaves"
+
+# Kapok (vegetation step 5): deep green leaves. TODO: no texture of its own yet, the
+# oak's bark and leaves stand in; once kapok_log, kapok_log_end and kapok_leaves
+# exist, remove the faces.
+[[block]]
+name = "kapok_log"
+color = [120, 96, 80]
+top = "oak_log_end"
+side = "oak_log"
+bottom = "oak_log_end"
+
+[[block]]
+name = "kapok_leaves"
+color = [60, 112, 40]
+render = "cutout"
+tint = { fixed = [60, 112, 40] }
+density = 200.0
+top = "oak_leaves"
+side = "oak_leaves"
+bottom = "oak_leaves"
