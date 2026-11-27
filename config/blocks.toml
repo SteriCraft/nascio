@@ -172,7 +172,7 @@ name = "snow_layer"
 color = [244, 247, 251]
 matter = "layer"
 density = 200.0
-texture = "snow"
+texture = "snow"  # for good (2026-11-27)
 
 # Vegetation (M6): the spruce and the cactus. Leaves are solid but see-through
 # (render = "cutout").

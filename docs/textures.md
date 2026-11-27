@@ -30,14 +30,14 @@ Les blocs ont pour l'instant une couleur unie (`color` du registre). Cette liste
 - [x] `gravel` : gravier
 
 ## Glace et neige
-- [ ] `ice` : glace (glaciers, banquise), teintée de bleu
+- [x] `ice` : glace (glaciers, banquise)
 - [x] `snow` : neige
-- [x] `snow_layer` : surcouche de neige (1/8 de bloc) (utilise `snow` pour l'instant)
+- [x] `snow_layer` : surcouche de neige (1/8 de bloc) (prend `snow`, définitivement : décision du 2026-11-27)
 
 ## Altérites et roches
 - [x] `regolith`, `laterite`
 - [x] `sandstone`, `clay`, `limestone`, `gypsum`
-- [ ] `granite`, `gneiss`, `schist`, `basalt`, `gabbro`, `andesite`, `granulite`, `peridotite`
+- [x] `granite`, `gneiss`, `schist`, `basalt`, `gabbro`, `andesite`, `granulite`, `peridotite` (`granulite` et `peridotite` faites par l'auteur)
 
 ## Végétation
 Troncs : `<essence>_log` (côtés) et `<essence>_log_end` (dessus et dessous). Feuillages : `<essence>_leaves`, en niveaux de gris, avec transparence (alpha < 0,5 : pixel découpé, près de la caméra seulement), teintés de la couleur fixe de l'essence.

@@ -160,6 +160,12 @@ Remplace la végétation provisoire de M6 (un sapin, un cactus). Arbres à **tai
    **TODO** : textures du pin sylvestre (`pine_log`, `pine_log_end`, `pine_leaves`), du pin parasol (`stone_pine_log`, `stone_pine_log_end`, `stone_pine_leaves`) de l'olivier (`olive_log`, `olive_log_end`, `olive_leaves`) du palmier (`palm_log`, `palm_log_end`, `palm_leaves`) de l'acacia (`acacia_log`, `acacia_log_end`, `acacia_leaves`) du baobab (`baobab_log`, `baobab_log_end`, `baobab_leaves`) du fromager (`kapok_log`, `kapok_log_end`, `kapok_leaves`) et du saule (`willow_log`, `willow_log_end`, `willow_leaves`), non disponibles ; celles du chêne les remplacent (feuilles du bouleau pour le palmier, l'acacia et le saule, écorce de l'épicéa pour le baobab), teintées du vert de l'épicéa, d'un vert-gris pour l'olivier, d'un vert vif pour le palmier, d'un vert-jaune pour l'acacia, d'un vert profond pour le fromager, d'un vert tendre pour le saule (`config/blocks.toml`).
 
    **TODO** : fromager à reprendre plus tard : contreforts qui montent haut au pied et couronne en plateaux bien séparés (aujourd'hui un petit empattement et un dôme continu, faute de forme dédiée).
+
+   **TODO** : branches plus fines : des blocs plus petits qu'un voxel (comme `snow_layer`, qui fait 1/8 de bloc) pour les branches. Aujourd'hui, une branche fait au moins 1 m de large.
+
+   **TODO** (gameplay) : abattage. Un arbre coupé tombe (chute à 9,8 m/s²). À l'impact, les blocs qui tombent sont détruits et libèrent des items, selon des probabilités propres à chaque type de bloc. Il faut d'abord le système d'items et l'inventaire (TODO suivant).
+
+   **TODO** (gameplay) : système d'items et inventaire plus développé (items lâchés au sol, ramassage, piles, inventaire du joueur).
 6. **Intégration au jeu** — fait (2026-11-26 ; `generator_version` 25, protocole 15 ; `chunkbench --at 58200,38600 --at 58600,39000 --side 6` : 3 250 → 2 923 octets par colonne, 10 900 → ≈ 9 870 quads par colonne, génération ≈ 2,8 ms par colonne ; forêt tropicale 1,95 ms par colonne sur un fil) : le jeu lit `config/species.toml`, intégré à la compilation ; l'épicéa ne pousse plus qu'en forêt boréale et en toundra ; les blocs des essences entrent dans `config/blocks.toml`, qui déclare aussi le rendu et les teintes des blocs (L3, L7) ; cellules de 8 m, au moins 2 blocs libres entre deux troncs, place du tronc selon la largeur de son essence ; densités recalées ; les anciens mondes sont régénérés. **Validation** : test de propriétés de l'écart (couture comprise), lointain sans saut de couleur, captures en jeu, essai serveur–client.
 7. **Dégradé entre biomes** : la fréquence d'une essence croît progressivement en entrant dans son biome, pour passer d'un type de forêt à l'autre sans limite nette.
 
@@ -167,10 +173,10 @@ Remplace la végétation provisoire de M6 (un sapin, un cactus). Arbres à **tai
 
 ## Reste à faire (phase « Monde »)
 Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou retirer une ligne quand elle est faite.
-- [ ] Banc complet sur le portable Linux (RTX 3050 Mobile), aurores comprises (L8, `rapport-audit-M7.md` §9).
+- [ ] Banc complet sur le portable Linux (RTX 3050 Mobile), aurores comprises (L8, `rapport-audit-M7.md` §9). Trajets et script prêts (`bench/run-all.sh`), référence Windows faite le 2026-11-27 (`reports/banc-2026-11.md`).
 - [ ] **Textures** — état : branche fusionnée dans `main` (602a932, 2026-11-18), usage de **test visuel** seulement ; 20 blocs sur 25 environ sont texturés par les images de l'auteur (`textures_temp/blocks`, hors dépôt, option `--textures`). Reste :
-  - [ ] textures manquantes : `ice`, `snow_layer` (prend `snow` pour l'instant), les huit roches magmatiques et métamorphiques (`granite`, `gneiss`, `schist`, `basalt`, `gabbro`, `andesite`, `granulite`, `peridotite`), les minerais de `config/deposits.toml` (liste dans `docs/textures.md`) ;
-  - [x] textures : pack 32×32 libre de droits de l'auteur (confirmé le 2026-11-19), pas de réécriture de l'historique ; `ASSETS.md` à compléter avec la source et la licence du pack.
+  - [ ] textures manquantes : les minerais de `config/deposits.toml` et les écorces et feuillages de huit essences (liste dans `docs/textures.md`). `ice` et les huit roches magmatiques et métamorphiques sont faites (2026-11-27) ; `snow_layer` garde les images de `snow`, définitivement ;
+  - [ ] licences des textures : non vérifiées. Les images servent aux essais locaux seulement et restent hors du dépôt. Seules `granulite` et `peridotite` sont faites par l'auteur. Avant toute diffusion, il faudra vérifier les licences ou remplacer les images, puis les inscrire dans `ASSETS.md`.
   - [x] `docs/textures.md` coché (2026-11-19).
   - [x] point d'arrivée sans sol : disparu (confirmé par l'auteur le 2026-11-19).
 - [ ] Tuiles d'horizon invalidées par région éditée, si de grands chantiers des joueurs doivent se voir de loin (L1).
