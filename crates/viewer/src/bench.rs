@@ -34,6 +34,10 @@ pub struct BenchFile {
     pub view_distance_m: Option<f32>,
     /// Fixed local solar hour (default 10).
     pub hour: Option<f64>,
+    /// Fixed day of the year, 0..365 (default: real time).
+    pub day: Option<f64>,
+    /// Forced cloud cover everywhere, 0 to 1 (default: the climate).
+    pub clouds: Option<f64>,
     /// Display curvature radius, m (0: flat; default: the render configuration).
     pub curvature_radius_m: Option<f64>,
     /// Frames everything must stay loaded before the run starts.
@@ -143,18 +147,21 @@ pub struct Bench {
     file: BenchFile,
     path: Path,
     out: PathBuf,
+    /// Settings line of the summary (view, sky, shadows, foliage).
+    settings: String,
     phase: Phase,
     rows: Vec<Row>,
     shots: BTreeSet<usize>,
 }
 
 impl Bench {
-    pub fn new(file: BenchFile, out: PathBuf) -> Self {
+    pub fn new(file: BenchFile, out: PathBuf, settings: String) -> Self {
         let path = Path::new(&file.waypoint);
         Self {
             file,
             path,
             out,
+            settings,
             phase: Phase::Loading {
                 settled: 0,
                 waited: 0.0,
@@ -283,7 +290,7 @@ pub fn record(
                     || "unknown adapter".to_string(),
                     |a| format!("{} ({:?}, {})", a.name, a.backend, a.driver_info),
                 );
-                match write_results(&b.out, &b.rows, res, &gpu_name) {
+                match write_results(&b.out, &b.rows, res, &gpu_name, &b.settings) {
                     Ok(summary) => println!("{summary}"),
                     Err(e) => eprintln!("bench: cannot write results: {e:#}"),
                 }
@@ -314,6 +321,7 @@ fn write_results(
     rows: &[Row],
     res: (u32, u32),
     gpu_name: &str,
+    settings: &str,
 ) -> anyhow::Result<String> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir)?;
@@ -356,6 +364,7 @@ fn write_results(
     writeln!(s, "Nascio benchmark — {}", out.display())?;
     writeln!(s, "adapter: {gpu_name}")?;
     writeln!(s, "resolution: {}x{}", res.0, res.1)?;
+    writeln!(s, "settings: {settings}")?;
     writeln!(
         s,
         "frames: {}  duration: {:.1} s",

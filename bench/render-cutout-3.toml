@@ -1,0 +1,3 @@
+# Cut-out foliage within 3 chunks of the camera (for bench/forest.toml).
+[render]
+foliage_cutout_chunks = 3

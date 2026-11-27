@@ -193,6 +193,12 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         args.no_horizon = false;
         args.view_distance = Some(b.view_distance_m.unwrap_or(fly::VIEW_MAX));
         args.hour = Some(b.hour.unwrap_or(10.0));
+        if b.day.is_some() {
+            args.day = b.day;
+        }
+        if b.clouds.is_some() {
+            args.clouds = b.clouds;
+        }
         if b.curvature_radius_m.is_some() {
             args.curvature_radius = b.curvature_radius_m;
         }
@@ -457,7 +463,19 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         app.insert_resource(r);
     }
     if let Some(file) = bench_file {
-        app.insert_resource(bench::Bench::new(file, args.bench_out.clone()))
+        let opt = |v: Option<f64>| v.map_or_else(|| "real".to_owned(), |v| format!("{v}"));
+        let settings = format!(
+            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m",
+            args.view_distance.unwrap_or(fly::VIEW_MAX),
+            opt(args.hour),
+            opt(args.day),
+            args.clouds
+                .map_or_else(|| "climate".to_owned(), |c| format!("{c}")),
+            if args.no_shadows { "off" } else { "on" },
+            render_cfg.foliage_cutout_chunks,
+            render_cfg.curvature_radius_m,
+        );
+        app.insert_resource(bench::Bench::new(file, args.bench_out.clone(), settings))
             .add_systems(
                 Update,
                 bench::drive

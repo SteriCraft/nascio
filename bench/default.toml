@@ -4,6 +4,7 @@
 # Maximum settings: 1 024 m view distance, horizon on, vsync off, 1920x1080.
 view_distance_m = 1024.0
 hour = 10.0
+day = 80.0
 settle_frames = 30
 max_load_s = 120.0
 

@@ -5,7 +5,7 @@ Mesure reproductible des temps d'image le long d'un trajet de caméra scripté.
 ## Lancer le benchmark (Linux ou Windows)
 
 ```sh
-# 1. Générer le monde de référence (graine 42, pleine résolution, ~7 s) :
+# 1. Générer le monde de référence (graine 42, pleine résolution, environ 2 min) :
 cargo run -p nascio-worldgen --release -- generate --seed 42 --scale 1 --out out/m2/world-42
 
 # 2. Lancer le trajet par défaut (réglages maximum) :
@@ -20,10 +20,10 @@ Le mode benchmark impose :
 - pas de synchronisation verticale ;
 - l'horizon actif ;
 - la distance de vue du fichier (1 024 m par défaut, le maximum) ;
-- une heure solaire fixe ;
+- une heure solaire fixe (`hour`, 10 h par défaut), et si le fichier les donne, un jour de l'année (`day`) et une couverture nuageuse (`clouds`) fixes ;
 - la courbure d'affichage de la configuration de rendu (rayon réel par défaut), sauf si le fichier fixe `curvature_radius_m` (0 : monde plat) ou si `--curvature-radius` est passé.
 
-`--fullscreen` passe en plein écran sans bordure : sur un écran 1080p, c'est exactement du 1920×1080. **Rien ne doit recouvrir la fenêtre** pendant la mesure. Une fenêtre masquée ou sans le focus peut être bridée à 60 i/s par le compositeur, ce qui fausse le résultat.
+`--fullscreen` passe en plein écran sans bordure : sur un écran 1080p, c'est exactement du 1920×1080. Sur un écran d'une autre définition, le plein écran prend celle de l'écran (2560×1080 sur un écran ultra-large) : on lance alors le banc sans `--fullscreen`, et le résumé indique la résolution mesurée. **Rien ne doit recouvrir la fenêtre** pendant la mesure. Une fenêtre masquée ou sans le focus peut être bridée à 60 i/s par le compositeur, ce qui fausse le résultat.
 
 ## Déroulement
 
@@ -34,10 +34,22 @@ Le mode benchmark impose :
    - passage rapide (250 m/s) le long de la plus haute chaîne.
 3. Chaque image est enregistrée, puis le programme s'arrête.
 
+## Trajets de mesure
+
+| Fichier | Mesure |
+|---|---|
+| `default.toml` | Trajet de référence (vue de 1 024 m), coutures, vol rapide |
+| `default-512.toml` | Même trajet, vue de 512 m |
+| `aurora.toml` | Coût des aurores (L8) : de nuit, dans l'anneau des aurores, en regardant le ciel |
+| `night.toml` | Témoin de `aurora.toml` : même vol de nuit, loin de l'anneau |
+| `forest.toml` | Feuillage ajouré en forêt dense (L17), à lancer avec `--render-config render-cutout-4.toml`, `-3` ou `-off` |
+
+`run-all.sh` (Linux) enchaîne `chunkbench` et tous ces trajets, deux fois chacun avec une pause d'une minute, et relève chaque seconde la fréquence, la température et la mémoire du GPU (`gpu-*.csv`) : `bench/run-all.sh out/laptop 2`.
+
 ## Sorties
 
 - `out/bench.csv` : une ligne par image avec `frame, t_s, frame_ms, cpu_ms, render_cpu_ms, gpu_ms, x, y, z, columns_ready, columns_missing, chunk_quads, horizon_triangles`.
-- `out/bench.summary.txt`, également affiché à la fin : adaptateur, résolution, temps d'image (moyenne, p50, p95, p99, max), i/s moyen et « 1 % low », part des images au-delà de 16,7 ms, temps CPU et GPU.
+- `out/bench.summary.txt`, également affiché à la fin : adaptateur, résolution, réglages (vue, heure, jour, nuages, ombres, feuillage ajouré, courbure), temps d'image (moyenne, p50, p95, p99, max), i/s moyen et « 1 % low », part des images au-delà de 16,7 ms, temps CPU et GPU.
 - Le verdict est **PASS** si le p95 du temps d'image reste sous 16,7 ms (60 i/s).
 
 ## Signification des temps

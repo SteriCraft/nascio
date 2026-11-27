@@ -1,0 +1,42 @@
+# Reference for aurora.toml: the same night flight, 45 km from the aurora ring (no sky ray
+# reaches it), so the difference between the two runs is the cost of the aurorae.
+#   cargo run -p nascio-viewer --release -- out/m2/world-42 --bench bench/night.toml --bench-out out/night.csv --fullscreen
+view_distance_m = 1024.0
+hour = 0.0
+day = 80.0
+clouds = 0.0
+
+# West to east along the ring, looking north towards the seam, then east along the ring,
+# high in the sky (the worst case: every sky ray stays in the ring).
+[[waypoint]]
+x = 20000.0
+z = 50000.0
+agl = 150.0
+yaw = 0.0
+pitch = 15.0
+shot = "out/night-north.png"
+
+[[waypoint]]
+x = 23600.0
+z = 50000.0
+agl = 150.0
+speed = 60.0
+yaw = 0.0
+pitch = 15.0
+
+[[waypoint]]
+x = 24200.0
+z = 50000.0
+agl = 150.0
+speed = 60.0
+yaw = 90.0
+pitch = 40.0
+shot = "out/night-east.png"
+
+[[waypoint]]
+x = 27800.0
+z = 50000.0
+agl = 150.0
+speed = 60.0
+yaw = 90.0
+pitch = 40.0
