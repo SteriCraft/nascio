@@ -426,6 +426,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 sky::update_sky_state,
                 sky::update_light_and_clear,
                 sky::update_sky,
+                sky::update_aurora_camera,
                 sky::update_star_limit,
                 curvature::sync_curved,
                 curvature::sync_foliage_shadows,

@@ -5,10 +5,8 @@
 // - Sun and Moon discs (the Moon lit from the geometric sun: its phase), weighted by 1 − c.
 //   The Moon is textured (NASA SVS CGI Moon Kit): near side towards the observer, lunar north
 //   towards the celestial pole.
-// - Aurorae: curtains on the geographic ring around the seam band (§2.7), at a few kilometres
-//   of altitude. The view ray meets the displayed (lowered) shell `y = H − k·d²`, so the ring
-//   is seen far away, low on the horizon. Night only (e_vis at the curtain), masked by clouds.
-//   The stars are a separate mesh.
+// - Aurorae (`aurora.wesl`): drawn at a quarter of the resolution by their own camera, read
+//   here with a small blur and added. The stars are a separate mesh.
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
@@ -17,26 +15,7 @@ import bevy_pbr::render::{
 // Same tone mapping as the lit materials (the relief fades into this dome).
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
 import nascio_viewer::atmosphere::{Air, air_below_limb, air_cloud, air_density, atmosphere};
-import nascio_viewer::sun::local_sun;
-
-struct Sky {
-    // xyz: towards the visible sun at the camera; w: e_vis at the camera (rad).
-    sun: vec4<f32>,
-    // xyz: towards the Moon; w: unused.
-    moon: vec4<f32>,
-    // xyz: towards the geometric sun (Moon phase); w: cloud cover at the camera.
-    sun_geo: vec4<f32>,
-    // x, y: camera world x, z (m); z: camera height (m); w: k = 1 / (2 R_vis).
-    cam: vec4<f32>,
-    // x: hour angle at the camera; y: declination δ(N); z: animation time (s); w: aurora gain.
-    time: vec4<f32>,
-    // s_fade, s_dark, s_light, s_clear (m).
-    seam: vec4<f32>,
-    // x: ring peak s_aurora; y: ring outer edge; z: curtain base altitude (m); w: unused.
-    aurora: vec4<f32>,
-    // xyz: towards the north celestial pole; w: unused.
-    pole: vec4<f32>,
-}
+import nascio_viewer::aurora::Sky;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sky: Sky;
 // Moon albedo map, equirectangular, longitude 0 in the middle, east to the right.
@@ -45,82 +24,30 @@ struct Sky {
 // Colour of the world's surface (repeat sampler), for the ground beyond the relief.
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var ground_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var ground_smp: sampler;
+// Aurora light at a quarter of the screen resolution (linear, bilinear sampler).
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var aurora_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var aurora_smp: sampler;
 
 const WORLD: f32 = 100000.0;
 const TAU: f32 = 6.2831855;
 const PI: f32 = 3.1415927;
 const DEG: f32 = 0.017453292;
 
-
-// Visible sun elevation at a point `dx` m east of the camera, at world z (§2.4, §2.5).
-fn hash(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.547);
-}
-
-// Value noise, periodic in x with period `px` lattice cells (the torus wraps every 100 km).
-fn noise(p: vec2<f32>, px: f32) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let x0 = i.x - floor(i.x / px) * px;
-    let x1 = select(x0 + 1.0, 0.0, x0 + 1.0 >= px);
-    let a = hash(vec2<f32>(x0, i.y));
-    let b = hash(vec2<f32>(x1, i.y));
-    let c = hash(vec2<f32>(x0, i.y + 1.0));
-    let e = hash(vec2<f32>(x1, i.y + 1.0));
-    return mix(mix(a, b, u.x), mix(c, e, u.x), u.y);
-}
-
-// Aurora emission along the view direction `d`.
-fn aurora(d: vec3<f32>) -> vec3<f32> {
-    let k = sky.cam.w;
-    let horiz = length(d.xz);
+// The aurora image at the screen position `frag` (pixels): 3 × 3 bilinear taps one texel
+// apart, weighted 1-2-1 per axis, a blur about four texels wide that melts the noise of the
+// curtain shells (`aurora::bayer4`).
+fn aurora_light(frag: vec2<f32>) -> vec3<f32> {
+    let uv = (frag - view.viewport.xy) / view.viewport.zw;
+    let texel = 1.0 / vec2<f32>(textureDimensions(aurora_tex));
     var sum = vec3<f32>(0.0);
-    let layers = 10;
-    // Per-pixel jitter of the shells: turns the banding between them into fine noise.
-    let jitter = hash(d.xy * 4096.0 + d.zx * 977.0);
-    for (var layer = 0; layer < layers; layer++) {
-        let h01 = (f32(layer) + jitter) / f32(layers);
-        let alt = sky.aurora.z + h01 * 4000.0;
-        let c0 = sky.cam.z - alt;
-        if c0 >= 0.0 {
-            continue;
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let w = f32((2 - abs(i)) * (2 - abs(j)));
+            let o = vec2<f32>(f32(i), f32(j)) * texel;
+            sum += w * textureSampleLevel(aurora_tex, aurora_smp, uv + o, 0.0).rgb;
         }
-        let a = k * horiz * horiz;
-        var t: f32;
-        if a > 1e-12 {
-            t = (-d.y + sqrt(d.y * d.y - 4.0 * a * c0)) / (2.0 * a);
-        } else if d.y > 1e-4 {
-            t = -c0 / d.y;
-        } else {
-            continue;
-        }
-        let dist = t * horiz;
-        if dist > 45000.0 {
-            continue;
-        }
-        let rel = d.xz * t;
-        let wx = sky.cam.x + rel.x;
-        let wz = sky.cam.y + rel.y;
-        let zz = wz - floor(wz / WORLD) * WORLD;
-        let s = min(zz, WORLD - zz);
-        let ring = smoothstep(sky.seam.w, sky.aurora.x, s) * (1.0 - smoothstep(sky.aurora.x, sky.aurora.y, s));
-        if ring <= 0.0 {
-            continue;
-        }
-        let night = 1.0 - smoothstep(-12.0 * DEG, -6.0 * DEG, local_sun(rel.x, wz, sky.time.x, sky.time.y, sky.seam).e_vis);
-        // Curtains: vertical sheets, so the pattern depends on the horizontal position only
-        // (folds along the ring, drifting slowly); bright lower edge, purple tops.
-        // Phases from the game time (`aurora_phases`), already reduced modulo the periods.
-        let fold = noise(vec2<f32>(wx / 1250.0 + sky.time.z, s / 700.0), 80.0)
-            * noise(vec2<f32>(wx / 200.0 - sky.aurora.w, s / 260.0), 500.0);
-        let sheet = smoothstep(0.18, 0.5, fold);
-        let fade = exp(-dist / 30000.0);
-        let profile = (1.0 - h01) * (1.0 - h01) + 0.15;
-        let col = mix(vec3<f32>(0.2, 1.0, 0.5), vec3<f32>(0.6, 0.25, 0.85), smoothstep(0.35, 1.0, h01));
-        sum += col * ring * night * sheet * fade * profile;
     }
-    return sum * sky.time.w * 0.35;
+    return sum / 16.0;
 }
 
 fn finish(col: vec3<f32>) -> vec4<f32> {
@@ -180,7 +107,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         col = mix(col, col + moon, edge * clear);
     }
 
-    // Aurorae are lost in a bright sky: only twilight and night skies show them.
-    col += aurora(d) * clear * (1.0 - 0.95 * day_k * air_density(air.h));
+    // Aurorae: already masked by the limb, the clouds and the daylight (`aurora_seen`).
+    col += aurora_light(in.position.xy);
     return finish(col);
 }

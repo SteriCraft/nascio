@@ -20,7 +20,9 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::{Hdr, RenderTarget};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -44,6 +46,11 @@ use crate::fly::{FlyCam, FlyCamera, FlySettings, Sun, WorldInfo};
 
 const SHADER: &str = "embedded://nascio_viewer/sky.wesl";
 const STARS_SHADER: &str = "embedded://nascio_viewer/stars.wesl";
+const AURORA_SHADER: &str = "embedded://nascio_viewer/aurora_pass.wesl";
+/// The aurora image is this many times smaller than the screen on each axis.
+const AURORA_DIVISOR: u32 = 4;
+/// Render layer of the aurora pass: its camera and its dome only.
+const AURORA_LAYER: usize = 1;
 /// Radius of the sky dome near the ground, m (beyond the horizon); it grows with the height.
 const DOME_RADIUS: f32 = 54_000.0;
 /// Radius of the star sphere near the ground, m (inside the dome).
@@ -539,6 +546,47 @@ pub struct SkyMaterial {
     #[texture(3)]
     #[sampler(4)]
     pub ground: Option<Handle<Image>>,
+    /// Aurora light drawn by the aurora camera ([`AuroraTarget`]).
+    #[texture(5)]
+    #[sampler(6)]
+    pub aurora: Option<Handle<Image>>,
+}
+
+/// Material of the aurora dome (`aurora_pass.wesl`): the sky uniforms only.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct AuroraMaterial {
+    #[uniform(0)]
+    pub u: SkyUniform,
+}
+
+impl Material for AuroraMaterial {
+    fn fragment_shader() -> ShaderRef {
+        AURORA_SHADER.into()
+    }
+}
+
+/// Copy of the sky dome seen only by the aurora camera.
+#[derive(Component)]
+pub struct AuroraDome;
+
+/// Camera of the aurorae: same place and projection as the main camera, a quarter of its
+/// resolution, rendered first into [`AuroraTarget`].
+#[derive(Component)]
+pub struct AuroraCamera;
+
+/// The aurora image (linear `Rgba16Float`), read by the sky dome.
+#[derive(Resource, Clone)]
+pub struct AuroraTarget(pub Handle<Image>);
+
+/// Size of the aurora image for a screen of `w × h` pixels.
+fn aurora_size(w: u32, h: u32) -> UVec2 {
+    UVec2::new(w.div_ceil(AURORA_DIVISOR), h.div_ceil(AURORA_DIVISOR)).max(UVec2::ONE)
+}
+
+fn aurora_image(size: UVec2) -> Image {
+    let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba16Float, None);
+    image.sampler = ImageSampler::linear();
+    image
 }
 
 /// Colour of the world's surface seen from far (the horizon's colours on a periodic
@@ -771,21 +819,54 @@ pub fn update_star_limit(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn setup_sky(
     mut commands: Commands,
     settings: Res<FlySettings>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut sky_materials: ResMut<Assets<SkyMaterial>>,
+    mut aurora_materials: ResMut<Assets<AuroraMaterial>>,
     mut star_materials: ResMut<Assets<StarMaterial>>,
     mut images: ResMut<Assets<Image>>,
     ground: Res<GroundAlbedo>,
 ) {
     let moon_map = load_moon_map(&mut images);
+    let dome = meshes.add(dome_mesh(DOME_RADIUS));
+    // Sized to the window by `update_aurora_camera`.
+    let aurora = images.add(aurora_image(UVec2::ONE));
+    commands.insert_resource(AuroraTarget(aurora.clone()));
     commands.spawn((
-        Mesh3d(meshes.add(dome_mesh(DOME_RADIUS))),
+        Camera3d::default(),
+        Camera {
+            order: -1,
+            clear_color: ClearColorConfig::Custom(Color::NONE),
+            ..default()
+        },
+        RenderTarget::Image(aurora.clone().into()),
+        Hdr,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Msaa::Off,
+        RenderLayers::layer(AURORA_LAYER),
+        Projection::from(PerspectiveProjection::default()),
+        AuroraCamera,
+    ));
+    commands.spawn((
+        Mesh3d(dome.clone()),
+        MeshMaterial3d(aurora_materials.add(AuroraMaterial::default())),
+        Transform::default(),
+        NoFrustumCulling,
+        NotShadowCaster,
+        NotShadowReceiver,
+        RenderLayers::layer(AURORA_LAYER),
+        AuroraDome,
+    ));
+    commands.spawn((
+        Mesh3d(dome),
         MeshMaterial3d(sky_materials.add(SkyMaterial {
             moon_map,
             ground: Some(ground.0.clone()),
+            aurora: Some(aurora),
             ..default()
         })),
         Transform::default(),
@@ -824,6 +905,20 @@ type DomeQuery<'w, 's> = Query<
     (With<SkyDome>, Without<StarField>),
 >;
 type StarQuery<'w, 's> = Query<'w, 's, &'static mut Transform, (With<StarField>, Without<SkyDome>)>;
+type AuroraDomeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static MeshMaterial3d<AuroraMaterial>,
+    ),
+    (
+        With<AuroraDome>,
+        Without<SkyDome>,
+        Without<StarField>,
+        Without<FlyCamera>,
+    ),
+>;
 
 /// Places the dome and the stars on the camera and pushes the sky uniforms.
 #[allow(clippy::too_many_arguments)]
@@ -834,9 +929,11 @@ pub fn update_sky(
     cam: Res<FlyCam>,
     camera: CameraQuery,
     mut dome: DomeQuery,
+    mut aurora_dome: AuroraDomeQuery,
     mut stars: StarQuery,
     star_mat: Option<Res<StarHandle>>,
     mut sky_materials: ResMut<Assets<SkyMaterial>>,
+    mut aurora_materials: ResMut<Assets<AuroraMaterial>>,
     mut star_materials: ResMut<Assets<StarMaterial>>,
 ) {
     let Ok(cam_t) = camera.single() else {
@@ -850,46 +947,54 @@ pub fn update_sky(
     let k = settings.curvature_radius_m.map_or(0.0, |r| 0.5 / r) as f32;
     // High up, the relief is far below: the dome and the stars grow to stay beyond it.
     let grow = 1.0 + DOME_GROWTH * (cam.pos.y.max(0.0) as f32) / DOME_RADIUS;
+    let u = SkyUniform {
+        sun: v(p.direction()).extend(p.visible_elevation as f32),
+        moon: v(sky.moon_dir).extend(sky.moon_lit as f32),
+        sun_geo: v(sun_geo).extend(sky.cloud as f32),
+        cam: Vec4::new(
+            nascio_core::torus::wrap_f64(cam.pos.x) as f32,
+            nascio_core::torus::wrap_f64(cam.pos.z) as f32,
+            cam.pos.y as f32,
+            k,
+        ),
+        time: Vec4::new(
+            sky.hour_angle as f32,
+            sky.declination as f32,
+            phases[0],
+            1.0,
+        ),
+        seam: Vec4::new(
+            astro.s_fade as f32,
+            astro.s_dark as f32,
+            astro.s_light as f32,
+            astro.s_clear as f32,
+        ),
+        aurora: Vec4::new(
+            astro.s_aurora as f32,
+            astro.s_aurora_out as f32,
+            AURORA_ALTITUDE_M,
+            phases[1],
+        ),
+        pole: v(equatorial_direction(
+            latitude(cam.pos.z),
+            sky.sidereal,
+            0.0,
+            FRAC_PI_2,
+        ))
+        .extend(0.0),
+    };
     if let Ok((mut t, m)) = dome.single_mut() {
         t.translation = cam_t.translation;
         t.scale = Vec3::splat(grow);
         if let Some(mut mat) = sky_materials.get_mut(&m.0) {
-            mat.u = SkyUniform {
-                sun: v(p.direction()).extend(p.visible_elevation as f32),
-                moon: v(sky.moon_dir).extend(sky.moon_lit as f32),
-                sun_geo: v(sun_geo).extend(sky.cloud as f32),
-                cam: Vec4::new(
-                    nascio_core::torus::wrap_f64(cam.pos.x) as f32,
-                    nascio_core::torus::wrap_f64(cam.pos.z) as f32,
-                    cam.pos.y as f32,
-                    k,
-                ),
-                time: Vec4::new(
-                    sky.hour_angle as f32,
-                    sky.declination as f32,
-                    phases[0],
-                    1.0,
-                ),
-                seam: Vec4::new(
-                    astro.s_fade as f32,
-                    astro.s_dark as f32,
-                    astro.s_light as f32,
-                    astro.s_clear as f32,
-                ),
-                aurora: Vec4::new(
-                    astro.s_aurora as f32,
-                    astro.s_aurora_out as f32,
-                    AURORA_ALTITUDE_M,
-                    phases[1],
-                ),
-                pole: v(equatorial_direction(
-                    latitude(cam.pos.z),
-                    sky.sidereal,
-                    0.0,
-                    FRAC_PI_2,
-                ))
-                .extend(0.0),
-            };
+            mat.u = u;
+        }
+    }
+    if let Ok((mut t, m)) = aurora_dome.single_mut() {
+        t.translation = cam_t.translation;
+        t.scale = Vec3::splat(grow);
+        if let Some(mut mat) = aurora_materials.get_mut(&m.0) {
+            mat.u = u;
         }
     }
     // Stars: equatorial axes → local sky (columns are the images of the equatorial basis).
@@ -914,14 +1019,68 @@ pub fn update_sky(
     }
 }
 
+type MainCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static Transform, &'static Projection, &'static Camera),
+    (With<FlyCamera>, Without<AuroraCamera>),
+>;
+type AuroraCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut Projection),
+    (With<AuroraCamera>, Without<FlyCamera>),
+>;
+
+/// Keeps the aurora camera on the main camera (place, field of view) and its image at a
+/// quarter of the screen size.
+pub fn update_aurora_camera(
+    main: MainCameraQuery,
+    mut aurora: AuroraCameraQuery,
+    target: Res<AuroraTarget>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let (Ok((t, p, cam)), Ok((mut at, mut ap))) = (main.single(), aurora.single_mut()) else {
+        return;
+    };
+    if *at != *t {
+        *at = *t;
+    }
+    if let (Projection::Perspective(m), Projection::Perspective(a)) = (p, ap.as_ref())
+        && (m.fov != a.fov || m.near != a.near || m.far != a.far)
+        && let Projection::Perspective(a) = ap.as_mut()
+    {
+        a.fov = m.fov;
+        a.near = m.near;
+        a.far = m.far;
+    }
+    let Some(screen) = cam.physical_viewport_size() else {
+        return;
+    };
+    let want = aurora_size(screen.x, screen.y);
+    let have = images.get(&target.0).map(|i| i.size());
+    if have.is_some_and(|s| s != want)
+        && let Some(mut image) = images.get_mut(&target.0)
+    {
+        image.resize(Extent3d {
+            width: want.x,
+            height: want.y,
+            depth_or_array_layers: 1,
+        });
+    }
+}
+
 pub struct SkyPlugin;
 
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "sky.wesl");
         bevy::asset::embedded_asset!(app, "stars.wesl");
+        bevy::asset::embedded_asset!(app, "aurora_pass.wesl");
+        bevy::shader::load_shader_library!(app, "aurora.wesl");
         app.add_plugins((
             MaterialPlugin::<SkyMaterial>::default(),
+            MaterialPlugin::<AuroraMaterial>::default(),
             MaterialPlugin::<StarMaterial>::default(),
         ))
         .init_resource::<SkyState>();
@@ -986,11 +1145,17 @@ mod tests {
         ] {
             assert!(air.contains(&line), "missing {line}");
         }
-        // Both shaders import the module instead of copying it.
-        for src in [include_str!("sky.wesl"), include_str!("curvature.wesl")] {
+        // The shaders import the modules instead of copying them.
+        for src in [
+            include_str!("sky.wesl"),
+            include_str!("curvature.wesl"),
+            include_str!("aurora.wesl"),
+        ] {
             assert!(src.contains("import nascio_viewer::atmosphere::"));
-            assert!(src.contains("import nascio_viewer::sun::"));
             assert!(!src.contains("fn air_colour") && !src.contains("fn local_sun"));
+        }
+        for src in [include_str!("curvature.wesl"), include_str!("aurora.wesl")] {
+            assert!(src.contains("import nascio_viewer::sun::"));
         }
     }
 
