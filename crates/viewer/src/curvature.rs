@@ -67,9 +67,13 @@ pub struct RenderConfig {
     /// ones draw it opaque (the cut-out inner faces about double a forest's quads). Negative:
     /// no cut-out foliage. Overrides the client's "Distance de transparence" for the session.
     pub foliage_cutout_chunks: i32,
-    /// Distances from the camera beyond which chunks are meshed in cells of 2, then 4 blocks
-    /// (levels of detail, `nascio_chunk::lod`), m; 0 turns a level off.
+    /// Smallest distances from the camera beyond which chunks are meshed in cells of 2, then
+    /// 4 blocks (levels of detail, `nascio_chunk::lod`), m; 0 turns a level off.
     pub lod_distances_m: [f32; 2],
+    /// The same as fractions of the view distance: each level starts at the larger of its
+    /// distance and its fraction (a long view pushes the levels out, a short one never pulls
+    /// them in).
+    pub lod_view_fractions: [f32; 2],
     /// Shadow distance, m; overrides the client's "Distance des ombres" for the session
     /// (default: the client's).
     pub shadow_distance_m: Option<f32>,
@@ -77,6 +81,19 @@ pub struct RenderConfig {
 
 /// Default of [`RenderConfig::lod_distances_m`] (author's choice).
 pub const DEFAULT_LOD_DISTANCES_M: [f32; 2] = [256.0, 512.0];
+/// Default of [`RenderConfig::lod_view_fractions`] (author's choice).
+pub const DEFAULT_LOD_VIEW_FRACTIONS: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
+
+/// Where each level of detail starts for a view distance, m (0: level off).
+pub fn lod_starts(distances_m: [f32; 2], fractions: [f32; 2], view_m: f32) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        if distances_m[i] > 0.0 {
+            distances_m[i].max(fractions[i] * view_m)
+        } else {
+            0.0
+        }
+    })
+}
 
 /// Default of [`RenderConfig::foliage_cutout_chunks`] (author's choice).
 pub const DEFAULT_FOLIAGE_CUTOUT_CHUNKS: i32 = 4;
@@ -87,6 +104,7 @@ impl Default for RenderConfig {
             curvature_radius_m: DEFAULT_RADIUS_M,
             foliage_cutout_chunks: DEFAULT_FOLIAGE_CUTOUT_CHUNKS,
             lod_distances_m: DEFAULT_LOD_DISTANCES_M,
+            lod_view_fractions: DEFAULT_LOD_VIEW_FRACTIONS,
             shadow_distance_m: None,
         }
     }
@@ -444,6 +462,17 @@ mod tests {
             f64::from(crate::fly::VIEW_MAX) + 32.0 * 2f64.sqrt() + 32.0,
         );
         assert!(f64::from(CHUNK_AABB_DROP) >= need);
+    }
+
+    #[test]
+    fn levels_of_detail_start_at_the_larger_distance() {
+        let (d, f) = (DEFAULT_LOD_DISTANCES_M, DEFAULT_LOD_VIEW_FRACTIONS);
+        let at = |v: f32| lod_starts(d, f, v).map(f32::round);
+        assert_eq!(at(1024.0), [341.0, 683.0]);
+        assert_eq!(at(768.0), [256.0, 512.0]);
+        // A short view never pulls them in: at 512 m no cells of 4 within the view.
+        assert_eq!(at(512.0), [256.0, 512.0]);
+        assert_eq!(lod_starts([0.0, 512.0], f, 1024.0)[0], 0.0);
     }
 
     #[test]

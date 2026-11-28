@@ -81,8 +81,11 @@ pub struct FlySettings {
     /// Distance of the shadows from the camera ("Distance des ombres"): the end of the last
     /// cascade; nothing casts or receives a shadow beyond it, m.
     pub shadow_distance_m: f32,
-    /// Distances of the levels of detail (`[render] lod_distances_m`), m.
+    /// Smallest distances of the levels of detail (`[render] lod_distances_m`), m.
     pub lod_distances_m: [f32; 2],
+    /// Fractions of the view distance where they start at the latest
+    /// (`[render] lod_view_fractions`).
+    pub lod_view_fractions: [f32; 2],
 }
 
 /// Range of the shadow distance, m (the default is the former fixed value).
@@ -121,6 +124,7 @@ impl Default for FlySettings {
             alpha_shadows: true,
             shadow_distance_m: SHADOW_MAX,
             lod_distances_m: crate::curvature::DEFAULT_LOD_DISTANCES_M,
+            lod_view_fractions: crate::curvature::DEFAULT_LOD_VIEW_FRACTIONS,
         }
     }
 }
@@ -683,7 +687,11 @@ pub fn stream_chunks(
     let s = &mut *streamer;
     s.set_radius((settings.view_distance_m / CHUNK_SIZE as f32).ceil() as i32);
     s.cutout = settings.foliage_cutout_chunks;
-    s.lod = settings.lod_distances_m;
+    s.lod = crate::curvature::lod_starts(
+        settings.lod_distances_m,
+        settings.lod_view_fractions,
+        settings.view_distance_m,
+    );
     let cam_block = cam.pos.block();
     let center = (
         cam_block.x.div_euclid(CHUNK_SIZE),

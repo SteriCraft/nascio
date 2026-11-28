@@ -40,7 +40,7 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 
 **L18. Une édition remaille des colonnes entières**, pas seulement le chunk 32³ touché (et ses voisins de bord). Mesuré sur world-42 : 0,37 ms par chunk, 1 à 3 ms par colonne sur un cœur ; le gain ne valait pas de ranger les maillages d'une colonne par chunk et de fusionner les requêtes qui se remplacent. Pour la lever : `Slot::Ready` par `cy`, et des requêtes de remaillage qui portent leurs `cy`. Source : `decisions.md` (2026-11-19).
 
-**L21. Le lointain est grossi.** Au-delà de 256 m, les chunks sont maillés en cellules de 2 blocs, au-delà de 512 m de 4 (`decisions.md`) : les couronnes y sont un peu plus clairsemées (la règle de la moitié), les troncs isolés et les couches de neige disparaissent, le relief marche par 2 ou 4 m, et la limite d'une cellule voisine est estimée sur le seul bloc de bordure du chunk. Les éditions des joueurs se voient grossies au loin. Pour l'atténuer : des distances plus grandes (`[render] lod_distances_m`), ou une règle de solidité propre au feuillage.
+**L21. Le lointain est grossi.** Au-delà de max(256 m, vue / 3), les chunks sont maillés en cellules de 2 blocs, au-delà de max(512 m, 2 × vue / 3) de 4 (`decisions.md`) : les couronnes y sont un peu plus clairsemées (la règle de la moitié), les troncs isolés et les couches de neige disparaissent, le relief marche par 2 ou 4 m, et la limite d'une cellule voisine est estimée sur le seul bloc de bordure du chunk. Les éditions des joueurs se voient grossies au loin. Pour l'atténuer : des distances plus grandes (`[render] lod_distances_m`), ou une règle de solidité propre au feuillage.
 
 ## À savoir pour lire les mesures et déployer
 
