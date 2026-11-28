@@ -532,9 +532,9 @@ fn spawn_meshes(
             if data.is_empty() {
                 continue;
             }
-            let mesh = to_bevy_mesh(data);
             // Bounds deep enough for the display curvature (no recomputation by Bevy).
-            let aabb = curvature::chunk_aabb(&mesh).unwrap_or_default();
+            let aabb = curvature::chunk_aabb(&data).unwrap_or_default();
+            let mesh = packed_to_bevy_mesh(data);
             let h = meshes.add(mesh);
             let mut e = commands.spawn((
                 Mesh3d(h),
@@ -572,6 +572,21 @@ pub fn to_bevy_mesh(m: MeshData) -> Mesh {
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, m.uv);
     }
     mesh.insert_indices(Indices::U32(m.indices));
+    mesh
+}
+
+/// A chunk mesh in the compact format: one packed attribute (`curvature::ATTRIBUTE_PACKED`),
+/// 16-bit indices when they fit.
+pub fn packed_to_bevy_mesh(m: nascio_chunk::packed::PackedMesh) -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(curvature::ATTRIBUTE_PACKED, m.vertices);
+    mesh.insert_indices(match m.indices {
+        nascio_chunk::packed::MeshIndices::U16(v) => Indices::U16(v),
+        nascio_chunk::packed::MeshIndices::U32(v) => Indices::U32(v),
+    });
     mesh
 }
 

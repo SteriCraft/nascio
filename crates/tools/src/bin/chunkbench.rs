@@ -91,6 +91,8 @@ struct Tally {
     chunks: u64,
     meshed: u64,
     quads: u64,
+    /// GPU bytes of the meshes (compact vertices and indices).
+    bytes: u64,
 }
 
 impl Tally {
@@ -102,6 +104,7 @@ impl Tally {
             chunks: self.chunks + o.chunks,
             meshed: self.meshed + o.meshed,
             quads: self.quads + o.quads,
+            bytes: self.bytes + o.bytes,
         }
     }
 }
@@ -131,6 +134,7 @@ fn column(terrain: &Terrain, cx: i32, cz: i32) -> Tally {
         if !m.is_empty() {
             t.meshed += 1;
             t.quads += m.quad_count() as u64;
+            t.bytes += m.byte_len() as u64;
         }
     }
     t
@@ -216,12 +220,13 @@ fn main() -> anyhow::Result<()> {
             base_wall / wall
         );
         println!(
-            "  {:.1} columns/s, {:.0} chunks/s ({} chunks, {} with faces, {:.0} quads/chunk meshed)",
+            "  {:.1} columns/s, {:.0} chunks/s ({} chunks, {} with faces, {:.0} quads/chunk meshed, {:.1} GPU bytes/quad)",
             cols / wall,
             ch / wall,
             tally.chunks,
             tally.meshed,
-            tally.quads as f64 / tally.meshed.max(1) as f64
+            tally.quads as f64 / tally.meshed.max(1) as f64,
+            tally.bytes as f64 / tally.quads.max(1) as f64
         );
         println!(
             "  CPU time: columns {:.2} ms/column · generation {:.2} ms/chunk · meshing {:.2} ms/chunk",

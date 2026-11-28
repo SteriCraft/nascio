@@ -3,3 +3,5 @@
 /out/
 /textures_temp/
 *.bat
+# Server certificate written next to the working directory
+/cert.der

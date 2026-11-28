@@ -267,7 +267,9 @@ fn sync_chunks(
             if data.is_empty() {
                 continue;
             }
-            let h = meshes.add(to_mesh(data));
+            // The plot is small: the compact vertices are decoded to floats for the simple
+            // material (the client decodes them in its shaders).
+            let h = meshes.add(to_mesh(data.unpack()));
             list.push(
                 commands
                     .spawn((Mesh3d(h), MeshMaterial3d(mat.clone()), t))

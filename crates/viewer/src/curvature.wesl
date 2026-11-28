@@ -31,6 +31,7 @@ import bevy_pbr::render::{
 };
 import nascio_viewer::atmosphere::{Air, air_haze, air_seam_without_band, atmosphere};
 import nascio_viewer::sun::{LocalSun, local_sun};
+@if(PACKED_VERTEX) import nascio_viewer::packed::unpack;
 
 struct Curved {
     // x: k = 1 / (2 R_vis), 0 when flat; y, z, w: camera position in render space.
@@ -91,17 +92,49 @@ fn snow_cover(climate: vec4<f32>, h: f32) -> f32 {
     return clamp(climate.g - k * dt * cold, 0.0, 1.0);
 }
 
+// World position of a local point, lowered by the display curvature.
+fn curved_world(world_from_local: mat4x4<f32>, local: vec3<f32>) -> vec4<f32> {
+    var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(local, 1.0));
+    let d = world.xz - curved.drop.yw;
+    world.y -= curved.drop.x * dot(d, d);
+    return world;
+}
+
+// Chunk vertices in the compact format (`nascio_chunk::packed`): every attribute decoded from
+// three words (the viewer sets the VERTEX_* flags these meshes would otherwise lack).
+@if(PACKED_VERTEX)
+struct PackedVertex {
+    @builtin(instance_index) instance_index: u32,
+    @location(0) packed: vec3<u32>,
+}
+
+@if(PACKED_VERTEX)
+@vertex
+fn vertex(vertex_in: PackedVertex) -> VertexOutput {
+    var out: VertexOutput;
+    let v = unpack(vertex_in.packed);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+    out.world_position = curved_world(world_from_local, v.position);
+    out.position = position_world_to_clip(out.world_position.xyz);
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex_in.instance_index);
+    out.uv = v.material;
+    out.uv_b = v.uv;
+    out.color = v.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        vertex_in.instance_index, world_from_local[3]);
+    return out;
+}
+@else
 @vertex
 fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let v = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
-
-    var world = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(v.position, 1.0));
-    let d = world.xz - curved.drop.yw;
-    world.y -= curved.drop.x * dot(d, d);
-    out.world_position = world;
-    out.position = position_world_to_clip(world.xyz);
+    out.world_position = curved_world(world_from_local, v.position);
+    out.position = position_world_to_clip(out.world_position.xyz);
 
 @if(VERTEX_NORMALS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(v.normal, vertex_in.instance_index);

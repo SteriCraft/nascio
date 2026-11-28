@@ -14,10 +14,15 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::asset::embedded_asset;
-use bevy::camera::primitives::{Aabb, MeshAabb};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::camera::primitives::Aabb;
+use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexFormat};
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use serde::Deserialize;
@@ -32,6 +37,13 @@ pub const RADIUS_MAX_M: f64 = 500_000.0;
 const CHUNK_REACH_M: f64 = 1_200.0;
 /// Extra depth given to chunk bounds so lowered chunks are not culled, m.
 pub const CHUNK_AABB_DROP: f32 = drop_at(RADIUS_MIN_M, CHUNK_REACH_M) as f32;
+
+/// Compact chunk vertex (`nascio_chunk::packed`, 3 × `u32`), at shader location 0.
+pub const ATTRIBUTE_PACKED: MeshVertexAttribute = MeshVertexAttribute::new(
+    "NascioPacked",
+    0x6e61_7363_696f_0001,
+    VertexFormat::Uint32x3,
+);
 
 const SHADER: &str = "embedded://nascio_viewer/curvature.wesl";
 const PREPASS_SHADER: &str = "embedded://nascio_viewer/curvature_prepass.wesl";
@@ -196,6 +208,45 @@ impl MaterialExtension for Curvature {
     fn enable_shadows() -> bool {
         true
     }
+
+    /// Chunk meshes carry one packed attribute ([`ATTRIBUTE_PACKED`]) instead of Bevy's: its
+    /// buffer layout replaces the one Bevy built, and the shaders decode it (`PACKED_VERTEX`),
+    /// with the flags of the attributes it stands for. The horizon keeps the float attributes.
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if !layout.0.contains(ATTRIBUTE_PACKED) {
+            return Ok(());
+        }
+        let prepass = descriptor
+            .vertex
+            .shader_defs
+            .contains(&"PREPASS_PIPELINE".into());
+        descriptor.vertex.buffers = vec![
+            layout
+                .0
+                .get_layout(&[ATTRIBUTE_PACKED.at_shader_location(0)])?,
+        ];
+        let mut defs = vec![
+            "PACKED_VERTEX",
+            "VERTEX_UVS",
+            "VERTEX_UVS_A",
+            "VERTEX_UVS_B",
+        ];
+        if !prepass {
+            defs.extend(["VERTEX_NORMALS", "VERTEX_COLORS"]);
+        }
+        for def in defs {
+            descriptor.vertex.shader_defs.push(def.into());
+            if let Some(f) = descriptor.fragment.as_mut() {
+                f.shader_defs.push(def.into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A curved material for `base`, reading `frame` and sampling `climate`, `ground` and the
@@ -219,9 +270,13 @@ pub fn material(
 }
 
 /// Bounds of a chunk mesh, extended downwards by the largest drop.
-pub fn chunk_aabb(mesh: &Mesh) -> Option<Aabb> {
-    let aabb = mesh.get_aabb()?;
-    let (min, max) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
+pub fn chunk_aabb(mesh: &nascio_chunk::packed::PackedMesh) -> Option<Aabb> {
+    let mut it = mesh
+        .vertices
+        .iter()
+        .map(|&w| Vec3::from(nascio_chunk::packed::decode(w).position));
+    let first = it.next()?;
+    let (min, max) = it.fold((first, first), |(lo, hi), p| (lo.min(p), hi.max(p)));
     Some(Aabb::from_min_max(min - Vec3::Y * CHUNK_AABB_DROP, max))
 }
 
@@ -232,6 +287,7 @@ impl Plugin for CurvaturePlugin {
         // Shared modules imported by curvature.wesl and sky.wesl (audit R2).
         bevy::shader::load_shader_library!(app, "atmosphere.wesl");
         bevy::shader::load_shader_library!(app, "sun.wesl");
+        bevy::shader::load_shader_library!(app, "packed.wesl");
         embedded_asset!(app, "curvature.wesl");
         embedded_asset!(app, "curvature_prepass.wesl");
         app.add_plugins(MaterialPlugin::<CurvedMaterial>::default());
@@ -385,6 +441,74 @@ mod tests {
         assert_eq!(c.radius(), None);
         let c = RenderConfig::from_toml("").unwrap();
         assert_eq!(c.radius(), Some(DEFAULT_RADIUS_M));
+    }
+
+    /// `packed.wesl` reads the fields where `nascio_chunk::packed` writes them.
+    #[test]
+    fn shader_unpacks_the_mesher_layout() {
+        use nascio_chunk::packed::{NO_LAYER, Vertex, encode};
+        let base = Vertex {
+            position: [0.0; 3],
+            normal: 0,
+            kind: 0,
+            color: [0.0, 0.0, 0.0, 0.0],
+            layer: 0,
+        };
+        let w0 = |v: Vertex| encode(&v)[0];
+        // (field set to its lowest step, the word it gives, the shader's extraction).
+        let fields = [
+            (
+                w0(Vertex {
+                    position: [1.0, 0.0, 0.0],
+                    ..base
+                }),
+                "w.x & 63u",
+            ),
+            (
+                w0(Vertex {
+                    position: [0.0, 0.0, 1.0],
+                    ..base
+                }),
+                "(w.x >> 6u) & 63u",
+            ),
+            (
+                w0(Vertex {
+                    position: [0.0, 0.125, 0.0],
+                    ..base
+                }),
+                "(w.x >> 12u) & 511u",
+            ),
+            (w0(Vertex { normal: 1, ..base }), "(w.x >> 21u) & 7u"),
+            (w0(Vertex { kind: 1, ..base }), "(w.x >> 24u) & 3u"),
+        ];
+        let src = include_str!("packed.wesl");
+        for (k, (word, extraction)) in fields.iter().enumerate() {
+            let shift = [0, 6, 12, 21, 24][k];
+            assert_eq!(*word, 1 << shift, "{extraction}");
+            assert!(src.contains(extraction), "missing {extraction}");
+        }
+        // A colour of 2 needs the exponent 2 (2^(2/2)), at bit 26.
+        let bright = encode(&Vertex {
+            color: [2.0, 0.0, 0.0, 0.0],
+            ..base
+        });
+        assert_eq!(bright[0] >> 26, 2);
+        assert!(src.contains("exp2(f32((w.x >> 26u) & 15u) * 0.5)"));
+        // Red in the low byte, alpha in the high one (`unpack4x8unorm`), layer in word 2.
+        let c = encode(&Vertex {
+            color: [1.0, 0.0, 0.0, 1.0],
+            ..base
+        });
+        assert_eq!(c[1], 0xFF00_00FF);
+        assert!(src.contains("unpack4x8unorm(w.y)"));
+        assert_eq!(
+            encode(&Vertex {
+                layer: NO_LAYER,
+                ..base
+            })[2],
+            0xFFFF
+        );
+        assert!(src.contains("let layer = w.z & 0xFFFFu;"));
     }
 
     /// The material kinds of the shader are the mesher's (audit F4).

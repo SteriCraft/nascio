@@ -11,6 +11,7 @@
 
 use crate::block::{AIR, BlockId, Blocks, FaceTint, Matter};
 use crate::chunk::{N, NP, PaddedChunk};
+use crate::packed::{NO_LAYER, PackedMesh, Vertex};
 use crate::tint::ChunkTint;
 
 /// Brightness factor per occlusion level (0 = fully occluded corner, 3 = open).
@@ -84,48 +85,30 @@ impl MeshData {
     pub fn quad_count(&self) -> usize {
         self.indices.len() / 6
     }
-
-    fn push_quad(
-        &mut self,
-        corners: [[f32; 3]; 4],
-        normal: [f32; 3],
-        colors: [[f32; 4]; 4],
-        material: [f32; 2],
-        uv: [[f32; 2]; 4],
-        flip: bool,
-    ) {
-        let base = self.positions.len() as u32;
-        self.positions.extend_from_slice(&corners);
-        self.normals.extend_from_slice(&[normal; 4]);
-        self.colors.extend_from_slice(&colors);
-        self.material.extend_from_slice(&[material; 4]);
-        self.uv.extend_from_slice(&uv);
-        if flip {
-            self.indices.extend_from_slice(&[
-                base + 1,
-                base + 2,
-                base + 3,
-                base + 1,
-                base + 3,
-                base,
-            ]);
-        } else {
-            self.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-        }
-    }
 }
 
 /// Meshes of one chunk: opaque terrain, foliage (cut out by its texture's alpha) and the water
-/// surface (drawn translucent).
+/// surface (drawn translucent), in the compact vertex format ([`crate::packed`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChunkMesh {
-    pub opaque: MeshData,
-    pub foliage: MeshData,
-    pub water: MeshData,
+    pub opaque: PackedMesh,
+    pub foliage: PackedMesh,
+    pub water: PackedMesh,
 }
 
 impl ChunkMesh {
+    /// Narrows the index buffers (end of meshing).
+    fn finish(&mut self) {
+        self.opaque.finish();
+        self.foliage.finish();
+        self.water.finish();
+    }
+
+    /// Bytes on the GPU.
+    pub fn byte_len(&self) -> usize {
+        self.opaque.byte_len() + self.foliage.byte_len() + self.water.byte_len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.opaque.is_empty() && self.foliage.is_empty() && self.water.is_empty()
     }
@@ -242,6 +225,7 @@ pub fn mesh_chunk_with(
         return out;
     }
     SCRATCH.with(|s| mesh_into(&mut out, &mut s.borrow_mut(), p, blocks, tint, mode));
+    out.finish();
     out
 }
 
@@ -312,8 +296,6 @@ fn mesh_into(
         let (u, v) = ((d + 1) % 3, (d + 2) % 3);
         for sign in [1i32, -1] {
             let faces = &s.faces[2 * d + usize::from(sign < 0)];
-            let mut normal = [0.0f32; 3];
-            normal[d] = sign as f32;
             // Slices holding at least one face.
             let mut slices = 0u32;
             for (j, &w) in faces.iter().enumerate() {
@@ -399,7 +381,6 @@ fn mesh_into(
                             v,
                             sign,
                             plane,
-                            normal,
                             [a, b, w, h],
                         );
                         a += w;
@@ -441,7 +422,6 @@ fn emit(
     v: usize,
     sign: i32,
     plane: f32,
-    normal: [f32; 3],
     [a, b, w, h]: [usize; 4],
 ) {
     let corner = |ca: usize, cb: usize| {
@@ -482,8 +462,8 @@ fn emit(
         MATERIAL_FOLIAGE
     } else {
         MATERIAL_GROUND
-    };
-    let material = [kind, texture.map_or(NO_TEXTURE, |t| f32::from(t.layer))];
+    } as u8;
+    let layer = texture.map_or(NO_LAYER, |t| t.layer);
     let shade = if f.water { water_shade(alpha) } else { 1.0 };
     let tinted = tint.grass == Some(f.block);
     let block_rgb = blocks.linear(f.block);
@@ -508,21 +488,8 @@ fn emit(
         colors.swap(1, 3);
         // Swapping corners 1 and 3 keeps the 0–2 diagonal, so `flip` is unchanged.
     }
-    // Texture coordinates from the final corners: the top edge of a block is the top of the
-    // image; `right` is the horizontal direction to the right of a viewer facing the face.
-    let uv = corners.map(|c| {
-        if d == 1 {
-            [c[0], c[2]]
-        } else {
-            let u = match (d, sign > 0) {
-                (0, true) => -c[2],
-                (0, false) => c[2],
-                (_, true) => c[0],
-                (_, false) => -c[0],
-            };
-            [u, -c[1]]
-        }
-    });
+    // The texture coordinates follow from the final corners and the normal (`packed::face_uv`).
+    let normal = (2 * d + usize::from(sign < 0)) as u8;
     let target = if f.water {
         &mut out.water
     } else if cut {
@@ -530,7 +497,14 @@ fn emit(
     } else {
         &mut out.opaque
     };
-    target.push_quad(corners, normal, colors, material, uv, flip);
+    let vertex = |k: usize| Vertex {
+        position: corners[k],
+        normal,
+        kind,
+        color: colors[k],
+        layer,
+    };
+    target.push_quad([vertex(0), vertex(1), vertex(2), vertex(3)], flip);
 }
 
 /// The per-cell definition (the pre-M7 implementation), reference of the bit-mask mesher in
@@ -557,8 +531,6 @@ pub fn mesh_reference_with(
     for d in 0..3usize {
         let (u, v) = ((d + 1) % 3, (d + 2) % 3);
         for sign in [1i32, -1] {
-            let mut normal = [0.0f32; 3];
-            normal[d] = sign as f32;
             for i in 0..n {
                 // Build the mask of visible faces on slice `i` looking along `sign · e_d`.
                 for b in 0..n {
@@ -632,7 +604,6 @@ pub fn mesh_reference_with(
                             v,
                             sign,
                             plane,
-                            normal,
                             [a, b, w, h],
                         );
                         a += w;
@@ -641,6 +612,7 @@ pub fn mesh_reference_with(
             }
         }
     }
+    out.finish();
     out
 }
 
@@ -674,8 +646,9 @@ mod tests {
         let m = mesh_chunk(&p, &b, &ChunkTint::NONE);
         assert_eq!(m.opaque.quad_count(), 1);
         assert!(m.water.is_empty());
-        assert_eq!(m.opaque.normals[0], [0.0, 1.0, 0.0]);
-        assert!(m.opaque.positions.iter().all(|p| p[1] == 10.0));
+        let o = m.opaque.unpack();
+        assert_eq!(o.normals[0], [0.0, 1.0, 0.0]);
+        assert!(o.positions.iter().all(|p| p[1] == 10.0));
     }
 
     #[test]
@@ -685,9 +658,10 @@ mod tests {
         let m = mesh_chunk(&p, &b, &ChunkTint::NONE);
         assert_eq!(m.opaque.quad_count(), 6);
         // Each triangle's winding must agree with its normal (counter-clockwise front).
-        for t in m.opaque.indices.chunks(3) {
-            let [a, b, c] = [t[0], t[1], t[2]].map(|i| m.opaque.positions[i as usize]);
-            let n = m.opaque.normals[t[0] as usize];
+        let o = m.opaque.unpack();
+        for t in o.indices.chunks(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| o.positions[i as usize]);
+            let n = o.normals[t[0] as usize];
             let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
             let cross = [
@@ -710,7 +684,7 @@ mod tests {
         let m = mesh_chunk(&p, &b, &ChunkTint::NONE);
         assert_eq!(m.water.quad_count(), 1);
         assert_eq!(m.opaque.quad_count(), 1);
-        assert!(m.water.positions.iter().all(|p| p[1] == 20.0));
+        assert!(m.water.unpack().positions.iter().all(|p| p[1] == 20.0));
     }
 
     #[test]
@@ -802,6 +776,14 @@ mod tests {
         b.set_textures(t).unwrap();
     }
 
+    /// Colours after the 8-bit sRGB packing (`packed`): within one step of the brightest
+    /// channel.
+    fn close(got: [f32; 4], want: [f32; 4]) -> bool {
+        let m = want[0].max(want[1]).max(want[2]).max(1e-3);
+        (0..3).all(|k| (got[k] - want[k]).abs() <= 0.012 * m + 2e-4)
+            && (got[3] - want[3]).abs() <= 0.5 / 255.0 + 1e-6
+    }
+
     #[test]
     fn without_textures_the_material_has_no_layer_and_water_is_shaded_in_the_colour() {
         let (b, stone, water) = ids();
@@ -813,19 +795,20 @@ mod tests {
         let mut tint = ChunkTint::NONE;
         tint.water_depth.fill(4);
         let m = mesh_chunk(&p, &b, &tint);
-        for d in [&m.opaque, &m.water] {
+        for d in [m.opaque.unpack(), m.water.unpack()] {
             assert_eq!(d.uv.len(), d.positions.len());
             assert!(d.material.iter().all(|m| m[1] == NO_TEXTURE));
         }
         let alpha = water_alpha(4);
         let w = b.linear(water);
         let k = water_shade(alpha);
-        assert!(!m.water.colors.is_empty());
+        let water = m.water.unpack();
+        assert!(!water.colors.is_empty());
         assert!(
-            m.water
+            water
                 .colors
                 .iter()
-                .all(|c| *c == [w[0] * k, w[1] * k, w[2] * k, alpha])
+                .all(|c| close(*c, [w[0] * k, w[1] * k, w[2] * k, alpha]))
         );
     }
 
@@ -838,7 +821,7 @@ mod tests {
         };
         with_textures(&mut b, &[(stone, bt)]);
         let p = padded(|_, y, _| if y < 10 { stone } else { AIR });
-        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque;
+        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque.unpack();
         assert_eq!(m.quad_count(), 1);
         assert!(m.material.iter().all(|m| *m == [MATERIAL_GROUND, 3.0]));
         let mut uvs = m.uv.clone();
@@ -860,7 +843,7 @@ mod tests {
         };
         with_textures(&mut b, &[(stone, bt)]);
         let p = padded(|x, y, z| if (x, y, z) == (4, 5, 6) { stone } else { AIR });
-        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque;
+        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque.unpack();
         assert_eq!(m.quad_count(), 6);
         for q in 0..6 {
             let vs = 4 * q..4 * q + 4;
@@ -900,7 +883,7 @@ mod tests {
         ];
         let single = |b: &Blocks, id| {
             let p = padded(|x, y, z| if (x, y, z) == (4, 5, 6) { id } else { AIR });
-            mesh_chunk(&p, b, &tint).opaque
+            mesh_chunk(&p, b, &tint).opaque.unpack()
         };
         let top_vertices = |m: &MeshData| {
             (0..m.positions.len())
@@ -920,7 +903,10 @@ mod tests {
         for i in tops {
             let at = tint.at(m.positions[i][0], m.positions[i][2]);
             let ao = AO_CURVE[3];
-            assert_eq!(m.colors[i], [at[0] * ao, at[1] * ao, at[2] * ao, 1.0]);
+            assert!(close(
+                m.colors[i],
+                [at[0] * ao, at[1] * ao, at[2] * ao, 1.0]
+            ));
         }
         // Climate on a block that is not the tinted one: white.
         let m = single(&b, stone);
@@ -936,7 +922,7 @@ mod tests {
         with_textures(&mut b, &[(grass, bt)]);
         let m = single(&b, grass);
         for i in top_vertices(&m) {
-            assert_eq!(m.colors[i], [c[0], c[1], c[2], 1.0]);
+            assert!(close(m.colors[i], [c[0], c[1], c[2], 1.0]));
         }
     }
 
@@ -964,7 +950,7 @@ mod tests {
             });
             let m = mesh_chunk(&p, &b, &tint);
             assert_eq!(m, mesh_reference(&p, &b, &tint));
-            let m = m.opaque;
+            let m = m.opaque.unpack();
             (0..m.quad_count())
                 .filter(|&q| m.normals[4 * q][1] == 0.0 && m.positions[4 * q][1] >= 10.0)
                 .filter(|&q| (0..4).all(|k| m.positions[4 * q + k][1] >= 10.0))
@@ -982,7 +968,7 @@ mod tests {
             (_, ..10, _) => stone,
             _ => AIR,
         });
-        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque;
+        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque.unpack();
         assert!(
             (0..m.quad_count())
                 .filter(|&q| m.normals[4 * q][1] == 0.0)
@@ -1004,7 +990,7 @@ mod tests {
             (4, 5, 6) => snow,
             _ => AIR,
         });
-        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque;
+        let m = mesh_chunk(&p, &b, &ChunkTint::NONE).opaque.unpack();
         let mut sides = 0;
         for q in 0..m.quad_count() {
             if m.material[4 * q][1] != 5.0 {
@@ -1034,6 +1020,7 @@ mod tests {
         assert_eq!(m.foliage.quad_count(), 5);
         assert!(
             m.foliage
+                .unpack()
                 .material
                 .iter()
                 .all(|m| m[0] == MATERIAL_FOLIAGE_CUT)
@@ -1052,14 +1039,15 @@ mod tests {
                 })
                 .sum()
         };
-        assert_eq!(ground_top(&m.opaque), 32.0 * 32.0);
+        assert_eq!(ground_top(&m.opaque.unpack()), 32.0 * 32.0);
         // Far away, the same leaf block is an opaque solid: the ground under it loses its
         // face, the leaves' five faces go to the opaque mesh.
         let far = mesh_chunk_with(&p, &b, &ChunkTint::NONE, FoliageMode::Opaque);
         assert!(far.foliage.is_empty());
-        assert_eq!(ground_top(&far.opaque), 32.0 * 32.0 - 1.0);
+        assert_eq!(ground_top(&far.opaque.unpack()), 32.0 * 32.0 - 1.0);
         assert_eq!(
             far.opaque
+                .unpack()
                 .material
                 .iter()
                 .filter(|m| m[0] == MATERIAL_FOLIAGE)
