@@ -84,12 +84,10 @@ impl Default for AtelierConfig {
 impl AtelierConfig {
     pub fn from_toml(s: &str) -> anyhow::Result<Self> {
         let c: Self = toml::from_str(s)?;
-        for k in 0..3 {
-            anyhow::ensure!(
-                (1..=16).contains(&c.plot.size_chunks[k]),
-                "plot.size_chunks: 1 to 16 chunks per axis"
-            );
-        }
+        anyhow::ensure!(
+            c.plot.size_chunks.iter().all(|n| (1..=16).contains(n)),
+            "plot.size_chunks: 1 to 16 chunks per axis"
+        );
         anyhow::ensure!(
             (1..c.plot.size_chunks[1] * 32).contains(&c.plot.ground_y),
             "plot.ground_y outside the plot"

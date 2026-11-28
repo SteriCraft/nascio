@@ -91,6 +91,22 @@ pub fn star_visibility(night: f64, h: f64, k: f64, cloud: f64) -> f64 {
 const CLIMATE_REFRESH_DAYS: f64 = 0.05;
 /// Altitude of the base of the aurora curtains, m.
 const AURORA_ALTITUDE_M: f32 = 4_000.0;
+/// Drift of the large aurora folds, noise cells (of 1 250 m) per game second; the fine
+/// pattern drifts twice as fast the other way.
+const AURORA_FOLD_RATE: f64 = 0.06;
+/// Periods along x of the two aurora noises (`noise(…, 80.0)` and `noise(…, 500.0)` in
+/// `sky.wesl`), cells.
+const AURORA_PERIODS: [f64; 2] = [80.0, 500.0];
+
+/// Phases of the two aurora patterns at game time `seconds`, reduced modulo their noise
+/// periods in `f64`: the same on every client of a server, and precise in `f32` at any date.
+pub fn aurora_phases(seconds: f64) -> [f32; 2] {
+    let tt = seconds * AURORA_FOLD_RATE;
+    [
+        tt.rem_euclid(AURORA_PERIODS[0]) as f32,
+        (2.0 * tt).rem_euclid(AURORA_PERIODS[1]) as f32,
+    ]
+}
 
 /// The instant and the sky at the camera, once per frame.
 #[derive(Resource, Clone, Debug, Default)]
@@ -501,8 +517,11 @@ pub struct SkyUniform {
     pub moon: Vec4,
     pub sun_geo: Vec4,
     pub cam: Vec4,
+    /// x: hour angle, y: solar declination, z: phase of the large aurora folds, w: aurora
+    /// strength.
     pub time: Vec4,
     pub seam: Vec4,
+    /// x, y: aurora ring bounds, z: curtain base altitude, w: phase of the fine pattern.
     pub aurora: Vec4,
     /// xyz: towards the north celestial pole.
     pub pole: Vec4,
@@ -813,7 +832,6 @@ pub fn update_sky(
     info: Res<WorldInfo>,
     settings: Res<FlySettings>,
     cam: Res<FlyCam>,
-    time: Res<Time>,
     camera: CameraQuery,
     mut dome: DomeQuery,
     mut stars: StarQuery,
@@ -825,6 +843,7 @@ pub fn update_sky(
         return;
     };
     let astro = info.astro;
+    let phases = aurora_phases(info.now().seconds());
     let p = sky.sun();
     let v = |d: [f64; 3]| Vec3::new(d[0] as f32, d[1] as f32, d[2] as f32);
     let sun_geo = nascio_core::astro::direction(p.elevation, p.azimuth);
@@ -848,7 +867,7 @@ pub fn update_sky(
                 time: Vec4::new(
                     sky.hour_angle as f32,
                     sky.declination as f32,
-                    time.elapsed_secs_wrapped(),
+                    phases[0],
                     1.0,
                 ),
                 seam: Vec4::new(
@@ -861,7 +880,7 @@ pub fn update_sky(
                     astro.s_aurora as f32,
                     astro.s_aurora_out as f32,
                     AURORA_ALTITUDE_M,
-                    0.0,
+                    phases[1],
                 ),
                 pole: v(equatorial_direction(
                     latitude(cam.pos.z),
@@ -912,6 +931,28 @@ impl Plugin for SkyPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aurora_phases_are_reduced_and_continuous() {
+        // Small times: the plain product, the fine pattern twice as fast.
+        let [a, b] = aurora_phases(10.0);
+        assert!((a - 0.6).abs() < 1e-6 && (b - 1.2).abs() < 1e-6);
+        // Far in the future (about 30 years): still in range, and a 1/60 s step moves the
+        // folds by the expected amount (no loss of f32 precision).
+        let t = 1.0e9 + 0.25;
+        let [a0, b0] = aurora_phases(t);
+        let [a1, b1] = aurora_phases(t + 1.0 / 60.0);
+        assert!((0.0..80.0).contains(&a0) && (0.0..500.0).contains(&b0));
+        assert!(((a1 - a0) - 0.001).abs() < 1e-5, "{a0} {a1}");
+        assert!(((b1 - b0) - 0.002).abs() < 1e-5, "{b0} {b1}");
+        // 100 000 / 3 s is a common period of both patterns.
+        let [c, d] = aurora_phases(t + 100_000.0 / 3.0);
+        let close = |x: f32, y: f32, p: f32| {
+            let e = (x - y).abs();
+            e.min(p - e) < 1e-3
+        };
+        assert!(close(a0, c, 80.0) && close(b0, d, 500.0));
+    }
 
     #[test]
     fn horizon_colour_is_continuous_and_dark_at_night() {

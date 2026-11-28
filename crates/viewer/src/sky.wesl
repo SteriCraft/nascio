@@ -111,9 +111,9 @@ fn aurora(d: vec3<f32>) -> vec3<f32> {
         let night = 1.0 - smoothstep(-12.0 * DEG, -6.0 * DEG, local_sun(rel.x, wz, sky.time.x, sky.time.y, sky.seam).e_vis);
         // Curtains: vertical sheets, so the pattern depends on the horizontal position only
         // (folds along the ring, drifting slowly); bright lower edge, purple tops.
-        let tt = sky.time.z * 0.03;
-        let fold = noise(vec2<f32>(wx / 1250.0 + tt, s / 700.0), 80.0)
-            * noise(vec2<f32>(wx / 200.0 - tt * 2.0, s / 260.0), 500.0);
+        // Phases from the game time (`aurora_phases`), already reduced modulo the periods.
+        let fold = noise(vec2<f32>(wx / 1250.0 + sky.time.z, s / 700.0), 80.0)
+            * noise(vec2<f32>(wx / 200.0 - sky.aurora.w, s / 260.0), 500.0);
         let sheet = smoothstep(0.18, 0.5, fold);
         let fade = exp(-dist / 30000.0);
         let profile = (1.0 - h01) * (1.0 - h01) + 0.15;
