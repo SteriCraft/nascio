@@ -98,7 +98,7 @@ pub struct ChunkMesh {
 
 impl ChunkMesh {
     /// Narrows the index buffers (end of meshing).
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         self.opaque.finish();
         self.foliage.finish();
         self.water.finish();
@@ -136,18 +136,18 @@ fn face(blocks: &Blocks, block: BlockId, neighbour: BlockId, mode: FoliageMode) 
 
 /// Mask entry: block and corner occlusion of one unit face.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Face {
-    block: BlockId,
-    water: bool,
+pub(crate) struct Face {
+    pub(crate) block: BlockId,
+    pub(crate) water: bool,
     /// Water depth below the face's column (blocks), 0 off water.
-    depth: u8,
+    pub(crate) depth: u8,
     /// Thin layer (snow cover): drawn `LAYER_H` thick at the bottom of its cell.
-    layer: bool,
+    pub(crate) layer: bool,
     /// Foliage: cut out, in its own mesh, tagged [`MATERIAL_FOLIAGE`].
-    foliage: bool,
+    pub(crate) foliage: bool,
     /// Side of a one-block grass step ([`grass_step`]): drawn with the top texture.
-    step: bool,
-    ao: [u8; 4],
+    pub(crate) step: bool,
+    pub(crate) ao: [u8; 4],
 }
 
 /// Whether the side face of `block` whose air-side cell is `nb` is the side of a one-block
@@ -168,7 +168,7 @@ pub const LAYER_H: f32 = 0.125;
 const ROWS: usize = NP * NP;
 
 /// Reusable buffers of [`mesh_chunk`] (one set per thread).
-struct Scratch {
+pub(crate) struct Scratch {
     /// Bit `x + 1` set where the block at `(x, y, z)` has that matter (padded rows).
     solid: Vec<u64>,
     layer: Vec<u64>,
@@ -196,7 +196,7 @@ impl Scratch {
 }
 
 thread_local! {
-    static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::new());
+    pub(crate) static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::new());
 }
 
 /// Greedy mesh of the inner 32³ of a padded chunk, grass tinted by `tint`.
@@ -224,18 +224,22 @@ pub fn mesh_chunk_with(
         // Uniform (air, rock or water): no face anywhere.
         return out;
     }
-    SCRATCH.with(|s| mesh_into(&mut out, &mut s.borrow_mut(), p, blocks, tint, mode));
+    SCRATCH.with(|s| mesh_into(&mut out, &mut s.borrow_mut(), p, blocks, tint, mode, false));
     out.finish();
     out
 }
 
-fn mesh_into(
+/// Meshes `p` into `out`. A `coarse` chunk (`crate::lod`) has every corner open (the faces of
+/// a cell then merge) and green sides on all its climate-tinted grass (its steps are 2 to 4 m
+/// high: their earth sides would stripe the far meadows).
+pub(crate) fn mesh_into(
     out: &mut ChunkMesh,
     s: &mut Scratch,
     p: &PaddedChunk,
     blocks: &Blocks,
     tint: &ChunkTint,
     mode: FoliageMode,
+    coarse: bool,
 ) {
     let cut = mode == FoliageMode::CutOut;
     // Matter masks of the padded rows.
@@ -323,7 +327,7 @@ fn mesh_into(
                         nb[d] += sign;
                         let matter = blocks.matter(block);
                         let water = matter == Matter::Fluid;
-                        let ao = if water {
+                        let ao = if water || coarse {
                             [3; 4]
                         } else {
                             corner_ao(p, blocks, nb, u, v)
@@ -338,7 +342,8 @@ fn mesh_into(
                             },
                             layer: matter == Matter::Layer,
                             foliage: blocks.is_foliage(block),
-                            step: grass_step(p, tint, block, d, nb),
+                            step: grass_step(p, tint, block, d, nb)
+                                || (coarse && d != 1 && tint.grass == Some(block)),
                             ao,
                         });
                     }
@@ -411,7 +416,7 @@ fn corner_ao(p: &PaddedChunk, blocks: &Blocks, nb: [i32; 3], u: usize, v: usize)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit(
+pub(crate) fn emit(
     out: &mut ChunkMesh,
     blocks: &Blocks,
     tint: &ChunkTint,

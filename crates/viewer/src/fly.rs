@@ -21,6 +21,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContexts, egui};
+use nascio_chunk::lod::{MeshDetail, mesh_chunk_detail};
 use nascio_core::astro::AstroConfig;
 use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS};
 use nascio_core::coords::{BlockPos, ChunkPos, WorldPos};
@@ -28,7 +29,7 @@ use nascio_core::geo::{latitude, longitude, seam_distance};
 use nascio_core::time::GameClock;
 use nascio_core::torus::{delta, delta_chunks};
 use nascio_voxel::mesh::MeshData;
-use nascio_voxel::{ChunkMesh, ColumnSet, DeltaStore, FoliageMode, Terrain, mesh_chunk_with};
+use nascio_voxel::{ChunkMesh, ColumnSet, DeltaStore, FoliageMode, Terrain};
 
 use crate::remote::Remote;
 
@@ -80,6 +81,8 @@ pub struct FlySettings {
     /// Distance of the shadows from the camera ("Distance des ombres"): the end of the last
     /// cascade; nothing casts or receives a shadow beyond it, m.
     pub shadow_distance_m: f32,
+    /// Distances of the levels of detail (`[render] lod_distances_m`), m.
+    pub lod_distances_m: [f32; 2],
 }
 
 /// Range of the shadow distance, m (the default is the former fixed value).
@@ -117,6 +120,7 @@ impl Default for FlySettings {
             foliage_cutout_chunks: crate::curvature::DEFAULT_FOLIAGE_CUTOUT_CHUNKS,
             alpha_shadows: true,
             shadow_distance_m: SHADOW_MAX,
+            lod_distances_m: crate::curvature::DEFAULT_LOD_DISTANCES_M,
         }
     }
 }
@@ -288,8 +292,8 @@ struct ColumnResult {
     key: (i32, i32),
     /// Request number: only the latest request of a column is kept.
     request: u64,
-    /// How its foliage was meshed.
-    mode: FoliageMode,
+    /// How it was meshed (foliage, level of detail).
+    mode: MeshDetail,
     /// `None`: not meshable yet (network mode: a neighbouring column is missing).
     meshes: Option<Vec<(i32, ChunkMesh)>>,
 }
@@ -300,8 +304,8 @@ enum Slot {
         entities: Vec<Entity>,
         quads: usize,
         shown: bool,
-        /// How its foliage is meshed (cut out near the camera, opaque farther).
-        mode: FoliageMode,
+        /// How it is meshed (foliage cut out near the camera, coarse cells far away).
+        mode: MeshDetail,
         /// A new mesh is on its way (after an edit): replaces this one when it arrives.
         remesh: Option<u64>,
     },
@@ -337,6 +341,8 @@ pub struct Streamer {
     jobs: Arc<Mutex<Jobs>>,
     /// Radius of the cut-out foliage, columns (negative: none).
     cutout: i32,
+    /// Distances of the levels of detail, m (0: level off).
+    lod: [f32; 2],
 }
 
 impl Streamer {
@@ -359,6 +365,7 @@ impl Streamer {
             urgent: Vec::new(),
             jobs: Arc::default(),
             cutout: 0,
+            lod: [0.0; 2],
         }
     }
 
@@ -414,16 +421,51 @@ impl Streamer {
         matches!(self.slots.get(&key), Some(Slot::Ready { .. })) && self.within(key, self.radius)
     }
 
-    /// Foliage mode wanted for column `key`: cut out within the cut-out radius (none if it is
-    /// negative).
-    fn foliage_mode(&self, key: (i32, i32)) -> FoliageMode {
-        if self.cutout >= 0 && self.within(key, self.cutout) {
+    /// How column `key` should be meshed, now meshed as `current`: coarse cells beyond the
+    /// level-of-detail distances (with [`LOD_HYSTERESIS_M`] around them, so that a column
+    /// near a ring does not flip at each step), foliage cut out within the cut-out radius
+    /// (none if it is negative).
+    fn detail(&self, key: (i32, i32), current: Option<MeshDetail>) -> MeshDetail {
+        let (dx, dz) = (
+            delta_chunks(self.center.0, key.0),
+            delta_chunks(self.center.1, key.1),
+        );
+        let dist = f64::from(dx * dx + dz * dz).sqrt() * f64::from(CHUNK_SIZE);
+        let level = |d: f64| {
+            self.lod
+                .iter()
+                .filter(|&&r| r > 0.0 && d > f64::from(r))
+                .count() as u32
+        };
+        let mut l = level(dist);
+        if let Some(c) = current {
+            let now = c.cell.trailing_zeros();
+            if (level(dist - LOD_HYSTERESIS_M)..=level(dist + LOD_HYSTERESIS_M)).contains(&now) {
+                l = now;
+            }
+        }
+        let foliage = if l == 0 && self.cutout >= 0 && self.within(key, self.cutout) {
             FoliageMode::CutOut
         } else {
             FoliageMode::Opaque
+        };
+        MeshDetail {
+            foliage,
+            cell: 1 << l,
+        }
+    }
+
+    /// How column `key` is meshed now, if it is.
+    fn current_detail(&self, key: (i32, i32)) -> Option<MeshDetail> {
+        match self.slots.get(&key) {
+            Some(Slot::Ready { mode, .. }) => Some(*mode),
+            _ => None,
         }
     }
 }
+
+/// Margin around the level-of-detail distances before a column changes level, m.
+const LOD_HYSTERESIS_M: f64 = 32.0;
 
 /// A meshing job.
 type Job = Box<dyn FnOnce() + Send>;
@@ -478,7 +520,7 @@ fn spawn_column(
     tx: Sender<ColumnResult>,
     key: (i32, i32),
     request: u64,
-    mode: FoliageMode,
+    mode: MeshDetail,
 ) {
     submit(
         workers,
@@ -512,7 +554,7 @@ fn spawn_column(
                 .map(|cy| {
                     let mut p = col.padded_chunk(&terrain, cy);
                     deltas.apply_padded(ChunkPos::new(key.0, cy, key.1), &mut p);
-                    (cy, mesh_chunk_with(&p, &blocks, &tint, mode))
+                    (cy, mesh_chunk_detail(&p, &blocks, &tint, mode))
                 })
                 .filter(|(_, m)| !m.is_empty())
                 .collect();
@@ -641,6 +683,7 @@ pub fn stream_chunks(
     let s = &mut *streamer;
     s.set_radius((settings.view_distance_m / CHUNK_SIZE as f32).ceil() as i32);
     s.cutout = settings.foliage_cutout_chunks;
+    s.lod = settings.lod_distances_m;
     let cam_block = cam.pos.block();
     let center = (
         cam_block.x.div_euclid(CHUNK_SIZE),
@@ -732,7 +775,9 @@ pub fn stream_chunks(
         .slots
         .iter()
         .filter(|&(&k, slot)| match slot {
-            Slot::Ready { mode, remesh, .. } => remesh.is_none() && *mode != s.foliage_mode(k),
+            Slot::Ready { mode, remesh, .. } => {
+                remesh.is_none() && *mode != s.detail(k, Some(*mode))
+            }
             Slot::Pending(_) => false,
         })
         .map(|(&k, _)| k)
@@ -754,7 +799,7 @@ pub fn stream_chunks(
     for (key, first) in remeshes {
         s.requests += 1;
         let request = s.requests;
-        let mode = s.foliage_mode(key);
+        let mode = s.detail(key, s.current_detail(key));
         match s.slots.get_mut(&key) {
             Some(Slot::Pending(q)) => *q = request,
             Some(Slot::Ready { remesh, .. }) => *remesh = Some(request),
@@ -809,7 +854,7 @@ pub fn stream_chunks(
                     s.requests += 1;
                     let request = s.requests;
                     s.slots.insert(key, Slot::Pending(request));
-                    let mode = s.foliage_mode(key);
+                    let mode = s.detail(key, None);
                     spawn_column(
                         &workers,
                         &jobs,

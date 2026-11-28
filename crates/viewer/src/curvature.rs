@@ -67,10 +67,16 @@ pub struct RenderConfig {
     /// ones draw it opaque (the cut-out inner faces about double a forest's quads). Negative:
     /// no cut-out foliage. Overrides the client's "Distance de transparence" for the session.
     pub foliage_cutout_chunks: i32,
+    /// Distances from the camera beyond which chunks are meshed in cells of 2, then 4 blocks
+    /// (levels of detail, `nascio_chunk::lod`), m; 0 turns a level off.
+    pub lod_distances_m: [f32; 2],
     /// Shadow distance, m; overrides the client's "Distance des ombres" for the session
     /// (default: the client's).
     pub shadow_distance_m: Option<f32>,
 }
+
+/// Default of [`RenderConfig::lod_distances_m`] (author's choice).
+pub const DEFAULT_LOD_DISTANCES_M: [f32; 2] = [256.0, 512.0];
 
 /// Default of [`RenderConfig::foliage_cutout_chunks`] (author's choice).
 pub const DEFAULT_FOLIAGE_CUTOUT_CHUNKS: i32 = 4;
@@ -80,6 +86,7 @@ impl Default for RenderConfig {
         Self {
             curvature_radius_m: DEFAULT_RADIUS_M,
             foliage_cutout_chunks: DEFAULT_FOLIAGE_CUTOUT_CHUNKS,
+            lod_distances_m: DEFAULT_LOD_DISTANCES_M,
             shadow_distance_m: None,
         }
     }

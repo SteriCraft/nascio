@@ -270,6 +270,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     }
     if args.render_config.is_some() {
         settings.foliage_cutout_chunks = render_cfg.foliage_cutout_chunks;
+        settings.lod_distances_m = render_cfg.lod_distances_m;
         if let Some(d) = render_cfg.shadow_distance_m {
             settings.shadow_distance_m = d.clamp(fly::SHADOW_MIN, fly::SHADOW_MAX);
         }
@@ -469,7 +470,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     if let Some(file) = bench_file {
         let opt = |v: Option<f64>| v.map_or_else(|| "real".to_owned(), |v| format!("{v}"));
         let settings = format!(
-            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m",
+            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m, lod {:?} m",
             args.view_distance.unwrap_or(fly::VIEW_MAX),
             opt(args.hour),
             opt(args.day),
@@ -479,6 +480,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             render_cfg.foliage_cutout_chunks,
             render_cfg.curvature_radius_m,
             render_cfg.shadow_distance_m.unwrap_or(fly::SHADOW_MAX),
+            render_cfg.lod_distances_m,
         );
         app.insert_resource(bench::Bench::new(file, args.bench_out.clone(), settings))
             .add_systems(

@@ -26,7 +26,7 @@ use bevy::prelude::{
     MeshMaterial3d, Quat, Query, Res, ResMut, Resource, StandardMaterial, Transform, Vec3,
 };
 use nascio_chunk::horizon::{HorizonTile, TileKey};
-use nascio_chunk::{Blocks, ChunkMesh, FoliageMode, mesh_chunk_with};
+use nascio_chunk::{Blocks, ChunkMesh, MeshDetail, mesh_chunk_detail};
 use nascio_client::{Auth, Entities, Event, Mirror, Player, columns_for_cell, connect_with};
 use nascio_core::consts::CHUNKS_PER_AXIS;
 use nascio_core::coords::{BlockPos, ChunkPos, WorldPos};
@@ -489,8 +489,8 @@ impl Remote {
     }
 
     /// Meshes a column from the mirror with the server's block table: `None` while a
-    /// neighbour is missing. Foliage is meshed as `mode` says.
-    pub fn mesh_column(&self, key: (i32, i32), mode: FoliageMode) -> Option<Vec<(i32, ChunkMesh)>> {
+    /// neighbour is missing. Foliage and detail as `mode` says.
+    pub fn mesh_column(&self, key: (i32, i32), mode: MeshDetail) -> Option<Vec<(i32, ChunkMesh)>> {
         let (padded, tint) = {
             let m = lock(&self.mirror);
             if !m.can_mesh(key.0, key.1) {
@@ -506,7 +506,7 @@ impl Remote {
         Some(
             padded
                 .into_iter()
-                .map(|(cy, p)| (cy, mesh_chunk_with(&p, &self.blocks, &tint, mode)))
+                .map(|(cy, p)| (cy, mesh_chunk_detail(&p, &self.blocks, &tint, mode)))
                 .filter(|(_, m)| !m.is_empty())
                 .collect(),
         )
