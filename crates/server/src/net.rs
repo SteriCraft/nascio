@@ -852,6 +852,9 @@ fn offsets(radius: i32) -> Vec<(i32, i32)> {
 /// Smallest radius a client may ask, metres.
 const MIN_VIEW_RADIUS_M: u32 = 64;
 
+/// Columns per `Forget` message at most (a few bytes each).
+const FORGET_BATCH: usize = 4_096;
+
 /// Bytes reserved for a tile until it is sent (about its compressed size).
 const TILE_RESERVE: f64 = 3_000.0;
 
@@ -878,6 +881,13 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
     // Column of the player when its ring was last found complete: nothing to scan until it
     // moves to another column.
     let mut complete: Option<(i32, i32)> = None;
+    // Column of the player and radius when the columns out of range were last forgotten.
+    let mut pruned: Option<((i32, i32), u32)> = None;
+    // Index in the ring below which every column is subscribed, around `ring_at`: the scan
+    // resumes there instead of walking the whole ring for each column. Only this task removes
+    // columns from `subs` (beyond the ring, or for a resend, which sets `rescan`).
+    let mut cursor = 0usize;
+    let mut ring_at: Option<(i32, i32)> = None;
     loop {
         tokio::select! {
             _ = conn.closed() => return,
@@ -897,6 +907,7 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
         last = now;
         if link.rescan.swap(false, Ordering::Relaxed) {
             complete = None;
+            ring_at = None;
             let r = link.radius_m.load(Ordering::Relaxed);
             if r != radius_m {
                 (radius_m, keep, ring) = ring_of(r);
@@ -939,8 +950,15 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             }
             continue;
         }
-        // Forget what went out of range.
-        let gone: Vec<[i32; 2]> = {
+        if ring_at != Some((pcx, pcz)) {
+            ring_at = Some((pcx, pcz));
+            cursor = 0;
+        }
+        // Forget what went out of range (only after a move or a new radius).
+        let gone: Vec<[i32; 2]> = if pruned == Some(((pcx, pcz), radius_m)) {
+            Vec::new()
+        } else {
+            pruned = Some(((pcx, pcz), radius_m));
             let mut subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
             let out: Vec<(i32, i32)> = subs
                 .iter()
@@ -955,17 +973,23 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             }
             out.into_iter().map(|(x, z)| [x, z]).collect()
         };
-        if !gone.is_empty() {
-            let _ = link.out.send(ServerMsg::Forget { columns: gone });
+        // In pieces, well under the control frame size (a teleport forgets a whole ring).
+        for columns in gone.chunks(FORGET_BATCH) {
+            let _ = link.out.send(ServerMsg::Forget {
+                columns: columns.to_vec(),
+            });
         }
         // Next columns, closest first.
         while tokens > 0.0 && flight.len() < cfg.columns_in_flight {
             let next = {
                 let mut subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
-                let k = ring
+                let found = ring[cursor..]
                     .iter()
                     .map(|&(dx, dz)| wrap_column(pcx + dx, pcz + dz))
-                    .find(|k| !subs.contains(k));
+                    .enumerate()
+                    .find(|(_, k)| !subs.contains(k));
+                cursor = found.map_or(ring.len(), |(i, _)| cursor + i + 1);
+                let k = found.map(|(_, k)| k);
                 // Subscribed before it is read: no block change of it can be missed.
                 if let Some(k) = k {
                     subs.insert(k);

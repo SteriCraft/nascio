@@ -43,7 +43,7 @@ impl Default for HorizonConfig {
     fn default() -> Self {
         Self {
             base_spacing_m: 16.0,
-            cells: 192,
+            cells: 292,
             levels: 5,
             mask_interval_s: 0.1,
         }

@@ -43,7 +43,7 @@ pub const SPEED_MIN: f64 = 5.0;
 pub const SPEED_MAX: f64 = 2_000.0;
 /// View distance range, m.
 pub const VIEW_MIN: f32 = 128.0;
-pub const VIEW_MAX: f32 = 1_024.0;
+pub const VIEW_MAX: f32 = 2_048.0;
 /// Camera never goes closer to the ground than this.
 const GROUND_CLEARANCE: f64 = 1.7;
 
