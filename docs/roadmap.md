@@ -173,7 +173,8 @@ Remplace la végétation provisoire de M6 (un sapin, un cactus). Arbres à **tai
 
 ## Reste à faire (phase « Monde »)
 Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou retirer une ligne quand elle est faite.
-- [ ] Banc complet sur le portable Linux (RTX 3050 Mobile), aurores comprises (L8, `rapport-audit-M7.md` §9). Trajets et script prêts (`bench/run-all.sh`), référence Windows faite le 2026-11-27 (`reports/banc-2026-11.md`).
+- [x] Banc complet sur le portable Linux (RTX 3050 Mobile), fait le 2026-11-28 (`reports/banc-2026-11.md`) : monde identique sous Linux et Windows, aurores acceptables (L8 levée), trajet de référence à 1 024 m tout juste sous le seuil ; la forêt à 1 024 m épuise les 4 Go de mémoire vidéo (L19).
+- [ ] Réduire la mémoire vidéo de la géométrie des chunks (L19), puis refaire les bancs `forest` sur le portable (L17).
 - [ ] **Textures** — état : branche fusionnée dans `main` (602a932, 2026-11-18), usage de **test visuel** seulement ; 20 blocs sur 25 environ sont texturés par les images de l'auteur (`textures_temp/blocks`, hors dépôt, option `--textures`). Reste :
   - [ ] textures manquantes : les minerais de `config/deposits.toml` et les écorces et feuillages de huit essences (liste dans `docs/textures.md`). `ice` et les huit roches magmatiques et métamorphiques sont faites (2026-11-27) ; `snow_layer` garde les images de `snow`, définitivement ;
   - [ ] licences des textures : non vérifiées. Les images servent aux essais locaux seulement et restent hors du dépôt. Seules `granulite` et `peridotite` sont faites par l'auteur. Avant toute diffusion, il faudra vérifier les licences ou remplacer les images, puis les inscrire dans `ASSETS.md`.

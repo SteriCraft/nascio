@@ -18,8 +18,6 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 
 **L6. La vitesse de vol affichée (molette) n'est pas plafonnée** à `fly_max_speed` ; la physique, elle, la plafonne à 120 m/s.
 
-**L8. Le coût des aurores n'est pas mesuré sur le portable Linux** (RTX 3050 Mobile), la machine cible ; seuls les bancs des sous-lots 5b et 5c y ont été refaits. Source : `rapport-audit-M7.md` §0 et §9 (constat R5).
-
 ## Réseau et serveur
 
 **L9. Le statut d'administrateur n'est lu qu'à la connexion** (`ServerHello.admin`) : un `admin` donné en console ne vaut, pour la touche G du mode dieu, qu'à la reconnexion (la console `god` agit tout de suite).
@@ -47,3 +45,5 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 - Les p50 et p99 des lignes du serveur portent sur les **60 dernières secondes** (1 200 ticks), pas sur 10 s : une mesure doit laisser au moins 60 s de régime établi après l'arrivée des joueurs (`swarm --ramp 10 --duration 90`).
 - `swarm` et le serveur sur la même machine se gênent : les bots manquent de CPU, et le serveur fabrique lui-même la plupart des pas. Mesurer avec les bots sur une autre machine.
 - Le serveur écoute par défaut sur `127.0.0.1:7777` et refuse `server_id = "dev"` (ou vide) hors adresse locale : un serveur public doit passer `--bind 0.0.0.0:7777 --server-id <nom>`.
+
+**L19. La géométrie des chunks remplit la mémoire vidéo.** Un quad occupe 248 octets (sommets de 56 octets : position, normale et couleur en `f32`, deux paires d'UV ; indices `u32`). En forêt, à 1 024 m de vue, environ 11,8 millions de quads font 2,9 Go : la RTX 3050 Laptop (4 Go), machine cible, manque de mémoire au chargement, et parfois sur le trajet de référence. Pour la lever : un format de sommet compact (position locale au chunk en entiers, normale en index, couleur en octets, couche de texture en entier, coordonnées de texture déduites ; de l'ordre de 12 à 16 octets par sommet) et des indices `u16` par chunk, soit 3 à 4 fois moins de mémoire ; à défaut, plafonner la vue selon la mémoire vidéo disponible. Source : `reports/banc-2026-11.md`.
