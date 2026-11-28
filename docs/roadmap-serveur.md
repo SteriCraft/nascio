@@ -61,6 +61,16 @@ Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou 
 - [ ] Connexion par jetons émis par le site (décision du 2026-11-18, à faire avant toute ouverture) : le mot de passe en clair de `client-settings.toml` ne restera que pour les administrateurs (L15).
 - [ ] Horizon invalidé par région éditée, si les chantiers des joueurs doivent se voir de loin (L1, voir `roadmap.md`).
 
+**Débit des colonnes et lointain** (pistes notées le 2026-11-28, après le passage de la vue à 2 048 m ; non chiffrées sauf mention ; dans cet ordre) :
+- [ ] Mesurer l'état de départ avec `netbot` à 2 048 m : octets par colonne (répartition par biome), durée de remplissage, charge des fils de génération, taux de succès du cache.
+- [ ] **Dictionnaire zstd** pour les colonnes : entraîné sur un échantillon déterministe de colonnes du monde (tirées de la graine, tous biomes, couture comprise), propre à un `generator_version` ; identifiant du dictionnaire dans le `ServerHello`, dictionnaire téléchargé une fois et gardé dans `client-cache/` comme le ciel. Les colonnes sont de petits messages très répétitifs : gain attendu de 30 à 50 %, à mesurer (taux et vitesse de compression et de décompression).
+- [ ] Niveau zstd plus élevé (3 aujourd'hui) : le coût n'est payé qu'une fois par colonne grâce au cache ; comparer 3, 9 et 19, avec et sans dictionnaire.
+- [ ] Colonnes déjà vues par le client non renvoyées : avec le cache disque du client (L16), le client annonce la version qu'il détient et le serveur ne renvoie que les colonnes changées. Plus gros gain pour les joueurs qui reviennent au même endroit.
+- [ ] **Lointain réduit** (étape « Prochaine étape » de `roadmap.md`) : au-delà d'une distance, colonnes grossies (cellules de 4 ou 8 m) dans un format propre, gardées dans un cache à part ; d'abord tout l'anneau grossi, puis le détail complet du plus proche au plus loin.
+- [ ] Cache disque des colonnes compressées sur le serveur, clé (colonne, version) : plus de régénération après un redémarrage ; génération anticipée autour des points d'apparition et dans le sens de la marche des joueurs.
+- [ ] Taille du cache comptée en octets plutôt qu'en colonnes, et dimensionnée selon le nombre de joueurs.
+- [ ] **Revoir le budget par client** (`client_budget_bytes_per_s`, 1 Mo/s depuis le 2026-11-28) une fois ces gains mesurés : le baisser si le remplissage reste court, ou le rendre adaptatif selon la capacité du lien.
+
 **Améliorations repérées** :
 - [ ] Statut d'administrateur pris en compte sans reconnexion (L9).
 - [ ] `swarm` avec la physique des joueurs, pour expliquer les pas manquants (L12, L13).
