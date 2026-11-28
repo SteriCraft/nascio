@@ -348,6 +348,12 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         ..default()
     }))
     .add_plugins(EguiPlugin::default())
+    // The primary context is put on the main camera in `setup`: left automatic, egui may
+    // take the first camera it sees, the aurora camera, and draw the menus off screen.
+    .insert_resource(bevy_egui::EguiGlobalSettings {
+        auto_create_primary_context: false,
+        ..default()
+    })
     .add_plugins(curvature::CurvaturePlugin)
     .add_plugins(sky::SkyPlugin)
     .insert_resource(ClimateSource(
@@ -694,6 +700,9 @@ fn setup(
             ..default()
         }),
         fly::FlyCamera,
+        // The UI belongs to this camera, not to the aurora camera (sky.rs) that renders
+        // into an image.
+        bevy_egui::PrimaryEguiContext,
     ));
     commands.spawn((
         DirectionalLight {

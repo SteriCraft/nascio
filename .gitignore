@@ -5,3 +5,6 @@
 *.bat
 # Server certificate written next to the working directory
 /cert.der
+/export/
+/scripts/export.ps1
+/scripts/export-readme.txt
