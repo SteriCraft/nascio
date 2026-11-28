@@ -270,6 +270,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     }
     if args.render_config.is_some() {
         settings.foliage_cutout_chunks = render_cfg.foliage_cutout_chunks;
+        if let Some(d) = render_cfg.shadow_distance_m {
+            settings.shadow_distance_m = d.clamp(fly::SHADOW_MIN, fly::SHADOW_MAX);
+        }
     }
     settings.horizon &= !args.no_horizon;
     settings.shadows &= !args.no_shadows;
@@ -466,7 +469,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     if let Some(file) = bench_file {
         let opt = |v: Option<f64>| v.map_or_else(|| "real".to_owned(), |v| format!("{v}"));
         let settings = format!(
-            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m",
+            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m",
             args.view_distance.unwrap_or(fly::VIEW_MAX),
             opt(args.hour),
             opt(args.day),
@@ -475,6 +478,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             if args.no_shadows { "off" } else { "on" },
             render_cfg.foliage_cutout_chunks,
             render_cfg.curvature_radius_m,
+            render_cfg.shadow_distance_m.unwrap_or(fly::SHADOW_MAX),
         );
         app.insert_resource(bench::Bench::new(file, args.bench_out.clone(), settings))
             .add_systems(
@@ -693,14 +697,7 @@ fn setup(
             shadow_maps_enabled: true,
             ..default()
         },
-        bevy::light::CascadeShadowConfigBuilder {
-            num_cascades: 3,
-            minimum_distance: 0.1,
-            first_cascade_far_bound: 120.0,
-            maximum_distance: 1_200.0,
-            overlap_proportion: 0.2,
-        }
-        .build(),
+        fly::shadow_cascades(fly::SHADOW_MAX),
         Transform::default(),
         fly::Sun,
     ));

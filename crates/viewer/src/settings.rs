@@ -1,7 +1,7 @@
 //! The client's settings, kept in `client-settings.toml` next to the executable: the account
 //! (name and secret, saved after a successful connection), the last server address, and the
 //! display settings of the "Paramètres" window (view distance, horizon, transparency and its
-//! distance, shadows and alpha shadows, vsync, fullscreen, faintest star, field of view) and of
+//! distance, shadows, their distance and alpha shadows, vsync, fullscreen, faintest star, field of view) and of
 //! the game (automatic jump). The display curvature is fixed (`curvature::DEFAULT_RADIUS_M`;
 //! `--curvature-radius` or `--render-config` for development).
 //!
@@ -36,6 +36,8 @@ pub struct Saved {
     pub transparency: bool,
     pub transparency_distance_m: f32,
     pub shadows: bool,
+    /// Distance of the shadows from the camera ("Distance des ombres"), m.
+    pub shadow_distance_m: f32,
     /// Shadows of see-through foliage cut out too ("Ombres alpha"); off, they are solid.
     pub alpha_shadows: bool,
     pub vsync: bool,
@@ -62,6 +64,7 @@ impl Default for Saved {
             transparency: fly.foliage_cutout_chunks >= 0,
             transparency_distance_m: (fly.foliage_cutout_chunks.max(1) * CHUNK_SIZE) as f32,
             shadows: fly.shadows,
+            shadow_distance_m: fly.shadow_distance_m,
             alpha_shadows: fly.alpha_shadows,
             vsync: fly.vsync,
             fullscreen: false,
@@ -115,6 +118,9 @@ impl Saved {
             -1
         };
         s.shadows = self.shadows;
+        s.shadow_distance_m = self
+            .shadow_distance_m
+            .clamp(crate::fly::SHADOW_MIN, crate::fly::SHADOW_MAX);
         s.alpha_shadows = self.alpha_shadows;
         s.vsync = self.vsync;
         s.fullscreen = self.fullscreen;
@@ -242,6 +248,21 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
             .show(ui, |ui| {
                 ui.label("Ombres");
                 changed |= ui.checkbox(&mut saved.shadows, "").changed();
+                ui.end_row();
+
+                ui.label("Distance des ombres");
+                changed |= fixed(ui)
+                    .add_enabled(
+                        saved.shadows,
+                        egui::Slider::new(
+                            &mut saved.shadow_distance_m,
+                            crate::fly::SHADOW_MIN..=crate::fly::SHADOW_MAX,
+                        )
+                        .suffix(" m")
+                        .step_by(CHUNK_SIZE as f64),
+                    )
+                    .on_hover_text("Au-delà, rien ne projette ni ne reçoit d'ombre (plus rapide)")
+                    .changed();
                 ui.end_row();
 
                 ui.label("Ombres alpha");

@@ -496,15 +496,27 @@ pub fn horizon_color(e_vis: f64, cloud: f64) -> [f32; 3] {
 pub fn update_light_and_clear(
     sky: Res<SkyState>,
     settings: Res<FlySettings>,
-    mut sun: Query<(&mut Transform, &mut DirectionalLight), With<Sun>>,
+    mut sun: Query<
+        (
+            &mut Transform,
+            &mut DirectionalLight,
+            &mut bevy::light::CascadeShadowConfig,
+        ),
+        With<Sun>,
+    >,
     mut clear: ResMut<ClearColor>,
+    mut shadow_distance: Local<f32>,
 ) {
     let p = sky.sun();
     let d = p.direction();
     let dir = Vec3::new(d[0] as f32, d[1] as f32, d[2] as f32);
-    if let Ok((mut t, mut light)) = sun.single_mut() {
+    if let Ok((mut t, mut light, mut cascades)) = sun.single_mut() {
         if light.shadow_maps_enabled != settings.shadows {
             light.shadow_maps_enabled = settings.shadows;
+        }
+        if *shadow_distance != settings.shadow_distance_m {
+            *shadow_distance = settings.shadow_distance_m;
+            *cascades = crate::fly::shadow_cascades(settings.shadow_distance_m);
         }
         // Never exactly vertical (looking_to needs a non-parallel up).
         *t = Transform::default().looking_to(-dir, Vec3::new(0.0, 1.0, 1e-3).normalize());

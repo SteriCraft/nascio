@@ -77,6 +77,27 @@ pub struct FlySettings {
     /// Shadows of the cut-out foliage cut out by its texture too; off, they are solid (no
     /// fragment shader in the shadow pass).
     pub alpha_shadows: bool,
+    /// Distance of the shadows from the camera ("Distance des ombres"): the end of the last
+    /// cascade; nothing casts or receives a shadow beyond it, m.
+    pub shadow_distance_m: f32,
+}
+
+/// Range of the shadow distance, m (the default is the former fixed value).
+pub const SHADOW_MIN: f32 = 128.0;
+pub const SHADOW_MAX: f32 = 1_200.0;
+
+/// The sun's shadow cascades for a shadow distance (three cascades; the first one a tenth of
+/// the distance, as the former fixed 120 m of 1 200 m).
+pub fn shadow_cascades(distance_m: f32) -> bevy::light::CascadeShadowConfig {
+    let d = distance_m.clamp(SHADOW_MIN, SHADOW_MAX);
+    bevy::light::CascadeShadowConfigBuilder {
+        num_cascades: 3,
+        minimum_distance: 0.1,
+        first_cascade_far_bound: d / 10.0,
+        maximum_distance: d,
+        overlap_proportion: 0.2,
+    }
+    .build()
 }
 
 impl Default for FlySettings {
@@ -95,6 +116,7 @@ impl Default for FlySettings {
             fixed_clouds: None,
             foliage_cutout_chunks: crate::curvature::DEFAULT_FOLIAGE_CUTOUT_CHUNKS,
             alpha_shadows: true,
+            shadow_distance_m: SHADOW_MAX,
         }
     }
 }

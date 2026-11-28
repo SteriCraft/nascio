@@ -67,6 +67,9 @@ pub struct RenderConfig {
     /// ones draw it opaque (the cut-out inner faces about double a forest's quads). Negative:
     /// no cut-out foliage. Overrides the client's "Distance de transparence" for the session.
     pub foliage_cutout_chunks: i32,
+    /// Shadow distance, m; overrides the client's "Distance des ombres" for the session
+    /// (default: the client's).
+    pub shadow_distance_m: Option<f32>,
 }
 
 /// Default of [`RenderConfig::foliage_cutout_chunks`] (author's choice).
@@ -77,6 +80,7 @@ impl Default for RenderConfig {
         Self {
             curvature_radius_m: DEFAULT_RADIUS_M,
             foliage_cutout_chunks: DEFAULT_FOLIAGE_CUTOUT_CHUNKS,
+            shadow_distance_m: None,
         }
     }
 }
