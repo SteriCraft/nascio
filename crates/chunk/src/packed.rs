@@ -9,7 +9,11 @@
 //! - word 1: colour, `r g b` as sRGB bytes of the linear colour divided by `2^(e/2)` (textured
 //!   faces are tinted up to 20 times brighter than their grey texture), `a` (24–31) the
 //!   linear opacity;
-//! - word 2: texture layer (bits 0–15), [`NO_LAYER`] without texture.
+//! - word 2: texture layer (bits 0–15), [`NO_LAYER`] without texture; the chunk's place in a
+//!   merged mesh ([`merge`]): `dx` (16–18) and `dz` (19–21) in chunk columns, `dy` (22–31) in
+//!   chunk layers, all 0 in the mesh of a single chunk. The position is
+//!   `(x + 32 dx, y + 32 dy, z + 32 dz)`; the texture coordinates follow the position within
+//!   the chunk (a whole number of blocks apart: the same image).
 //!
 //! The texture coordinates are not stored: they follow from the position and the normal
 //! ([`face_uv`]).
@@ -86,7 +90,8 @@ impl Vertex {
         normal_vector(self.normal)
     }
 
-    /// Texture coordinates in blocks ([`face_uv`]).
+    /// Texture coordinates in blocks ([`face_uv`]; the same image whatever the chunk's
+    /// offset in a merged mesh, whole chunks apart).
     pub fn uv(&self) -> [f32; 2] {
         face_uv(self.position, self.normal)
     }
@@ -139,11 +144,49 @@ pub fn encode(v: &Vertex) -> [u32; 3] {
     ]
 }
 
+/// Largest chunk offset of a merged mesh: columns along x and z, layers along y.
+pub const MAX_MERGE_COLUMNS: u32 = 7;
+pub const MAX_MERGE_LAYERS: u32 = 1_023;
+
+/// The chunk offset `(dx, dy, dz)` of a vertex ([`merge`]).
+pub fn offset(w: [u32; 3]) -> [u32; 3] {
+    [w[2] >> 16 & 7, w[2] >> 22 & 1_023, w[2] >> 19 & 7]
+}
+
+/// Merges chunk meshes into one: each part with its chunk offset `(dx, dy, dz)` from the
+/// merged mesh's origin (in chunks, within [`MAX_MERGE_COLUMNS`] and [`MAX_MERGE_LAYERS`]),
+/// written into its vertices; indices shifted, 16-bit when they fit. The parts' order is kept.
+pub fn merge<'a>(parts: impl IntoIterator<Item = ([u32; 3], &'a PackedMesh)>) -> PackedMesh {
+    let mut vertices: Vec<[u32; 3]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for ([dx, dy, dz], m) in parts {
+        assert!(
+            dx <= MAX_MERGE_COLUMNS && dz <= MAX_MERGE_COLUMNS && dy <= MAX_MERGE_LAYERS,
+            "chunk offset ({dx}, {dy}, {dz}) out of a merged mesh"
+        );
+        let base = vertices.len() as u32;
+        let tag = dx << 16 | dz << 19 | dy << 22;
+        vertices.extend(
+            m.vertices
+                .iter()
+                .map(|w| [w[0], w[1], (w[2] & 0xFFFF) | tag]),
+        );
+        indices.extend((0..m.indices.len()).map(|i| base + m.indices.get(i)));
+    }
+    let mut out = PackedMesh {
+        vertices,
+        indices: MeshIndices::U32(indices),
+    };
+    out.finish();
+    out
+}
+
 /// Unpacks one vertex.
 pub fn decode(w: [u32; 3]) -> Vertex {
-    let x = (w[0] & 63) as f32;
-    let z = (w[0] >> 6 & 63) as f32;
-    let y = (w[0] >> 12 & 511) as f32 / 8.0;
+    let [dx, dy, dz] = offset(w).map(|d| (d * 32) as f32);
+    let x = (w[0] & 63) as f32 + dx;
+    let z = (w[0] >> 6 & 63) as f32 + dz;
+    let y = (w[0] >> 12 & 511) as f32 / 8.0 + dy;
     let e = w[0] >> 26 & 15;
     let s = exponent_scale(e);
     let byte = |k: u32| (w[1] >> (8 * k) & 255) as f32 / 255.0;
@@ -281,6 +324,61 @@ impl PackedMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merged_meshes_place_each_chunk() {
+        let v = |x: f32, y: f32, z: f32| Vertex {
+            position: [x, y, z],
+            normal: 2,
+            kind: 0,
+            color: [0.5, 0.25, 0.125, 1.0],
+            layer: 7,
+        };
+        let quad = |x: f32, y: f32, z: f32| {
+            [
+                v(x, y, z),
+                v(x + 1.0, y, z),
+                v(x + 1.0, y, z + 1.0),
+                v(x, y, z + 1.0),
+            ]
+        };
+        let mut a = PackedMesh::default();
+        a.push_quad(quad(0.0, 1.0, 0.0), false);
+        a.finish();
+        let mut b = PackedMesh::default();
+        b.push_quad(quad(31.0, 32.0, 2.0), true);
+        b.finish();
+        let m = merge([([0, 0, 0], &a), ([4, 1_023, 7], &b)]);
+        assert_eq!(m.quad_count(), 2);
+        assert!(matches!(m.indices, MeshIndices::U16(_)));
+        let d = m.decoded();
+        assert_eq!(d[0].position, [0.0, 1.0, 0.0]);
+        assert_eq!(
+            d[4].position,
+            [31.0 + 128.0, 32.0 + 1_023.0 * 32.0, 2.0 + 224.0]
+        );
+        // Same colour, layer and normal as in the chunk's own mesh; texture coordinates a
+        // whole number of blocks apart (the same image).
+        for (k, w) in b.decoded().iter().enumerate() {
+            let got = d[4 + k];
+            assert_eq!(
+                (got.color, got.layer, got.normal),
+                (w.color, w.layer, w.normal)
+            );
+            let (u, t) = (got.uv(), w.uv());
+            assert!((0..2).all(|i| (u[i] - t[i]).fract() == 0.0), "{u:?} {t:?}");
+        }
+        assert_eq!(m.indices.get(6), 4 + b.indices.get(0));
+        // Past 65 535 vertices, 32-bit indices.
+        let mut big = PackedMesh::default();
+        for _ in 0..9_000 {
+            big.push_quad(quad(0.0, 1.0, 0.0), false);
+        }
+        big.finish();
+        let m = merge([([0, 0, 0], &big), ([1, 0, 0], &big)]);
+        assert!(matches!(m.indices, MeshIndices::U32(_)));
+        assert_eq!(m.indices.get(9_000 * 6), 36_000);
+    }
 
     #[test]
     fn srgb_bytes_match_the_reference_conversion() {

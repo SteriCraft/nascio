@@ -78,6 +78,9 @@ pub struct RenderConfig {
     /// m (0: off); in network mode the server's rings decide it. As the server's ring of
     /// cells of 8 by default.
     pub lod_cell8_m: f32,
+    /// Distance beyond which the chunks are drawn by regions of 5 × 5 columns, one merged
+    /// mesh per material (`fly::REGION`), m; 0: never.
+    pub region_from_m: f32,
     /// Shadow distance, m; overrides the client's "Distance des ombres" for the session
     /// (default: the client's).
     pub shadow_distance_m: Option<f32>,
@@ -102,6 +105,10 @@ pub fn lod_starts(distances_m: [f32; 2], fractions: [f32; 2], view_m: f32) -> [f
 /// Default of [`RenderConfig::lod_cell8_m`]: the server's ring of cells of 8.
 pub const DEFAULT_LOD_CELL8_M: f32 = 2_048.0;
 
+/// Default of [`RenderConfig::region_from_m`]: beyond the cut-out foliage, the first level
+/// of detail and the reach of the edits.
+pub const DEFAULT_REGION_FROM_M: f32 = 512.0;
+
 /// Default of [`RenderConfig::foliage_cutout_chunks`] (author's choice).
 pub const DEFAULT_FOLIAGE_CUTOUT_CHUNKS: i32 = 4;
 
@@ -113,6 +120,7 @@ impl Default for RenderConfig {
             lod_distances_m: DEFAULT_LOD_DISTANCES_M,
             lod_view_fractions: DEFAULT_LOD_VIEW_FRACTIONS,
             lod_cell8_m: DEFAULT_LOD_CELL8_M,
+            region_from_m: DEFAULT_REGION_FROM_M,
             shadow_distance_m: None,
         }
     }
@@ -557,6 +565,15 @@ mod tests {
             0xFFFF
         );
         assert!(src.contains("let layer = w.z & 0xFFFFu;"));
+        // The chunk offset of a merged mesh (`packed::merge`): dx, dy, dz in word 2.
+        let mut m = nascio_chunk::packed::PackedMesh::default();
+        m.vertices.push(encode(&base));
+        m.indices = nascio_chunk::packed::MeshIndices::U32(vec![0, 0, 0]);
+        let merged = nascio_chunk::packed::merge([([1, 1, 1], &m)]);
+        assert_eq!(merged.vertices[0][2], 1 << 16 | 1 << 19 | 1 << 22);
+        assert!(src.contains(
+            "vec3<f32>(f32((w.z >> 16u) & 7u), f32((w.z >> 22u) & 1023u), f32((w.z >> 19u) & 7u))"
+        ));
     }
 
     /// The material kinds of the shader are the mesher's (audit F4).

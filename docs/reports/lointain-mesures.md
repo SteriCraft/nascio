@@ -188,3 +188,40 @@ Lecture :
 - **La mémoire du visualiseur baisse de 30 %** (−0,52 Go), celle du miroir de 82 %. Il reste 0,7 Go de socle (Bevy, wgpu, pilote), que le jeu ne contrôle guère, et les maillages.
 - La lecture d'un bloc emballé coûte un décalage et un masque : le chunk bordé se construit 15 à 20 µs plus lentement, environ 5 % du maillage d'un chunk. Si besoin, une lecture par rangées de 32 blocs regagnerait ce temps.
 - Ne garder décodées que les colonnes proches (piste de `roadmap.md`) ne gagnerait plus qu'une centaine de Mo, au prix d'un décodage à chaque remaillage : écarté pour l'instant.
+
+## Étape 3 : regroupement des chunks par région (2026-11-29)
+Au-delà de `[render] region_from_m` (512 m par défaut, 0 : jamais), le visualiseur dessine les chunks par **régions de 5 × 5 colonnes** (160 m ; 5 divise 3 125, une région ne traverse pas la couture) : un maillage fusionné par matière au lieu d'un par chunk. Le décalage de chaque chunk dans la région est écrit dans les 16 bits libres du mot 2 des sommets (`nascio_chunk::packed::merge` ; `packed.wesl` l'ajoute à la position), sans changer la taille des sommets. Une région se fusionne quand ses colonnes sont toutes maillées et toutes entre `region_from_m` et le bord de la vue ; la première fusion reprend les maillages des colonnes (une copie gardée jusque-là), les suivantes remaillent ses colonnes. Un changement d'une de ses colonnes (édition, niveau de détail, niveau envoyé par le serveur) la fusionne à nouveau, l'ancien maillage restant affiché ; une région qui sort de son anneau fait remailler ses colonnes une à une, gardées cachées jusqu'à ce qu'elles soient toutes prêtes. Les colonnes d'une région prennent le niveau de détail du centre de la région, pour qu'elle change de niveau en une seule fusion. Le cycle de vie des régions n'est examiné en entier qu'au changement de colonne de la caméra ; sinon, seules les régions touchées par un résultat ou une demande le sont.
+
+Captures (forêt (6000, 15000), 357 m, vue de 2 048 m, `out/far/`) : avec et sans régions, image identique (0,25 % de pixels différant faiblement en vol local ; en réseau, quelques centaines de pixels, du niveau de détail pris par région).
+
+| Vue de 2 048 m | Sans régions | Avec régions |
+|---|---|---|
+| Entités des chunks, vol local à l'arrêt | 23 042 | 4 980 |
+| Entités des chunks, client connecté | 22 817 | 4 972 |
+| Mémoire du client connecté | 1,26 Go | 1,37 Go |
+
+Banc `bench/profile-forest.toml` (vol local de 20 s en forêt à 2 048 m, 1920×1080) :
+
+| | Avant l'étape | Après |
+|---|---|---|
+| Image, ms (moyenne, p95) | 19,4 ; 20,9 | 20,1 ; 21,9 |
+| CPU du fil principal, ms (moyenne, p95) | 8,9 ; 12,6 | 8,6 ; 15,8 |
+| GPU (passes chronométrées), ms | 9,7 | 10,1 |
+| Entités des chunks (moyenne du vol) | environ 23 000 | 5 159 |
+| Fusions de régions pendant le vol | — | 292 (15 par seconde) |
+
+Temps de fil par image (trace, somme sur les fils), comparé à la section 4 :
+
+| Poste | Étape 0 | Étape 3 |
+|---|---|---|
+| Visibilité de Bevy (héritage, vues, élimination) | 5,9 | 1,5 |
+| Requête des maillages changés | 1,6 | 0,5 |
+| Visibilité pour les ombres | 1,6 | 0,6 |
+| Vérification des matériaux (4) | 2,9 | 1,2 |
+| `stream_chunks` + `column_visibility` (les nôtres) | 2,9 | 4,4 |
+
+Lecture :
+- **Le coût par entité a fondu** : environ 8 ms de fil en moins par image pour les systèmes de Bevy, pour 4,6 fois moins d'entités. Notre gestion des régions en reprend 1,5 ms (résultats, fusions, cycle de vie) ; une première version, qui réexaminait tout à chaque image et calculait les boîtes englobantes des régions sur le fil principal, coûtait 4 ms de plus.
+- **Le temps d'image ne baisse pas** : sur ce portable en 1080p, l'image est limitée par le GPU (le fil de rendu attend 7,6 ms par image la présentation). Le GPU travaille même un peu plus (+0,4 ms) : les boîtes englobantes d'une région (160 m de côté) écartent moins finement ce qui est hors du champ et hors des ombres. Le gain CPU servira sur une machine où le CPU limite, et pour ouvrir la vue à 4 096 m.
+- Le p95 du fil principal monte (12,6 → 15,8 ms) : les images où arrivent des fusions (création des entités et des maillages de 25 colonnes). À lisser si besoin en limitant les fusions reçues par image.
+- **La vue à 4 096 m n'est pas encore ouverte** : l'horizon ne s'ouvre que sur 2 048 m (niveau 0 de 292 cellules), et une colonne n'est montrée que là où il a un trou. Il faut d'abord l'étape 4 (horizon qui suit la distance de vue).

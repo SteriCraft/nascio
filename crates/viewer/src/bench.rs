@@ -133,6 +133,10 @@ struct Row {
     ready: usize,
     missing: usize,
     quads: usize,
+    /// Entities of the chunks and merged regions.
+    entities: usize,
+    /// Region merges received so far.
+    merges: u64,
     horizon_tris: usize,
 }
 
@@ -279,6 +283,8 @@ pub fn record(
                 ready: streamer.ready_columns,
                 missing: streamer.missing,
                 quads: streamer.quads,
+                entities: streamer.entities,
+                merges: streamer.merges,
                 horizon_tris: horizon.triangles,
             });
             if t >= b.path.duration() {
@@ -327,13 +333,13 @@ fn write_results(
         std::fs::create_dir_all(dir)?;
     }
     let mut csv = String::from(
-        "frame,t_s,frame_ms,cpu_ms,render_cpu_ms,gpu_ms,x,y,z,columns_ready,columns_missing,chunk_quads,horizon_triangles\n",
+        "frame,t_s,frame_ms,cpu_ms,render_cpu_ms,gpu_ms,x,y,z,columns_ready,columns_missing,chunk_quads,chunk_entities,horizon_triangles\n",
     );
     for (i, r) in rows.iter().enumerate() {
         let gpu = r.gpu_ms.map_or(String::new(), |g| format!("{g:.3}"));
         writeln!(
             csv,
-            "{i},{:.4},{:.3},{:.3},{:.3},{gpu},{:.1},{:.1},{:.1},{},{},{},{}",
+            "{i},{:.4},{:.3},{:.3},{:.3},{gpu},{:.1},{:.1},{:.1},{},{},{},{},{}",
             r.t,
             r.frame_ms,
             r.cpu_ms,
@@ -344,6 +350,7 @@ fn write_results(
             r.ready,
             r.missing,
             r.quads,
+            r.entities,
             r.horizon_tris
         )?;
     }
@@ -406,6 +413,15 @@ fn write_results(
             percentile(&gpu, 0.99)
         )?;
     }
+    let ents = sorted(&|r| Some(r.entities as f64));
+    writeln!(
+        s,
+        "chunk entities: mean {:.0}  max {:.0}; region merges {}; quads mean {:.0} k",
+        mean(&ents),
+        ents.last().copied().unwrap_or(0.0),
+        rows.last().map_or(0, |r| r.merges) - rows.first().map_or(0, |r| r.merges),
+        rows.iter().map(|r| r.quads as f64).sum::<f64>() / rows.len().max(1) as f64 / 1e3
+    )?;
     let verdict = if percentile(&frame, 0.95) <= 1_000.0 / 60.0 {
         "PASS: p95 frame time within 16.7 ms (60 i/s)"
     } else {

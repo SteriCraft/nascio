@@ -2,7 +2,7 @@
 // `curvature_prepass.wesl`. The layout is the Rust one, checked by a test in the viewer.
 
 struct Unpacked {
-    // Relative to the chunk origin, blocks.
+    // Relative to the mesh origin (the chunk's, or a merged mesh's), blocks.
     position: vec3<f32>,
     normal: vec3<f32>,
     // Material channel (UV0 of the float meshes): kind and texture layer (-1: none).
@@ -25,7 +25,10 @@ fn unpack(w: vec3<u32>) -> Unpacked {
     let x = f32(w.x & 63u);
     let z = f32((w.x >> 6u) & 63u);
     let y = f32((w.x >> 12u) & 511u) / 8.0;
-    o.position = vec3<f32>(x, y, z);
+    // The chunk's place in a merged mesh (0 for a single chunk), in chunks; the texture
+    // coordinates below stay those of the position within the chunk.
+    let chunk = vec3<f32>(f32((w.z >> 16u) & 7u), f32((w.z >> 22u) & 1023u), f32((w.z >> 19u) & 7u));
+    o.position = vec3<f32>(x, y, z) + chunk * 32.0;
     // Normal index 2 · axis + (sign < 0).
     let n = (w.x >> 21u) & 7u;
     let axis = n / 2u;

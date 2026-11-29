@@ -8,6 +8,14 @@
 //!
 //! **Streaming.** Chunk columns within the view distance are generated and meshed on a
 //! dedicated rayon pool, nearest first, then turned into Bevy meshes on the main thread.
+//!
+//! **Regions.** Beyond `region_from_m`, the columns are drawn by regions of
+//! [`REGION`] × [`REGION`] columns: one merged mesh per material instead of one per chunk
+//! (`nascio_chunk::packed::merge`), so that the far view costs a few thousand entities
+//! instead of tens of thousands. A region is merged once its columns are all meshed and
+//! within its ring; a change of one of its columns (an edit, a level of detail, the
+//! server's level) merges it again, the old mesh shown meanwhile. A region leaving the ring
+//! has its columns meshed on their own again, kept hidden until they all are.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::f64::consts::{FRAC_PI_2, TAU};
@@ -88,6 +96,9 @@ pub struct FlySettings {
     pub lod_view_fractions: [f32; 2],
     /// Distance of the cells of 8 blocks, local flight only (`[render] lod_cell8_m`), m.
     pub lod_cell8_m: f32,
+    /// Distance beyond which chunks are drawn by merged regions (`[render] region_from_m`),
+    /// m; 0: never.
+    pub region_from_m: f32,
 }
 
 /// Range of the shadow distance, m (the default is the former fixed value).
@@ -128,6 +139,7 @@ impl Default for FlySettings {
             lod_distances_m: crate::curvature::DEFAULT_LOD_DISTANCES_M,
             lod_view_fractions: crate::curvature::DEFAULT_LOD_VIEW_FRACTIONS,
             lod_cell8_m: crate::curvature::DEFAULT_LOD_CELL8_M,
+            region_from_m: crate::curvature::DEFAULT_REGION_FROM_M,
         }
     }
 }
@@ -295,6 +307,66 @@ impl SharedDeltas {
     }
 }
 
+/// Columns of a region along x and along z. It divides [`CHUNKS_PER_AXIS`]: no region
+/// crosses the seam.
+pub const REGION: i32 = 5;
+const _: () = assert!(CHUNKS_PER_AXIS % REGION == 0);
+
+/// The region of column `key` (wrapped).
+fn region_of(key: (i32, i32)) -> (i32, i32) {
+    (key.0.div_euclid(REGION), key.1.div_euclid(REGION))
+}
+
+/// The columns of region `r`.
+fn region_columns(r: (i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    (0..REGION * REGION).map(move |k| (r.0 * REGION + k % REGION, r.1 * REGION + k / REGION))
+}
+
+/// Meshes of a column, with how they were meshed: `(mode, far, meshes)`.
+type ColumnMeshes = (MeshDetail, bool, Vec<(i32, ChunkMesh)>);
+
+/// A region's merged meshes, the chunk layer of their origin, and each column's mode and
+/// level as merged.
+type Merged = (MeshWithBounds, i32, Vec<((i32, i32), MeshDetail, bool)>);
+
+/// A mesh with the bounds of each material's part, when the worker computed them (decoding
+/// every vertex of a merged region takes milliseconds).
+struct MeshWithBounds {
+    mesh: ChunkMesh,
+    bounds: [Option<bevy::camera::primitives::Aabb>; 3],
+}
+
+impl MeshWithBounds {
+    fn new(mesh: ChunkMesh) -> Self {
+        let bounds = [&mesh.opaque, &mesh.foliage, &mesh.water].map(curvature::chunk_aabb);
+        Self { mesh, bounds }
+    }
+}
+
+/// A merged region from the workers.
+struct RegionResult {
+    region: (i32, i32),
+    request: u64,
+    /// `None`: a column could not be meshed.
+    merged: Option<Merged>,
+}
+
+/// A region drawn as one merged mesh.
+struct Region {
+    entities: Vec<Entity>,
+    quads: usize,
+    shown: bool,
+    /// Merge in flight (request number).
+    building: Option<u64>,
+    /// A column changed since the merge in flight, or since the last one: merge again.
+    dirty: bool,
+    /// Left its ring: its columns are meshed on their own again, the region goes once they
+    /// all are.
+    leaving: bool,
+    /// Frames to wait before merging again after a failure.
+    cooldown: u32,
+}
+
 struct ColumnResult {
     key: (i32, i32),
     /// Request number: only the latest request of a column is kept.
@@ -305,6 +377,8 @@ struct ColumnResult {
     far: bool,
     /// `None`: not meshable yet (network mode: a neighbouring column is missing).
     meshes: Option<Vec<(i32, ChunkMesh)>>,
+    /// A copy of the meshes, made by the worker when asked (the column's region may merge).
+    kept: Option<Arc<Vec<(i32, ChunkMesh)>>>,
 }
 
 enum Slot {
@@ -317,6 +391,15 @@ enum Slot {
         mode: MeshDetail,
         /// Meshed from a far column: the server decides its level, the viewer does not.
         far: bool,
+        /// Its meshes are in its region's merged mesh: no entities of its own.
+        merged: bool,
+        /// Meshed on its own again while its region still draws it: hidden until the region
+        /// goes.
+        held: bool,
+        /// What the horizon (or the range) wants: shown unless held.
+        wanted: bool,
+        /// Its meshes, kept for its region's first merge.
+        kept: Option<Arc<Vec<(i32, ChunkMesh)>>>,
         /// A new mesh is on its way (after an edit): replaces this one when it arrives.
         remesh: Option<u64>,
     },
@@ -354,11 +437,31 @@ pub struct Streamer {
     cutout: i32,
     /// Distances of the levels of detail (cells of 2, 4 and 8), m (0: level off).
     lod: [f32; 3],
+    /// Regions drawn as merged meshes.
+    regions: HashMap<(i32, i32), Region>,
+    region_tx: Sender<RegionResult>,
+    region_rx: Mutex<Receiver<RegionResult>>,
+    regions_in_flight: usize,
+    /// Columns closer than this are never merged (`region_from_m`), columns; `i32::MAX`:
+    /// no regions.
+    pub region_from: i32,
+    /// Entities of the chunks and regions (statistics).
+    pub entities: usize,
+    /// Region merges received (statistics).
+    pub merges: u64,
+    /// The camera changed column, a setting changed or columns went: every column's level
+    /// of detail and every region are looked at again.
+    full_scan: bool,
+    /// Otherwise, only these columns' levels of detail and these regions (results,
+    /// requests, merges waiting).
+    recheck: Vec<(i32, i32)>,
+    touched: BTreeSet<(i32, i32)>,
 }
 
 impl Streamer {
     pub fn new() -> Self {
         let (tx, rx) = channel();
+        let (region_tx, region_rx) = channel();
         Self {
             tx,
             rx: Mutex::new(rx),
@@ -377,6 +480,16 @@ impl Streamer {
             jobs: Arc::default(),
             cutout: 0,
             lod: [0.0; 3],
+            regions: HashMap::new(),
+            region_tx,
+            region_rx: Mutex::new(region_rx),
+            regions_in_flight: 0,
+            region_from: i32::MAX,
+            entities: 0,
+            merges: 0,
+            full_scan: true,
+            recheck: Vec::new(),
+            touched: BTreeSet::new(),
         }
     }
 
@@ -387,6 +500,11 @@ impl Streamer {
                 for &e in entities {
                     commands.entity(e).despawn();
                 }
+            }
+        }
+        for r in self.regions.values() {
+            for &e in &r.entities {
+                commands.entity(e).despawn();
             }
         }
         *self = Self::new();
@@ -437,9 +555,20 @@ impl Streamer {
     /// near a ring does not flip at each step), foliage cut out within the cut-out radius
     /// (none if it is negative).
     fn detail(&self, key: (i32, i32), current: Option<MeshDetail>) -> MeshDetail {
+        // A column of a merged region takes the level of the region's centre: the region
+        // changes level at once instead of column by column (one merge, not five).
+        let region = region_of(key);
+        let at = if self.region_in_ring(region, 1) {
+            (
+                region.0 * REGION + REGION / 2,
+                region.1 * REGION + REGION / 2,
+            )
+        } else {
+            key
+        };
         let (dx, dz) = (
-            delta_chunks(self.center.0, key.0),
-            delta_chunks(self.center.1, key.1),
+            delta_chunks(self.center.0, at.0),
+            delta_chunks(self.center.1, at.1),
         );
         let dist = f64::from(dx * dx + dz * dz).sqrt() * f64::from(CHUNK_SIZE);
         let level = |d: f64| {
@@ -464,6 +593,34 @@ impl Streamer {
             foliage,
             cell: 1 << l,
         }
+    }
+
+    /// Whether region `r` lies in the ring of the merged regions: its columns between
+    /// `region_from - slack` and `radius - 1 + slack` columns from the camera (slack 0 to
+    /// enter, a margin to stay).
+    fn region_in_ring(&self, r: (i32, i32), slack: i32) -> bool {
+        if self.region_from == i32::MAX {
+            return false;
+        }
+        let (inner, outer) = (
+            (self.region_from - 2 * slack).max(0),
+            self.radius - 1 + slack,
+        );
+        // Offsets of the region's first and last columns from the camera column along each
+        // axis (a region never crosses the seam: its offsets follow each other).
+        let span = |c: i32, first: i32| {
+            let d0 = delta_chunks(c, first);
+            let d1 = d0 + REGION - 1;
+            let near = if d0 <= 0 && d1 >= 0 {
+                0
+            } else {
+                d0.abs().min(d1.abs())
+            };
+            (near, d0.abs().max(d1.abs()))
+        };
+        let (nx, fx) = span(self.center.0, r.0 * REGION);
+        let (nz, fz) = span(self.center.1, r.1 * REGION);
+        nx * nx + nz * nz >= inner * inner && fx * fx + fz * fz <= outer * outer
     }
 
     /// How column `key` is meshed now, if it is.
@@ -520,8 +677,62 @@ enum ColumnSource {
     Remote(Remote),
 }
 
-/// Generates and meshes column `key` (with its deltas) on the worker pool; in network mode,
-/// meshes it from the columns the server sent instead (no generation).
+/// Meshes column `key` now (generated with its deltas, or from the server's columns):
+/// `None` while it cannot be (network mode: a neighbouring column is missing).
+fn mesh_column_now(
+    source: &ColumnSource,
+    key: (i32, i32),
+    mode: MeshDetail,
+) -> Option<ColumnMeshes> {
+    let (terrain, deltas, blocks) = match source {
+        ColumnSource::Remote(remote) => {
+            return remote
+                .mesh_column(key, mode)
+                .map(|c| (c.mode, c.far, c.meshes));
+        }
+        ColumnSource::Local(t, d, b) => (t, d, b),
+    };
+    let underground = terrain.config().underground_chunks;
+    let col = ColumnSet::new(terrain, key.0, key.1);
+    let mut tint = terrain.chunk_tint(key.0, key.1);
+    tint.water_depth = col.water_depths();
+    let touched = deltas.touched_ys(key.0, key.1);
+    let ys: BTreeSet<i32> = col
+        .chunk_range(underground)
+        .filter(|&cy| col.may_have_faces(cy))
+        .chain(touched.iter().copied())
+        .collect();
+    // Coarse cells: the chunks no edit reaches are resampled without filling them, as the
+    // server does (the same cells, so the same meshes).
+    let (edited, plain): (Vec<i32>, Vec<i32>) = if mode.cell > 1 {
+        ys.into_iter().partition(|cy| touched.contains(cy))
+    } else {
+        (ys.into_iter().collect(), Vec::new())
+    };
+    let mut meshes: Vec<(i32, ChunkMesh)> = edited
+        .into_iter()
+        .map(|cy| {
+            let mut p = col.padded_chunk(terrain, cy);
+            deltas.apply_padded(ChunkPos::new(key.0, cy, key.1), &mut p);
+            (cy, mesh_chunk_detail(&p, blocks, &tint, mode))
+        })
+        .collect();
+    if mode.cell > 1 {
+        let t = CoarseTint::new(&tint, mode.cell).tint();
+        let coarse = col.coarse_chunks(terrain, plain.iter().copied(), mode.cell);
+        meshes.extend(
+            plain
+                .into_iter()
+                .zip(coarse)
+                .map(|(cy, c)| (cy, c.mesh(blocks, &t))),
+        );
+    }
+    meshes.retain(|(_, m)| !m.is_empty());
+    meshes.sort_unstable_by_key(|m| m.0);
+    Some((mode, false, meshes))
+}
+
+/// Meshes column `key` on the worker pool.
 #[allow(clippy::too_many_arguments)]
 fn spawn_column(
     workers: &Workers,
@@ -532,75 +743,106 @@ fn spawn_column(
     key: (i32, i32),
     request: u64,
     mode: MeshDetail,
+    keep: bool,
 ) {
     submit(
         workers,
         jobs,
         urgent,
         Box::new(move || {
-            let (terrain, deltas, blocks) = match source {
-                ColumnSource::Remote(remote) => {
-                    let (mode, far, meshes) = match remote.mesh_column(key, mode) {
-                        Some(c) => (c.mode, c.far, Some(c.meshes)),
-                        None => (mode, false, None),
-                    };
-                    let _ = tx.send(ColumnResult {
-                        key,
-                        request,
-                        mode,
-                        far,
-                        meshes,
-                    });
-                    return;
-                }
-                ColumnSource::Local(t, d, b) => (t, d, b),
+            let (mode, far, meshes) = match mesh_column_now(&source, key, mode) {
+                Some((m, far, meshes)) => (m, far, Some(meshes)),
+                None => (mode, false, None),
             };
-            let underground = terrain.config().underground_chunks;
-            let col = ColumnSet::new(&terrain, key.0, key.1);
-            let mut tint = terrain.chunk_tint(key.0, key.1);
-            tint.water_depth = col.water_depths();
-            let touched = deltas.touched_ys(key.0, key.1);
-            let ys: BTreeSet<i32> = col
-                .chunk_range(underground)
-                .filter(|&cy| col.may_have_faces(cy))
-                .chain(touched.iter().copied())
-                .collect();
-            // Coarse cells: the chunks no edit reaches are resampled without filling them,
-            // as the server does (the same cells, so the same meshes).
-            let (edited, plain): (Vec<i32>, Vec<i32>) = if mode.cell > 1 {
-                ys.into_iter().partition(|cy| touched.contains(cy))
-            } else {
-                (ys.into_iter().collect(), Vec::new())
-            };
-            let coarse_tint = (mode.cell > 1).then(|| CoarseTint::new(&tint, mode.cell).tint());
-            let mut meshes: Vec<(i32, ChunkMesh)> = edited
-                .into_iter()
-                .map(|cy| {
-                    let mut p = col.padded_chunk(&terrain, cy);
-                    deltas.apply_padded(ChunkPos::new(key.0, cy, key.1), &mut p);
-                    (cy, mesh_chunk_detail(&p, &blocks, &tint, mode))
-                })
-                .collect();
-            if let Some(t) = &coarse_tint {
-                let coarse = col.coarse_chunks(&terrain, plain.iter().copied(), mode.cell);
-                meshes.extend(
-                    plain
-                        .into_iter()
-                        .zip(coarse)
-                        .map(|(cy, c)| (cy, c.mesh(&blocks, t))),
-                );
-            }
-            meshes.retain(|(_, m)| !m.is_empty());
-            meshes.sort_unstable_by_key(|m| m.0);
+            let kept = meshes
+                .as_ref()
+                .filter(|_| keep)
+                .map(|m| Arc::new(m.clone()));
             let _ = tx.send(ColumnResult {
                 key,
                 request,
                 mode,
-                far: false,
-                meshes: Some(meshes),
+                far,
+                meshes,
+                kept,
             });
         }),
     );
+}
+
+/// A column to merge into its region: its key, the mode to mesh it with, and its meshes
+/// when they are already made in that mode (with their level).
+type RegionColumn = (
+    (i32, i32),
+    MeshDetail,
+    Option<(bool, Arc<Vec<(i32, ChunkMesh)>>)>,
+);
+
+/// Meshes the columns of region `region` (or takes the meshes kept) and merges them, on the
+/// worker pool.
+#[allow(clippy::too_many_arguments)]
+fn spawn_region(
+    workers: &Workers,
+    jobs: &Arc<Mutex<Jobs>>,
+    urgent: bool,
+    source: ColumnSource,
+    tx: Sender<RegionResult>,
+    region: (i32, i32),
+    request: u64,
+    columns: Vec<RegionColumn>,
+) {
+    submit(
+        workers,
+        jobs,
+        urgent,
+        Box::new(move || {
+            let merged = merge_region(&source, region, columns);
+            let _ = tx.send(RegionResult {
+                region,
+                request,
+                merged,
+            });
+        }),
+    );
+}
+
+/// The merged meshes of a region's columns (see [`spawn_region`]); `None` when a column
+/// cannot be meshed or the region spans more chunk layers than a merged mesh holds.
+fn merge_region(
+    source: &ColumnSource,
+    region: (i32, i32),
+    columns: Vec<RegionColumn>,
+) -> Option<Merged> {
+    let mut made = Vec::with_capacity(columns.len());
+    let mut modes = Vec::with_capacity(columns.len());
+    for (key, mode, kept) in columns {
+        let (mode, far, meshes) = match kept {
+            Some((far, m)) => (mode, far, m),
+            None => {
+                let (m, far, meshes) = mesh_column_now(source, key, mode)?;
+                (m, far, Arc::new(meshes))
+            }
+        };
+        modes.push((key, mode, far));
+        made.push((key, meshes));
+    }
+    let ys = made.iter().flat_map(|(_, m)| m.iter().map(|c| c.0));
+    let (lo, hi) = ys.fold((i32::MAX, i32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+    let lo = if lo == i32::MAX { 0 } else { lo };
+    if hi != i32::MIN && (hi - lo) as u32 > nascio_chunk::packed::MAX_MERGE_LAYERS {
+        return None;
+    }
+    let parts: Vec<([u32; 3], &ChunkMesh)> = made
+        .iter()
+        .flat_map(|(key, m)| {
+            let (dx, dz) = (
+                (key.0 - region.0 * REGION) as u32,
+                (key.1 - region.1 * REGION) as u32,
+            );
+            m.iter().map(move |(cy, c)| ([dx, (cy - lo) as u32, dz], c))
+        })
+        .collect();
+    Some((MeshWithBounds::new(ChunkMesh::merge(&parts)), lo, modes))
 }
 
 /// Spawns the Bevy entities of a meshed column; returns them and their quad count.
@@ -621,40 +863,72 @@ fn spawn_meshes(
             y: cy * CHUNK_SIZE,
             z: key.1 * CHUNK_SIZE,
         };
-        let t = Transform::from_translation(origin.translation(anchor.x, anchor.y, anchor.z));
-        quads += m.quad_count();
-        for (data, material, water) in [
-            (m.opaque, &materials.opaque, false),
-            (m.foliage, &materials.foliage, false),
-            (m.water, &materials.water, true),
-        ] {
-            if data.is_empty() {
-                continue;
-            }
-            // Bounds deep enough for the display curvature (no recomputation by Bevy).
-            let aabb = curvature::chunk_aabb(&data).unwrap_or_default();
-            let mesh = packed_to_bevy_mesh(data);
-            let h = meshes.add(mesh);
-            let mut e = commands.spawn((
-                Mesh3d(h),
-                MeshMaterial3d(material.clone()),
-                t,
-                anchor,
-                aabb,
-                NoAutoAabb,
-                if shown {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                },
-            ));
-            if water {
-                e.insert(bevy::light::NotShadowCaster);
-            }
-            entities.push(e.id());
-        }
+        quads += spawn_mesh(
+            commands,
+            meshes,
+            materials,
+            origin,
+            anchor,
+            MeshWithBounds {
+                mesh: m,
+                bounds: [None; 3],
+            },
+            shown,
+            &mut entities,
+        );
     }
     (entities, quads)
+}
+
+/// Spawns the entities of one mesh (a chunk's, or a region's merged one) at `anchor`, one per
+/// material; returns its quad count.
+#[allow(clippy::too_many_arguments)]
+fn spawn_mesh(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &TerrainMaterials,
+    origin: &RenderOrigin,
+    anchor: Anchor,
+    m: MeshWithBounds,
+    shown: bool,
+    entities: &mut Vec<Entity>,
+) -> usize {
+    let t = Transform::from_translation(origin.translation(anchor.x, anchor.y, anchor.z));
+    let quads = m.mesh.quad_count();
+    let [b0, b1, b2] = m.bounds;
+    for (data, bounds, material, water) in [
+        (m.mesh.opaque, b0, &materials.opaque, false),
+        (m.mesh.foliage, b1, &materials.foliage, false),
+        (m.mesh.water, b2, &materials.water, true),
+    ] {
+        if data.is_empty() {
+            continue;
+        }
+        // Bounds deep enough for the display curvature (no recomputation by Bevy).
+        let aabb = bounds
+            .or_else(|| curvature::chunk_aabb(&data))
+            .unwrap_or_default();
+        let mesh = packed_to_bevy_mesh(data);
+        let h = meshes.add(mesh);
+        let mut e = commands.spawn((
+            Mesh3d(h),
+            MeshMaterial3d(material.clone()),
+            t,
+            anchor,
+            aabb,
+            NoAutoAabb,
+            if shown {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            },
+        ));
+        if water {
+            e.insert(bevy::light::NotShadowCaster);
+        }
+        entities.push(e.id());
+    }
+    quads
 }
 
 pub fn to_bevy_mesh(m: MeshData) -> Mesh {
@@ -716,6 +990,7 @@ pub fn stream_chunks(
         _ => return,
     };
     let s = &mut *streamer;
+    let before = (s.radius, s.cutout, s.lod, s.region_from);
     s.set_radius((settings.view_distance_m / CHUNK_SIZE as f32).ceil() as i32);
     s.cutout = settings.foliage_cutout_chunks;
     let [l2, l4] = crate::curvature::lod_starts(
@@ -730,22 +1005,35 @@ pub fn stream_chunks(
         settings.lod_cell8_m
     };
     s.lod = [l2, l4, l8];
+    s.region_from = if settings.region_from_m > 0.0 {
+        (settings.region_from_m / CHUNK_SIZE as f32).ceil() as i32
+    } else {
+        i32::MAX
+    };
     let cam_block = cam.pos.block();
     let center = (
         cam_block.x.div_euclid(CHUNK_SIZE),
         cam_block.z.div_euclid(CHUNK_SIZE),
     );
+    if before != (s.radius, s.cutout, s.lod, s.region_from) {
+        s.full_scan = true;
+    }
     if center != s.center {
         s.center = center;
+        s.full_scan = true;
         s.version += 1;
     }
     let keep = s.radius + 2;
 
     // 1. Finished columns (spawned hidden: the horizon decides when they appear); new meshes
-    // of edited columns replace the old ones.
+    // of edited columns replace the old ones. A column of a region still drawn stays hidden
+    // (held) until the region goes; one in the ring of the regions keeps its meshes for the
+    // region's first merge.
     let results: Vec<ColumnResult> = s.rx.lock().expect("channel").try_iter().collect();
     for r in results {
         s.in_flight -= 1;
+        s.recheck.push(r.key);
+        s.touched.insert(region_of(r.key));
         let in_range = s.within(r.key, keep);
         let Some(column_meshes) = r.meshes else {
             // Not meshable yet: a pending column is asked again later; a shown one keeps its
@@ -759,12 +1047,18 @@ pub fn stream_chunks(
             }
             continue;
         };
+        let region = region_of(r.key);
+        let region_drawn = s
+            .regions
+            .get(&region)
+            .is_some_and(|g| !g.entities.is_empty());
         match s.slots.get_mut(&r.key) {
             Some(Slot::Pending(q)) if *q == r.request => {
                 if !in_range {
                     s.slots.remove(&r.key);
                     continue;
                 }
+                let kept = r.kept;
                 let (entities, quads) = spawn_meshes(
                     &mut commands,
                     &mut meshes,
@@ -784,6 +1078,10 @@ pub fn stream_chunks(
                         shown: false,
                         mode: r.mode,
                         far: r.far,
+                        merged: false,
+                        held: region_drawn,
+                        wanted: false,
+                        kept,
                         remesh: None,
                     },
                 );
@@ -794,10 +1092,21 @@ pub fn stream_chunks(
                 shown,
                 mode,
                 far,
+                merged,
+                held,
+                kept,
                 remesh,
+                ..
             }) if *remesh == Some(r.request) => {
                 for &e in entities.iter() {
                     commands.entity(e).despawn();
+                }
+                *kept = r.kept;
+                // Meshed on its own again (its region leaving): hidden while the region shows.
+                if *merged {
+                    *merged = false;
+                    *held = region_drawn;
+                    *shown = false;
                 }
                 let (new, n) = spawn_meshes(
                     &mut commands,
@@ -806,7 +1115,7 @@ pub fn stream_chunks(
                     &origin,
                     r.key,
                     column_meshes,
-                    *shown,
+                    *shown && !*held,
                 );
                 s.quads = s.quads - *quads + n;
                 *entities = new;
@@ -819,22 +1128,122 @@ pub fn stream_chunks(
         }
     }
 
-    // Columns that crossed the cut-out radius: mesh their foliage the other way.
-    let crossed: Vec<(i32, i32)> = s
-        .slots
-        .iter()
-        .filter(|&(&k, slot)| match slot {
-            Slot::Ready {
-                mode, remesh, far, ..
-            } => !*far && remesh.is_none() && *mode != s.detail(k, Some(*mode)),
-            Slot::Pending(_) => false,
-        })
-        .map(|(&k, _)| k)
-        .collect();
+    // Merged regions: replace the region's mesh (or the columns' own meshes).
+    let merged: Vec<RegionResult> = s.region_rx.lock().expect("channel").try_iter().collect();
+    let full = std::mem::take(&mut s.full_scan);
+    for r in merged {
+        s.regions_in_flight -= 1;
+        s.touched.insert(r.region);
+        s.merges += 1;
+        let busy = r.merged.as_ref().is_some_and(|(_, _, cols)| {
+            cols.iter()
+                .any(|(k, ..)| !matches!(s.slots.get(k), Some(Slot::Ready { remesh: None, .. })))
+        });
+        let Some(g) = s.regions.get_mut(&r.region) else {
+            continue;
+        };
+        if g.building != Some(r.request) {
+            continue;
+        }
+        g.building = None;
+        if g.leaving {
+            continue; // going: this mesh is not needed
+        }
+        // A column being meshed again would come back over the region: merge again later.
+        if busy {
+            g.dirty = true;
+            continue;
+        }
+        let Some((mesh, base, columns)) = r.merged else {
+            g.cooldown = 120;
+            if g.entities.is_empty() {
+                s.regions.remove(&r.region);
+            }
+            continue;
+        };
+        let shown = g.shown;
+        for &e in &g.entities {
+            commands.entity(e).despawn();
+        }
+        let mut entities = Vec::new();
+        let anchor = Anchor {
+            x: r.region.0 * REGION * CHUNK_SIZE,
+            y: base * CHUNK_SIZE,
+            z: r.region.1 * REGION * CHUNK_SIZE,
+        };
+        let n = spawn_mesh(
+            &mut commands,
+            &mut meshes,
+            &materials,
+            &origin,
+            anchor,
+            mesh,
+            shown,
+            &mut entities,
+        );
+        let old = std::mem::replace(&mut g.quads, n);
+        g.entities = entities;
+        s.quads = s.quads - old + n;
+        // The columns' own meshes go: the region draws them.
+        for (key, m, f) in columns {
+            if let Some(Slot::Ready {
+                entities,
+                quads,
+                mode,
+                far,
+                merged,
+                held,
+                kept,
+                ..
+            }) = s.slots.get_mut(&key)
+            {
+                for &e in entities.iter() {
+                    commands.entity(e).despawn();
+                }
+                entities.clear();
+                s.quads -= *quads;
+                *quads = 0;
+                (*mode, *far, *merged, *held, *kept) = (m, f, true, false, None);
+            }
+        }
+    }
+
+    // Columns that crossed the cut-out radius or a level of detail: mesh them again (a
+    // merged one, once its region is not being merged).
+    let recheck = std::mem::take(&mut s.recheck);
+    let crossed: Vec<(i32, i32)> = {
+        let keys: Box<dyn Iterator<Item = (i32, i32)>> = if full {
+            Box::new(s.slots.keys().copied())
+        } else {
+            Box::new(recheck.into_iter())
+        };
+        keys.filter_map(|k| Some((k, s.slots.get(&k)?)))
+            .filter(|&(k, slot)| match slot {
+                Slot::Ready {
+                    mode,
+                    remesh,
+                    far,
+                    merged,
+                    ..
+                } => {
+                    !*far
+                        && remesh.is_none()
+                        && *mode != s.detail(k, Some(*mode))
+                        && !(*merged
+                            && s.regions
+                                .get(&region_of(k))
+                                .is_some_and(|g| g.dirty || g.building.is_some()))
+                }
+                Slot::Pending(_) => false,
+            })
+            .map(|(k, _)| k)
+            .collect()
+    };
     s.remesh.extend(crossed);
 
     // Edited columns first (their own queue), then the others: request a new mesh (a pending
-    // request is superseded).
+    // request is superseded). A column drawn by its region merges the region again instead;
+    // a region being merged for the first time is merged again after the column.
     let urgent: BTreeSet<(i32, i32)> = std::mem::take(&mut s.urgent).into_iter().collect();
     let normal: BTreeSet<(i32, i32)> = std::mem::take(&mut s.remesh)
         .into_iter()
@@ -845,16 +1254,35 @@ pub fn stream_chunks(
         .into_iter()
         .map(|k| (k, true))
         .chain(normal.into_iter().map(|k| (k, false)));
+    let mut urgent_regions = BTreeSet::new();
     for (key, first) in remeshes {
+        let region = region_of(key);
+        s.touched.insert(region);
+        let merged = matches!(s.slots.get(&key), Some(Slot::Ready { merged: true, .. }));
+        if let Some(g) = s.regions.get_mut(&region)
+            && !g.leaving
+        {
+            g.dirty = true;
+            if first {
+                urgent_regions.insert(region);
+            }
+            if merged {
+                continue;
+            }
+        }
         s.requests += 1;
         let request = s.requests;
         let mode = s.detail(key, s.current_detail(key));
         match s.slots.get_mut(&key) {
             Some(Slot::Pending(q)) => *q = request,
-            Some(Slot::Ready { remesh, .. }) => *remesh = Some(request),
+            Some(Slot::Ready { remesh, kept, .. }) => {
+                *remesh = Some(request);
+                *kept = None;
+            }
             None => continue,
         }
         s.in_flight += 1;
+        let keep = s.region_in_ring(region, 1);
         spawn_column(
             &workers,
             &jobs,
@@ -864,8 +1292,21 @@ pub fn stream_chunks(
             key,
             request,
             mode,
+            keep,
         );
     }
+
+    // Regions: those that left the range go, those that left their ring leave, the dirty
+    // ones merge again, and the regions of the ring whose columns are all meshed merge.
+    regions_step(
+        s,
+        &mut commands,
+        &workers,
+        &source,
+        &urgent_regions,
+        keep,
+        full,
+    );
 
     // 2. Forget pending columns that left the range (their results will be discarded).
     let center_now = s.center;
@@ -904,6 +1345,7 @@ pub fn stream_chunks(
                     let request = s.requests;
                     s.slots.insert(key, Slot::Pending(request));
                     let mode = s.detail(key, None);
+                    let keep = s.region_in_ring(region_of(key), 1);
                     spawn_column(
                         &workers,
                         &jobs,
@@ -913,6 +1355,7 @@ pub fn stream_chunks(
                         key,
                         request,
                         mode,
+                        keep,
                     );
                 }
             }
@@ -920,6 +1363,212 @@ pub fn stream_chunks(
     }
     s.missing = missing;
     s.ready_columns = ready;
+}
+
+/// The life of the merged regions, each frame (see the module).
+fn regions_step(
+    s: &mut Streamer,
+    commands: &mut Commands,
+    workers: &Workers,
+    source: &ColumnSource,
+    urgent: &BTreeSet<(i32, i32)>,
+    keep: i32,
+    full: bool,
+) {
+    let jobs = s.jobs.clone();
+    // Every region and every region of a column on its own after a move or a change of the
+    // settings; else only the regions touched since the last frame.
+    let touched = std::mem::take(&mut s.touched);
+    let looked: BTreeSet<(i32, i32)> = if full {
+        s.regions
+            .keys()
+            .copied()
+            .chain(
+                s.slots
+                    .iter()
+                    .filter(|(_, slot)| {
+                        matches!(
+                            slot,
+                            Slot::Ready {
+                                merged: false,
+                                held: false,
+                                ..
+                            }
+                        )
+                    })
+                    .map(|(&k, _)| region_of(k)),
+            )
+            .collect()
+    } else {
+        touched
+    };
+    let mut candidates = Vec::new();
+    for r in looked {
+        if !s.regions.contains_key(&r) {
+            candidates.push(r);
+            continue;
+        }
+        let near = region_columns(r).any(|k| s.within(k, keep));
+        let complete = region_columns(r)
+            .all(|k| matches!(s.slots.get(&k), Some(Slot::Ready { .. })) || !s.within(k, s.radius));
+        let in_ring = s.region_in_ring(r, 1);
+        let g = s.regions.get_mut(&r).expect("region");
+        g.cooldown = g.cooldown.saturating_sub(1);
+        // Out of range (a jump), or a column of it gone: the region goes, and its merged
+        // columns are meshed again on their own.
+        if !near || (!complete && !g.leaving) {
+            let g = s.regions.remove(&r).expect("region");
+            for &e in &g.entities {
+                commands.entity(e).despawn();
+            }
+            s.quads -= g.quads;
+            for k in region_columns(r) {
+                if let Some(Slot::Ready { merged: true, .. }) = s.slots.get(&k) {
+                    s.slots.remove(&k);
+                } else if let Some(Slot::Ready { held, .. }) = s.slots.get_mut(&k) {
+                    *held = false;
+                }
+            }
+            s.version += 1;
+            continue;
+        }
+        if !g.leaving && !in_ring {
+            if g.entities.is_empty() {
+                // Never drawn: nothing to take back.
+                s.regions.remove(&r);
+                continue;
+            }
+            g.leaving = true;
+            // Its columns in range, meshed on their own again; the others drop their mesh.
+            for k in region_columns(r) {
+                let wanted = s.within(k, s.radius);
+                let mode = s.detail(k, s.current_detail(k));
+                let Some(Slot::Ready { merged, remesh, .. }) = s.slots.get_mut(&k) else {
+                    continue;
+                };
+                if !*merged {
+                    continue;
+                }
+                if !wanted {
+                    *merged = false;
+                    continue;
+                }
+                s.requests += 1;
+                *remesh = Some(s.requests);
+                s.in_flight += 1;
+                spawn_column(
+                    workers,
+                    &jobs,
+                    false,
+                    source.clone(),
+                    s.tx.clone(),
+                    k,
+                    s.requests,
+                    mode,
+                    false,
+                );
+            }
+        }
+        let g = s.regions.get_mut(&r).expect("region");
+        if g.leaving {
+            // Gone once its columns all draw themselves again.
+            let back = region_columns(r)
+                .all(|k| !matches!(s.slots.get(&k), Some(Slot::Ready { merged: true, .. })));
+            if back && g.building.is_none() {
+                let g = s.regions.remove(&r).expect("region");
+                for &e in &g.entities {
+                    commands.entity(e).despawn();
+                }
+                s.quads -= g.quads;
+                for k in region_columns(r) {
+                    if let Some(Slot::Ready { held, .. }) = s.slots.get_mut(&k) {
+                        *held = false;
+                    }
+                }
+            }
+            continue;
+        }
+        if g.dirty && g.building.is_none() {
+            if g.cooldown == 0 {
+                launch_region(s, workers, source, r, urgent.contains(&r));
+            }
+            // Not launched (busy columns, workers, cooldown): look again next frame.
+            if s.regions.get(&r).is_some_and(|g| g.dirty) {
+                s.touched.insert(r);
+            }
+        }
+    }
+    // New regions: in the ring, every column meshed and not being meshed again.
+    for r in candidates {
+        if s.regions_in_flight >= workers.threads {
+            s.touched.insert(r);
+            continue;
+        }
+        if s.region_in_ring(r, 0) {
+            s.regions.insert(
+                r,
+                Region {
+                    entities: Vec::new(),
+                    quads: 0,
+                    shown: false,
+                    building: None,
+                    dirty: true,
+                    leaving: false,
+                    cooldown: 0,
+                },
+            );
+            launch_region(s, workers, source, r, false);
+        }
+    }
+}
+
+/// Merges region `r` on the workers, when its columns are all meshed and none is being
+/// meshed again (else it stays dirty and is tried at the next frame).
+fn launch_region(
+    s: &mut Streamer,
+    workers: &Workers,
+    source: &ColumnSource,
+    r: (i32, i32),
+    urgent: bool,
+) {
+    if s.regions_in_flight >= workers.threads {
+        return;
+    }
+    let mut columns = Vec::with_capacity((REGION * REGION) as usize);
+    for k in region_columns(r) {
+        let want = s.detail(k, s.current_detail(k));
+        let Some(Slot::Ready {
+            mode,
+            far,
+            remesh: None,
+            kept,
+            ..
+        }) = s.slots.get(&k)
+        else {
+            return;
+        };
+        let kept = kept
+            .as_ref()
+            .filter(|_| *mode == want || *far)
+            .map(|m| (*far, m.clone()));
+        columns.push((k, if kept.is_some() { *mode } else { want }, kept));
+    }
+    s.requests += 1;
+    let request = s.requests;
+    let g = s.regions.get_mut(&r).expect("region");
+    g.building = Some(request);
+    g.dirty = false;
+    s.regions_in_flight += 1;
+    spawn_region(
+        workers,
+        &s.jobs.clone(),
+        urgent,
+        source.clone(),
+        s.region_tx.clone(),
+        r,
+        request,
+        columns,
+    );
 }
 
 /// Shows the columns the horizon has a hole for (or, without horizon, those in range) and
@@ -944,13 +1593,15 @@ pub fn column_visibility(
             entities,
             quads,
             shown,
+            held,
+            wanted,
             ..
         } = slot
         else {
             return true;
         };
         let holed = use_horizon && horizon.has_hole(key);
-        let want = if use_horizon {
+        *wanted = if use_horizon {
             holed
         } else {
             within(key, radius)
@@ -962,6 +1613,8 @@ pub fn column_visibility(
             }
             return false;
         }
+        // Held: its region still draws it.
+        let want = *wanted && !*held;
         if want != *shown {
             *shown = want;
             for &e in entities.iter() {
@@ -976,9 +1629,37 @@ pub fn column_visibility(
         }
         true
     });
+    // A region shows when one of its columns is wanted (the ring keeps it within the view).
+    let mut entities = s
+        .slots
+        .values()
+        .map(|slot| match slot {
+            Slot::Ready { entities, .. } => entities.len(),
+            Slot::Pending(_) => 0,
+        })
+        .sum::<usize>();
+    for (&r, g) in s.regions.iter_mut() {
+        entities += g.entities.len();
+        let want = region_columns(r)
+            .any(|k| matches!(s.slots.get(&k), Some(Slot::Ready { wanted: true, .. })));
+        if want != g.shown {
+            g.shown = want;
+            for &e in &g.entities {
+                if let Ok(mut v) = vis.get_mut(e) {
+                    *v = if want {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    };
+                }
+            }
+        }
+    }
+    s.entities = entities;
     if removed > 0 {
         s.quads -= removed;
         s.version += 1;
+        s.full_scan = true;
     }
 }
 
@@ -1519,5 +2200,68 @@ pub fn reset_visibility(mut streamer: ResMut<Streamer>) {
         if let Slot::Ready { shown, .. } = slot {
             *shown = false;
         }
+    }
+    for g in streamer.regions.values_mut() {
+        g.shown = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regions tile the torus without crossing the seam.
+    #[test]
+    fn regions_tile_the_torus() {
+        let mut seen = std::collections::HashSet::new();
+        for r in [(0, 0), (CHUNKS_PER_AXIS / REGION - 1, 0), (7, 300)] {
+            for k in region_columns(r) {
+                assert_eq!(region_of(k), r);
+                assert!((0..CHUNKS_PER_AXIS).contains(&k.0) && (0..CHUNKS_PER_AXIS).contains(&k.1));
+                assert!(seen.insert(k));
+            }
+        }
+        assert_eq!(seen.len(), 3 * 25);
+    }
+
+    /// The ring test by the region's extreme offsets equals the test of each column, the
+    /// camera on both sides of the seam.
+    #[test]
+    fn the_ring_test_matches_every_column() {
+        let mut s = Streamer::new();
+        s.region_from = 16;
+        s.radius = 64;
+        let n = CHUNKS_PER_AXIS;
+        for center in [(0, 0), (n - 1, 3), (40, n - 2), (1_500, 1_500)] {
+            s.center = center;
+            let mut inside = 0;
+            for rz in -16..16 {
+                for rx in -16..16 {
+                    let r = (
+                        (center.0 / REGION + rx).rem_euclid(n / REGION),
+                        (center.1 / REGION + rz).rem_euclid(n / REGION),
+                    );
+                    for slack in [0, 1] {
+                        let (inner, outer) =
+                            ((s.region_from - 2 * slack).max(0), s.radius - 1 + slack);
+                        let brute = region_columns(r).all(|k| {
+                            let (dx, dz) =
+                                (delta_chunks(center.0, k.0), delta_chunks(center.1, k.1));
+                            let d2 = dx * dx + dz * dz;
+                            d2 >= inner * inner && d2 <= outer * outer
+                        });
+                        assert_eq!(
+                            s.region_in_ring(r, slack),
+                            brute,
+                            "{center:?} {r:?} {slack}"
+                        );
+                        inside += usize::from(brute);
+                    }
+                }
+            }
+            assert!(inside > 100, "{inside}");
+        }
+        s.region_from = i32::MAX;
+        assert!(!s.region_in_ring((0, 0), 0));
     }
 }

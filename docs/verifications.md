@@ -22,5 +22,12 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Creuser et marcher** : creuser un puits de quelques chunks de profondeur et marcher dans les galeries. Attendu : collisions et affichage comme avant.
 - [ ] **Mémoire** : F3 n'affiche pas la mémoire ; avec le moniteur système, le client à 2 048 m en forêt doit tenir vers 1,2 Go (1,75 Go avant).
 
+## Régions regroupées (étape 3, 2026-11-29)
+- [ ] **Vol au-delà de 512 m** : voler quelques kilomètres en vol local (`--fly`) puis connecté, vue de 2 048 m. Attendu : aucun trou, aucun carré de 160 m qui disparaît ou s'affiche en double (le regroupement et le dégroupement doivent être invisibles) ; au plus un changement de détail par carré de 160 m d'un coup, au passage d'un niveau de détail.
+- [ ] **Bord de la vue** : regarder le bord des chunks contre l'horizon en avançant. Attendu : pas de trou ni de superposition plus marqués qu'avant.
+- [ ] **Édition lointaine** : avec un second client à plus de 512 m d'un mur construit, le mur apparaît chez l'observateur (sa région est fusionnée à nouveau), sans trou passager.
+- [ ] **Téléportation** : se téléporter loin, puis revenir. Attendu : le lointain se recharge proprement, rien ne reste en l'air.
+- [ ] **Désactivation** : avec un fichier `--render-config` contenant `[render]` et `region_from_m = 0.0`, même image qu'avec les régions.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

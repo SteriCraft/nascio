@@ -116,6 +116,19 @@ impl ChunkMesh {
     pub fn quad_count(&self) -> usize {
         self.opaque.quad_count() + self.foliage.quad_count() + self.water.quad_count()
     }
+
+    /// Merges chunk meshes, each with its chunk offset ([`crate::packed::merge`]), material
+    /// by material.
+    pub fn merge(parts: &[([u32; 3], &ChunkMesh)]) -> ChunkMesh {
+        let pick = |f: fn(&ChunkMesh) -> &PackedMesh| {
+            crate::packed::merge(parts.iter().map(|(o, m)| (*o, f(m))))
+        };
+        ChunkMesh {
+            opaque: pick(|m| &m.opaque),
+            foliage: pick(|m| &m.foliage),
+            water: pick(|m| &m.water),
+        }
+    }
 }
 
 /// Face drawn on `block` when its neighbour across the face is `neighbour` (`Some(water)`):

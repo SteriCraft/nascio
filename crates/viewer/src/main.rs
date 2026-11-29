@@ -273,6 +273,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         settings.lod_distances_m = render_cfg.lod_distances_m;
         settings.lod_view_fractions = render_cfg.lod_view_fractions;
         settings.lod_cell8_m = render_cfg.lod_cell8_m;
+        settings.region_from_m = render_cfg.region_from_m;
         if let Some(d) = render_cfg.shadow_distance_m {
             settings.shadow_distance_m = d.clamp(fly::SHADOW_MIN, fly::SHADOW_MAX);
         }
@@ -478,7 +479,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     if let Some(file) = bench_file {
         let opt = |v: Option<f64>| v.map_or_else(|| "real".to_owned(), |v| format!("{v}"));
         let settings = format!(
-            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m, lod {:?} m or {:?} of the view, cells of 8 from {} m",
+            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m, lod {:?} m or {:?} of the view, cells of 8 from {} m, regions from {} m",
             args.view_distance.unwrap_or(fly::VIEW_MAX),
             opt(args.hour),
             opt(args.day),
@@ -491,6 +492,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             render_cfg.lod_distances_m,
             render_cfg.lod_view_fractions,
             render_cfg.lod_cell8_m,
+            render_cfg.region_from_m,
         );
         app.insert_resource(bench::Bench::new(file, args.bench_out.clone(), settings))
             .add_systems(
@@ -824,10 +826,11 @@ fn auto_screenshot(
                 })
                 .unwrap_or_else(|| "?".to_owned());
             bevy::log::info!(
-                "screenshot: {} columns ready, {} missing, {} k quads, resident memory {rss}",
+                "screenshot: {} columns ready, {} missing, {} k quads, {} entities, resident memory {rss}",
                 streamer.ready_columns,
                 streamer.missing,
-                streamer.quads / 1000
+                streamer.quads / 1000,
+                streamer.entities
             );
             commands
                 .spawn(Screenshot::primary_window())
