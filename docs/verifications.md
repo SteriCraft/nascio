@@ -29,5 +29,11 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Téléportation** : se téléporter loin, puis revenir. Attendu : le lointain se recharge proprement, rien ne reste en l'air.
 - [ ] **Désactivation** : avec un fichier `--render-config` contenant `[render]` et `region_from_m = 0.0`, même image qu'avec les régions.
 
+## Horizon et vue de 4 096 m (étape 4, 2026-11-29)
+- [ ] **Vue de 4 096 m connectée** : régler « Distance de vue » au maximum (4 096 m). Attendu : l'horizon se reconstruit (bref changement), puis le lointain arrive jusqu'à 4 km en moins d'une minute, sans trou entre les chunks et l'horizon.
+- [ ] **Passage du seuil de 2 048 m** : faire glisser la distance de vue de part et d'autre de 2 048 m. Attendu : l'horizon change de pas (16 → 32 m au premier niveau) sans rester vide ni laisser de trou.
+- [ ] **Raccord horizon–chunks à 4 km** : en hauteur (300 à 500 m), regarder le bord des chunks. Attendu : pas de marche ni de fente plus visible qu'à 2 km.
+- [ ] **Fluidité** : voler une minute à 4 096 m connecté et noter le temps d'image (F3), à comparer avec 2 048 m.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

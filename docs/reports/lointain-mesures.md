@@ -225,3 +225,40 @@ Lecture :
 - **Le temps d'image ne baisse pas** : sur ce portable en 1080p, l'image est limitée par le GPU (le fil de rendu attend 7,6 ms par image la présentation). Le GPU travaille même un peu plus (+0,4 ms) : les boîtes englobantes d'une région (160 m de côté) écartent moins finement ce qui est hors du champ et hors des ombres. Le gain CPU servira sur une machine où le CPU limite, et pour ouvrir la vue à 4 096 m.
 - Le p95 du fil principal monte (12,6 → 15,8 ms) : les images où arrivent des fusions (création des entités et des maillages de 25 colonnes). À lisser si besoin en limitant les fusions reçues par image.
 - **La vue à 4 096 m n'est pas encore ouverte** : l'horizon ne s'ouvre que sur 2 048 m (niveau 0 de 292 cellules), et une colonne n'est montrée que là où il a un trou. Il faut d'abord l'étape 4 (horizon qui suit la distance de vue).
+
+## Étape 4 : l'horizon suit la distance de vue, vue de 4 096 m (2026-11-29)
+L'horizon garde 292 cellules par niveau et son niveau le plus grossier (256 m, environ 37 km de portée), mais son premier niveau suit la distance de vue (`HorizonConfig::for_view`) : cellules de 16 m jusqu'à 2 048 m de vue (5 niveaux, le niveau 0 couvre 2 048 m), de 32 m au-delà (4 niveaux, le niveau 0 couvre 4 128 m). Il se reconstruit quand la distance de vue franchit ce seuil. La vue maximale passe à 4 096 m (`VIEW_MAX`), le rayon du serveur par défaut à 4 160 m (`chunk_radius_m`) ; l'anneau en cellules de 8 m (étape 1) sert enfin.
+
+Trois coûts qui croissaient avec le nombre de colonnes sont corrigés au passage :
+- le visualiseur ne gardait que 2 maillages de colonne en attente par fil : à 4 096 m, le remplissage plafonnait vers 360 colonnes par seconde (8 par fil désormais) ;
+- `column_visibility` et la recherche des colonnes manquantes parcouraient toutes les colonnes à chaque image : elles ne le font plus qu'après un changement (colonne de la caméra, trou de l'horizon, colonnes parties), sinon seulement pour les colonnes touchées ;
+- le trou de l'horizon (85 000 colonnes du niveau 0 testées une à une, jusqu'à 10 fois par seconde) se construit à partir des colonnes prêtes.
+
+Client connecté, forêt (6000, 15000), 357 m :
+
+| Vue | Colonnes | Quads | Entités | Mémoire | Arrivée complète |
+|---|---|---|---|---|---|
+| 2 048 m | 12 853 | 6,5 M | 4 972 | 1,32 Go | 27 s |
+| 4 096 m | 51 433 | 12,2 M | 8 814 | 1,39 Go | 43 s à froid, 33 s serveur chaud |
+
+Serveur, disque de 4 160 m : 3 209 colonnes complètes et 48 224 lointaines, 22 Mo envoyés ; 226 s de fil pour construire les colonnes lointaines (4,7 ms chacune), ce qui limite l'arrivée à froid.
+
+Banc en vol local (`bench/profile-forest.toml` et `profile-forest-4096.toml`, 20 s, 1920×1080) :
+
+| | 2 048 m | 4 096 m, avant les corrections | 4 096 m |
+|---|---|---|---|
+| Image, ms (moyenne, p95) | 21,5 ; 24,2 | 35,7 ; 39,8 | 35,3 ; 39,3 |
+| CPU du fil principal, ms (moyenne, p95) | 7,2 ; 15,6 | 27,4 ; 43,0 | 18,3 ; 37,2 |
+| GPU, ms | 10,7 | 15,4 | 15,2 |
+| Quads | 8,0 M | 23,1 M | 23,1 M |
+| Entités | 5 164 | 9 771 | 9 544 |
+
+Lecture :
+- **La vue de 4 096 m fonctionne** en réseau : tout le disque arrive en une quarantaine de secondes à froid, pour 70 Mo de mémoire de plus qu'à 2 048 m. L'image est continue jusqu'à l'horizon (`out/far/remote-4096.png`).
+- **À 4 096 m en vol local, l'image coûte 35 ms** (28 i/s) sur le portable : 23 M de quads (le vol local maille en cellules de 2 et de 4 m jusqu'à 2 730 m), et le fil de rendu attend le GPU. En réseau, les cellules de 8 m au-delà de 2 048 m divisent les quads par deux. Les pistes qui restent : moins de quads au loin (cellules de 16 m au-delà d'une distance), tracé indirect multiple (étape 8), ombres limitées à leur distance dès l'extraction.
+- Les pointes du fil principal (p95 37 ms à 4 096 m) viennent des passages complets sur 51 000 colonnes à chaque changement de colonne de la caméra (niveaux de détail, régions, visibilité).
+
+### Proposition de modification de la spec (à valider par l'auteur)
+- **§7**, distance de vue : « réglable de 128 à **4 096** m, 512 m au premier lancement ».
+- **§7**, horizon, 1ᵉʳ sous-point : « le niveau L échantillonne la grille fixe de pas 16·2^(L + p) m, où le premier niveau p vaut 0 jusqu'à 2 048 m de vue et 1 au-delà (le niveau 0 couvre la distance de vue ; le niveau le plus grossier reste de 256 m) ».
+- **§8.3** : « borné par `chunk_radius_m` (**4 160** m par défaut) ».

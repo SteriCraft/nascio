@@ -316,8 +316,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         None => None,
     };
 
-    let horizon_cfg = horizon::HorizonConfig::default();
+    let horizon_cfg = horizon::HorizonConfig::for_view(settings.view_distance_m);
     horizon::check_layout(&horizon_cfg);
+    horizon::check_layout(&horizon::HorizonConfig::for_view(fly::VIEW_MAX));
 
     let mut window = Window {
         title: match &args.connect {

@@ -1,0 +1,18 @@
+# 20 s of low flight over the forest at 4 096 m (as profile-forest.toml; the far view opened at step 4 of the far view, `docs/reports/lointain-mesures.md`).
+view_distance_m = 4096.0
+hour = 10.0
+day = 80.0
+clouds = 0.0
+
+[[waypoint]]
+x = 58200.0
+z = 38600.0
+agl = 30.0
+pitch = -12.0
+
+[[waypoint]]
+x = 58800.0
+z = 38600.0
+agl = 30.0
+speed = 30.0
+pitch = -12.0

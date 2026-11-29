@@ -34,7 +34,7 @@ pub const RADIUS_MIN_M: f64 = 5_000.0;
 pub const RADIUS_MAX_M: f64 = 500_000.0;
 /// Largest horizontal distance between the camera and a vertex of a shown chunk, m (maximum
 /// view distance, plus a chunk diagonal and the camera's offset within its column).
-const CHUNK_REACH_M: f64 = 2_200.0;
+const CHUNK_REACH_M: f64 = 4_200.0;
 /// Extra depth given to chunk bounds so lowered chunks are not culled, m.
 pub const CHUNK_AABB_DROP: f32 = drop_at(RADIUS_MIN_M, CHUNK_REACH_M) as f32;
 

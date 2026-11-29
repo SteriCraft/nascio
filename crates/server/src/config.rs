@@ -131,7 +131,7 @@ impl Default for ServerConfig {
             bind: "127.0.0.1:7777".parse().expect("address"),
             tick_hz: 20,
             fsync_interval_ms: 50,
-            chunk_radius_m: 2_112,
+            chunk_radius_m: 4_160,
             forget_margin_m: 64,
             client_budget_bytes_per_s: 1 << 20,
             entity_radius_m: 256.0,

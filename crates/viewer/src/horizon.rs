@@ -1,6 +1,9 @@
 //! Horizon: nested height-mesh levels beyond the chunks (spec §7).
 //!
-//! Level `L` is a grid of `cells × cells` quads of `base_spacing · 2^L` metres. All levels share
+//! Level `L` is a grid of `cells × cells` quads of `base_spacing · 2^(first_level + L)` metres,
+//! the first level chosen so that level 0 covers the view distance ([`HorizonConfig::for_view`]:
+//! cells of 16 m up to 2 048 m of view, of 32 m beyond), the last one always of 256 m. All
+//! levels share
 //! one centre, snapped to twice the coarsest spacing, so each level's hole is exactly the square
 //! covered by the level inside it, and all levels are rebuilt and swapped together. Level 0 also
 //! has a hole for every chunk column that is meshed and within the view distance; the streamer
@@ -34,6 +37,8 @@ pub struct HorizonConfig {
     pub base_spacing_m: f64,
     /// Quads per side of each level (even).
     pub cells: usize,
+    /// Tile level of level 0 (its spacing is `base_spacing_m · 2^first_level`).
+    pub first_level: usize,
     pub levels: usize,
     /// Minimum delay between two rebuilds of level 0's hole, s.
     pub mask_interval_s: f64,
@@ -44,15 +49,46 @@ impl Default for HorizonConfig {
         Self {
             base_spacing_m: 16.0,
             cells: 292,
-            levels: 5,
+            first_level: 0,
+            levels: TOP_LEVEL + 1,
             mask_interval_s: 0.1,
         }
     }
 }
 
+/// Tile level of the coarsest horizon level (cells of 256 m: about 37 km of reach).
+const TOP_LEVEL: usize = 4;
+
 impl HorizonConfig {
+    /// The layout for a view distance: the finest first level whose level 0 covers it.
+    pub fn for_view(view_m: f32) -> Self {
+        (0..=TOP_LEVEL)
+            .map(|first| Self {
+                first_level: first,
+                levels: TOP_LEVEL + 1 - first,
+                ..Self::default()
+            })
+            .find(|c| c.reach() >= f64::from(view_m))
+            .unwrap_or_else(|| Self {
+                first_level: TOP_LEVEL,
+                levels: 1,
+                ..Self::default()
+            })
+    }
+
+    /// Farthest chunk column level 0 leaves room for, whatever the camera's place between
+    /// two snapped centres, m.
+    pub fn reach(&self) -> f64 {
+        self.half_extent(0) - self.snap() / 2.0 - f64::from(CHUNK_SIZE)
+    }
+
+    /// Tile level of horizon level `level`.
+    fn tile_level(&self, level: usize) -> u8 {
+        (self.first_level + level) as u8
+    }
+
     pub fn spacing(&self, level: usize) -> f64 {
-        self.base_spacing_m * f64::from(1u32 << level)
+        self.base_spacing_m * f64::from(1u32 << (self.first_level + level))
     }
 
     pub fn half_extent(&self, level: usize) -> f64 {
@@ -156,6 +192,8 @@ pub struct Horizon {
     /// Displayed centre and level-0 hole.
     center: Option<(i32, i32)>,
     hole: Arc<BTreeSet<(i32, i32)>>,
+    /// Bumped at each new displayed hole (the streamer looks at its columns again).
+    pub hole_version: u64,
     /// Centre being built, its generation and finished levels.
     target: Option<(i32, i32)>,
     /// Tiles of the target, and whether its level jobs are started.
@@ -183,6 +221,7 @@ impl Horizon {
             level_max: vec![0.0; levels],
             center: None,
             hole: Arc::default(),
+            hole_version: 0,
             target: None,
             target_tiles: BTreeSet::new(),
             started: false,
@@ -198,10 +237,18 @@ impl Horizon {
     /// Colours of water and ice from the server's block table (network mode).
     /// Forgets every level (back to the menu): their entities go, the layout starts over.
     pub fn reset(&mut self, commands: &mut Commands) {
+        let cfg = self.cfg.clone();
+        self.reconfigure(cfg, commands);
+    }
+
+    /// Starts over with another layout (the view distance crossed to another first level).
+    pub fn reconfigure(&mut self, cfg: HorizonConfig, commands: &mut Commands) {
         for e in self.entities.iter().flatten() {
             commands.entity(*e).despawn();
         }
-        *self = Self::new(self.cfg.clone(), self.colors);
+        let version = self.hole_version + 1;
+        *self = Self::new(cfg, self.colors);
+        self.hole_version = version;
     }
 
     pub fn set_colors(&mut self, colors: WaterColors) {
@@ -218,27 +265,21 @@ impl Horizon {
         self.hole.contains(&key)
     }
 
-    /// Chunk columns of level 0 that are meshed and in range. A `BTreeSet`, so any future
-    /// iteration over the hole is in a fixed order (audit F9; only membership is used today).
+    /// Chunk columns of level 0 that are meshed and in range: the streamer's, those within
+    /// the square of level 0 (all of them when level 0 covers the view distance). A
+    /// `BTreeSet`, so any future iteration over the hole is in a fixed order (audit F9; only
+    /// membership is used today).
     fn compute_hole(&self, center: (i32, i32), streamer: &Streamer) -> BTreeSet<(i32, i32)> {
         let n = self.cfg.l0_columns();
         let first = (
             (f64::from(center.0) - self.cfg.half_extent(0)) as i32 / CHUNK_SIZE,
             (f64::from(center.1) - self.cfg.half_extent(0)) as i32 / CHUNK_SIZE,
         );
-        let mut set = BTreeSet::new();
-        for dz in 0..n {
-            for dx in 0..n {
-                let key = (
-                    (first.0 + dx).rem_euclid(CHUNKS_PER_AXIS),
-                    (first.1 + dz).rem_euclid(CHUNKS_PER_AXIS),
-                );
-                if streamer.wants_hole(key) {
-                    set.insert(key);
-                }
-            }
-        }
-        set
+        let inside = |c: i32, f: i32| (c - f).rem_euclid(CHUNKS_PER_AXIS) < n;
+        streamer
+            .hole_columns()
+            .filter(|k| inside(k.0, first.0) && inside(k.1, first.1))
+            .collect()
     }
 
     fn spawn_job(
@@ -289,12 +330,12 @@ fn tiles_for(cfg: &HorizonConfig, center: (i32, i32)) -> BTreeSet<TileKey> {
     let mut set = BTreeSet::new();
     for level in 0..cfg.levels {
         let (oi, oj) = level_origin(cfg, level, center);
-        let (a, _) = TileKey::containing(level as u8, oi - 1, oj - 1);
-        let (b, _) = TileKey::containing(level as u8, oi + n + 1, oj + n + 1);
+        let (a, _) = TileKey::containing(cfg.tile_level(level), oi - 1, oj - 1);
+        let (b, _) = TileKey::containing(cfg.tile_level(level), oi + n + 1, oj + n + 1);
         for j in a.j..=b.j {
             for i in a.i..=b.i {
                 set.insert(TileKey {
-                    level: level as u8,
+                    level: cfg.tile_level(level),
                     i,
                     j,
                 });
@@ -317,7 +358,7 @@ fn level_heights(
     let mut v = Vec::with_capacity(side * side);
     for j in -1..=n + 1 {
         for i in -1..=n + 1 {
-            let (key, k) = TileKey::containing(level as u8, oi + i, oj + j);
+            let (key, k) = TileKey::containing(cfg.tile_level(level), oi + i, oj + j);
             v.push(*tiles.get(&key)?.vertices.get(k)?);
         }
     }
@@ -468,6 +509,11 @@ pub fn update_horizon(
     let Some(mut tiles) = tiles else { return };
     let h = &mut *horizon;
     let now = time.elapsed_secs_f64();
+    // The layout follows the view distance (level 0 covers it).
+    let wanted = HorizonConfig::for_view(settings.view_distance_m);
+    if wanted.first_level != h.cfg.first_level {
+        h.reconfigure(wanted, &mut commands);
+    }
 
     // 1. Results.
     let results: Vec<LevelResult> = h.rx.lock().expect("channel").try_iter().collect();
@@ -494,6 +540,7 @@ pub fn update_horizon(
     for r in apply {
         if r.level == 0 {
             h.hole = r.hole.clone();
+            h.hole_version += 1;
             h.l0_heights = Some((r.center, r.heights.clone()));
         }
         h.triangles[r.level] = r.mesh.indices.len() / 3;
@@ -633,7 +680,7 @@ pub fn update_horizon(
 /// The level-0 hole must contain every chunk the view distance can show; the levels must lie
 /// on the tiles' lattice.
 pub fn check_layout(cfg: &HorizonConfig) {
-    let reach = cfg.half_extent(0) - cfg.snap() / 2.0 - f64::from(CHUNK_SIZE);
+    let reach = HorizonConfig::for_view(crate::fly::VIEW_MAX).reach();
     assert!(
         reach >= f64::from(crate::fly::VIEW_MAX),
         "horizon level 0 ({reach} m) must cover the maximum view distance"
@@ -652,5 +699,28 @@ pub fn check_layout(cfg: &HorizonConfig) {
             cfg.snap() % s == 0.0 && cfg.half_extent(level) % s == 0.0,
             "level {level} is off the tiles' lattice"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Level 0 covers the view distance: cells of 16 m up to 2 048 m, of 32 m up to 4 096 m;
+    /// the coarsest level stays of 256 m, and every layout is valid.
+    #[test]
+    fn the_layout_follows_the_view_distance() {
+        for (view, first, levels) in [
+            (128.0, 0, 5),
+            (2_048.0, 0, 5),
+            (2_049.0, 1, 4),
+            (4_096.0, 1, 4),
+        ] {
+            let c = HorizonConfig::for_view(view);
+            assert_eq!((c.first_level, c.levels), (first, levels), "{view} m");
+            assert!(c.reach() >= f64::from(view), "{view} m: {}", c.reach());
+            assert_eq!(c.spacing(c.levels - 1), 256.0);
+            check_layout(&c);
+        }
     }
 }

@@ -51,7 +51,7 @@ pub const SPEED_MIN: f64 = 5.0;
 pub const SPEED_MAX: f64 = 2_000.0;
 /// View distance range, m.
 pub const VIEW_MIN: f32 = 128.0;
-pub const VIEW_MAX: f32 = 2_048.0;
+pub const VIEW_MAX: f32 = 4_096.0;
 /// Camera never goes closer to the ground than this.
 const GROUND_CLEARANCE: f64 = 1.7;
 
@@ -456,6 +456,13 @@ pub struct Streamer {
     /// requests, merges waiting).
     recheck: Vec<(i32, i32)>,
     touched: BTreeSet<(i32, i32)>,
+    /// Columns whose visibility (or their region's) is looked at again by
+    /// [`column_visibility`]; all of them when what it read last changed.
+    vis_keys: Vec<(i32, i32)>,
+    vis_seen: Option<((i32, i32), i32, u64, bool)>,
+    /// Columns went (or the camera moved): the missing columns are looked for again even
+    /// when none was missing.
+    scan_missing: bool,
 }
 
 impl Streamer {
@@ -490,6 +497,9 @@ impl Streamer {
             full_scan: true,
             recheck: Vec::new(),
             touched: BTreeSet::new(),
+            vis_keys: Vec::new(),
+            vis_seen: None,
+            scan_missing: true,
         }
     }
 
@@ -544,10 +554,13 @@ impl Streamer {
         dx * dx + dz * dz <= radius * radius
     }
 
-    /// Whether column `key` is meshed and within the view distance: the horizon leaves a hole
-    /// for exactly these columns.
-    pub fn wants_hole(&self, key: (i32, i32)) -> bool {
-        matches!(self.slots.get(&key), Some(Slot::Ready { .. })) && self.within(key, self.radius)
+    /// The columns meshed and within the view distance, in no particular order: the horizon
+    /// leaves a hole for exactly these columns.
+    pub fn hole_columns(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.slots
+            .iter()
+            .filter(|(k, slot)| matches!(slot, Slot::Ready { .. }) && self.within(**k, self.radius))
+            .map(|(&k, _)| k)
     }
 
     /// How column `key` should be meshed, now meshed as `current`: coarse cells beyond the
@@ -631,6 +644,9 @@ impl Streamer {
         }
     }
 }
+
+/// Column meshing jobs queued per worker at most.
+const MESH_JOBS_PER_WORKER: usize = 8;
 
 /// Margin around the level-of-detail distances before a column changes level, m.
 const LOD_HYSTERESIS_M: f64 = 32.0;
@@ -1017,10 +1033,12 @@ pub fn stream_chunks(
     );
     if before != (s.radius, s.cutout, s.lod, s.region_from) {
         s.full_scan = true;
+        s.scan_missing = true;
     }
     if center != s.center {
         s.center = center;
         s.full_scan = true;
+        s.scan_missing = true;
         s.version += 1;
     }
     let keep = s.radius + 2;
@@ -1033,6 +1051,7 @@ pub fn stream_chunks(
     for r in results {
         s.in_flight -= 1;
         s.recheck.push(r.key);
+        s.vis_keys.push(r.key);
         s.touched.insert(region_of(r.key));
         let in_range = s.within(r.key, keep);
         let Some(column_meshes) = r.meshes else {
@@ -1041,6 +1060,7 @@ pub fn stream_chunks(
             match s.slots.get_mut(&r.key) {
                 Some(Slot::Pending(q)) if *q == r.request => {
                     s.slots.remove(&r.key);
+                    s.scan_missing = true;
                 }
                 Some(Slot::Ready { remesh, .. }) if *remesh == Some(r.request) => *remesh = None,
                 _ => {}
@@ -1134,6 +1154,7 @@ pub fn stream_chunks(
     for r in merged {
         s.regions_in_flight -= 1;
         s.touched.insert(r.region);
+        s.vis_keys.extend(region_columns(r.region));
         s.merges += 1;
         let busy = r.merged.as_ref().is_some_and(|(_, _, cols)| {
             cols.iter()
@@ -1321,8 +1342,14 @@ pub fn stream_chunks(
         dx * dx + dz * dz <= keep * keep
     });
 
-    // 3. Request missing columns, nearest first.
-    let max_in_flight = workers.threads * 2;
+    // 3. Request missing columns, nearest first (only while some are missing, or after a
+    // change that may make some).
+    if s.missing == 0 && !std::mem::take(&mut s.scan_missing) {
+        return;
+    }
+    // Jobs queued at most: enough for the workers between two frames even when far columns
+    // mesh in a fraction of a millisecond (a 4 096 m view holds 50 000 columns).
+    let max_in_flight = workers.threads * MESH_JOBS_PER_WORKER;
     let mut missing = 0;
     let mut ready = 0;
     for i in 0..s.offsets.len() {
@@ -1429,6 +1456,8 @@ fn regions_step(
                     *held = false;
                 }
             }
+            s.vis_keys.extend(region_columns(r));
+            s.scan_missing = true;
             s.version += 1;
             continue;
         }
@@ -1485,6 +1514,7 @@ fn regions_step(
                         *held = false;
                     }
                 }
+                s.vis_keys.extend(region_columns(r));
             }
             continue;
         }
@@ -1587,31 +1617,48 @@ pub fn column_visibility(
         let (dx, dz) = (delta_chunks(center.0, k.0), delta_chunks(center.1, k.1));
         dx * dx + dz * dz <= r * r
     };
+    // Every column when what decides it changed (the camera's column, the range, the
+    // horizon's hole); else only the columns and regions touched since the last frame.
+    let seen = (center, radius, horizon.hole_version, use_horizon);
+    let full = s.vis_seen != Some(seen);
+    s.vis_seen = Some(seen);
+    let keys: Vec<(i32, i32)> = if full {
+        s.vis_keys.clear();
+        s.slots.keys().copied().collect()
+    } else {
+        let mut k = std::mem::take(&mut s.vis_keys);
+        k.sort_unstable();
+        k.dedup();
+        k
+    };
     let mut removed = 0;
-    s.slots.retain(|&key, slot| {
-        let Slot::Ready {
+    let mut regions = BTreeSet::new();
+    for key in keys {
+        let Some(Slot::Ready {
             entities,
             quads,
             shown,
             held,
             wanted,
             ..
-        } = slot
+        }) = s.slots.get_mut(&key)
         else {
-            return true;
+            continue;
         };
+        regions.insert(region_of(key));
         let holed = use_horizon && horizon.has_hole(key);
         *wanted = if use_horizon {
             holed
         } else {
             within(key, radius)
         };
-        if !within(key, keep) && !holed {
+        if full && !within(key, keep) && !holed {
             removed += *quads;
             for &e in entities.iter() {
                 commands.entity(e).despawn();
             }
-            return false;
+            s.slots.remove(&key);
+            continue;
         }
         // Held: its region still draws it.
         let want = *wanted && !*held;
@@ -1627,21 +1674,19 @@ pub fn column_visibility(
                 }
             }
         }
-        true
-    });
+    }
     // A region shows when one of its columns is wanted (the ring keeps it within the view).
-    let mut entities = s
-        .slots
-        .values()
-        .map(|slot| match slot {
-            Slot::Ready { entities, .. } => entities.len(),
-            Slot::Pending(_) => 0,
-        })
-        .sum::<usize>();
-    for (&r, g) in s.regions.iter_mut() {
-        entities += g.entities.len();
+    let looked: Vec<(i32, i32)> = if full {
+        s.regions.keys().copied().collect()
+    } else {
+        regions.into_iter().collect()
+    };
+    for r in looked {
         let want = region_columns(r)
             .any(|k| matches!(s.slots.get(&k), Some(Slot::Ready { wanted: true, .. })));
+        let Some(g) = s.regions.get_mut(&r) else {
+            continue;
+        };
         if want != g.shown {
             g.shown = want;
             for &e in &g.entities {
@@ -1655,11 +1700,22 @@ pub fn column_visibility(
             }
         }
     }
-    s.entities = entities;
+    if full {
+        s.entities = s
+            .slots
+            .values()
+            .map(|slot| match slot {
+                Slot::Ready { entities, .. } => entities.len(),
+                Slot::Pending(_) => 0,
+            })
+            .sum::<usize>()
+            + s.regions.values().map(|g| g.entities.len()).sum::<usize>();
+    }
     if removed > 0 {
         s.quads -= removed;
         s.version += 1;
         s.full_scan = true;
+        s.scan_missing = true;
     }
 }
 
@@ -2204,6 +2260,7 @@ pub fn reset_visibility(mut streamer: ResMut<Streamer>) {
     for g in streamer.regions.values_mut() {
         g.shown = false;
     }
+    streamer.vis_seen = None;
 }
 
 #[cfg(test)]
