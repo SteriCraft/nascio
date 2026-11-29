@@ -258,7 +258,7 @@ Lecture :
 - **À 4 096 m en vol local, l'image coûte 35 ms** (28 i/s) sur le portable : 23 M de quads (le vol local maille en cellules de 2 et de 4 m jusqu'à 2 730 m), et le fil de rendu attend le GPU. En réseau, les cellules de 8 m au-delà de 2 048 m divisent les quads par deux. Les pistes qui restent : moins de quads au loin (cellules de 16 m au-delà d'une distance), tracé indirect multiple (étape 8), ombres limitées à leur distance dès l'extraction.
 - Les pointes du fil principal (p95 37 ms à 4 096 m) viennent des passages complets sur 51 000 colonnes à chaque changement de colonne de la caméra (niveaux de détail, régions, visibilité).
 
-### Proposition de modification de la spec (à valider par l'auteur)
+### Modification de la spec (validée par l'auteur le 2026-11-29, appliquée)
 - **§7**, distance de vue : « réglable de 128 à **4 096** m, 512 m au premier lancement ».
 - **§7**, horizon, 1ᵉʳ sous-point : « le niveau L échantillonne la grille fixe de pas 16·2^(L + p) m, où le premier niveau p vaut 0 jusqu'à 2 048 m de vue et 1 au-delà (le niveau 0 couvre la distance de vue ; le niveau le plus grossier reste de 256 m) ».
 - **§8.3** : « borné par `chunk_radius_m` (**4 160** m par défaut) ».
@@ -284,5 +284,5 @@ Lecture :
 - Retenu : **niveau 19, sans dictionnaire**. En forêt à 2 048 m (netbot, budget de 1 Mio/s) : 13,2 → 11,8 Mo (colonnes complètes 3 194 → 2 796 o, lointaines 282 → 270 o), remplissage 13,1 → 12,0 s.
 - Les deux dictionnaires ajouteraient environ 0,4 Mo de gain sur ces 11,8 Mo, pour deux dictionnaires à envoyer, à versionner par `generator_version` et à garder dans le cache du client : laissés de côté, à reprendre si les colonnes lointaines deviennent la plus grosse part des octets (vue de 4 096 m : 7 Mo de lointaines sur 22).
 
-### Proposition de modification de la spec (à valider par l'auteur)
+### Modification de la spec (validée par l'auteur le 2026-11-29, appliquée)
 - **§8.3**, 3ᵉ point : « Les chunks voyagent par lots compressés en zstd (**niveau 19**) ».
