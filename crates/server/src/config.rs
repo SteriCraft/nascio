@@ -35,6 +35,8 @@ pub struct ServerConfig {
     pub columns_in_flight: usize,
     /// Compressed columns kept in memory.
     pub cache_columns: usize,
+    /// Compressed far columns kept in memory (a few hundred bytes each).
+    pub cache_far_columns: usize,
     /// Compressed horizon tiles kept in memory (about 3 KB each).
     pub cache_tiles: usize,
     /// Horizon tiles a client may have waiting; more requests are dropped.
@@ -130,6 +132,7 @@ impl Default for ServerConfig {
             replication_threads: 4,
             columns_in_flight: 16,
             cache_columns: 65_536,
+            cache_far_columns: 262_144,
             cache_tiles: 8_192,
             max_queued_tiles: 1_024,
             generation_threads: 0,

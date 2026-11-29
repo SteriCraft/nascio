@@ -10,7 +10,11 @@
 //! cargo run -p nascio-tools --release --bin netbench -- codecs out/m7/world-42
 //! cargo run -p nascio-tools --release --bin netbench -- fsync out/netbench
 //! cargo run -p nascio-tools --release --bin netbench -- horizon out/server/world-42
+//! cargo run -p nascio-tools --release --bin netbench -- columns out/m2/world-42 --far
 //! ```
+//!
+//! Columns (far view, step 0 and 1): every column of the disc the server streams around a
+//! point, built like the server builds it, and with `--far` as far columns too.
 //!
 //! Horizon (chantier 4): compressed size of the horizon tiles a client needs at sites spread
 //! over the world, then after a move of 512 m, and of `WorldSky` (reduced climate, far ground).
@@ -86,6 +90,9 @@ enum Cmd {
         /// One line per column, written here.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Also build every column as a far column, in cells of 4 and of 8 blocks.
+        #[arg(long)]
+        far: bool,
     },
     /// Cost of `fsync` for one record and for groups of records, in `dir`.
     Fsync {
@@ -755,6 +762,8 @@ struct ColumnRow {
     bytes: usize,
     raw: usize,
     build_us: u64,
+    /// As far columns in cells of 4 and of 8: compressed bytes and build time (µs).
+    far: Option<[(usize, u64); 2]>,
 }
 
 fn percentile_of(v: &mut [f64], q: f64) -> f64 {
@@ -791,6 +800,7 @@ fn columns(
     radius: u32,
     threads: usize,
     csv: Option<PathBuf>,
+    far: bool,
 ) -> anyhow::Result<()> {
     use nascio_core::torus::delta_f64;
     use nascio_server::columns::ColumnCache;
@@ -818,7 +828,7 @@ fn columns(
             .max(1),
         n => n,
     };
-    let cache = ColumnCache::new(terrain.clone(), deltas, 16, threads);
+    let cache = ColumnCache::new(terrain.clone(), deltas, 16, 16, threads);
     // The disc the server streams (`net.rs`, `offsets`): columns whose offset in chunks is
     // within the radius in chunks, as netbot counts them.
     let (pcx, pcz) = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
@@ -848,6 +858,17 @@ fn columns(
                 let build_us = start.elapsed().as_micros() as u64;
                 let raw = zstd::bulk::decompress(&bytes, 256 << 20)?;
                 let col = nascio_protocol::chunk::Column::decompress(&bytes, BlockId::MAX)?;
+                let far = if far {
+                    let mut f = [(0, 0); 2];
+                    for (k, cell) in [4u8, 8].into_iter().enumerate() {
+                        let start = Instant::now();
+                        let b = cache.build_far(cx, cz, cell)?;
+                        f[k] = (b.len(), start.elapsed().as_micros() as u64);
+                    }
+                    Some(f)
+                } else {
+                    None
+                };
                 let (mx, mz) = (f64::from(cx) * 32.0 + 16.0, f64::from(cz) * 32.0 + 16.0);
                 let (ddx, ddz) = (delta_f64(x, mx), delta_f64(z, mz));
                 Ok(ColumnRow {
@@ -859,6 +880,7 @@ fn columns(
                     bytes: bytes.len(),
                     raw: raw.len(),
                     build_us,
+                    far,
                 })
             })
             .collect::<anyhow::Result<_>>()
@@ -908,12 +930,56 @@ fn columns(
     }
     let all: Vec<&ColumnRow> = rows.iter().collect();
     println!("{}", column_line("all", &all));
+    if far {
+        println!(
+            "\nas far columns (cells of 4, then 8)\n{:<26} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+            "", "cols", "full B", "4: B", "4: ms", "8: B", "8: ms", "ratio 4"
+        );
+        let line = |label: &str, sel: &[&ColumnRow]| {
+            let n = sel.len().max(1) as f64;
+            let mean = |f: &dyn Fn(&ColumnRow) -> f64| sel.iter().map(|r| f(r)).sum::<f64>() / n;
+            let f = |r: &ColumnRow, k: usize| r.far.expect("far")[k];
+            let full = mean(&|r| r.bytes as f64);
+            let four = mean(&|r| f(r, 0).0 as f64);
+            println!(
+                "{label:<26} {:>6} {:>8.0} {:>8.0} {:>8.2} {:>8.0} {:>8.2} {:>8.1}",
+                sel.len(),
+                full,
+                four,
+                mean(&|r| f(r, 0).1 as f64 / 1e3),
+                mean(&|r| f(r, 1).0 as f64),
+                mean(&|r| f(r, 1).1 as f64 / 1e3),
+                full / four.max(1.0)
+            );
+        };
+        for b in 0..biomes::code::COUNT as u8 {
+            let sel: Vec<&ColumnRow> = rows.iter().filter(|r| r.biome == b).collect();
+            if !sel.is_empty() {
+                line(biomes::NAMES[b as usize], &sel);
+            }
+        }
+        line("all", &all);
+    }
     if let Some(path) = csv {
-        let mut out = String::from("cx,cz,dist_m,biome,chunks,bytes,raw,build_us\n");
+        let mut out = String::from(
+            "cx,cz,dist_m,biome,chunks,bytes,raw,build_us,far4_bytes,far4_us,far8_bytes,far8_us\n",
+        );
         for r in &rows {
+            let [f4, f8] = r.far.unwrap_or_default();
             out.push_str(&format!(
-                "{},{},{:.0},{},{},{},{},{}\n",
-                r.cx, r.cz, r.dist, r.biome, r.chunks, r.bytes, r.raw, r.build_us
+                "{},{},{:.0},{},{},{},{},{},{},{},{},{}\n",
+                r.cx,
+                r.cz,
+                r.dist,
+                r.biome,
+                r.chunks,
+                r.bytes,
+                r.raw,
+                r.build_us,
+                f4.0,
+                f4.1,
+                f8.0,
+                f8.1
             ));
         }
         if let Some(d) = path.parent() {
@@ -941,7 +1007,8 @@ fn main() -> anyhow::Result<()> {
             radius,
             threads,
             csv,
-        } => columns(world, &at, radius, threads, csv),
+            far,
+        } => columns(world, &at, radius, threads, csv, far),
         Cmd::Wal {
             dir,
             seconds,

@@ -83,3 +83,18 @@ Lecture :
 2. **Grossir les colonnes après les avoir générées en entier ne soulage que le réseau**, pas la génération (7 à 9 ms par colonne). Pour que le serveur y gagne aussi, le lointain réduit doit être produit directement à partir des hauteurs, des matériaux de surface et de la végétation, sans générer les chunks complets. Il faut vérifier que c'est faisable avec `nascio_chunk::lod` et `Terrain`.
 3. Un format grossi propre à chaque anneau (cellules de 4 m, puis de 8 m) permet d'entraîner plus tard le dictionnaire zstd sur les formats définitifs.
 4. Le budget de 1 Mio/s limite le remplissage aujourd'hui (36 s pour la forêt à 2 048 m). Il faudra le revoir après les gains.
+
+## Étape 1b : colonnes lointaines construites par le serveur (2026-11-29)
+Mesure : `netbench columns <monde> --at x,z --far`. Le serveur construit les colonnes lointaines à partir des mêmes chunks que les colonnes complètes, éditions et bordure comprises (`ColumnCache::far_column`). Il n'en garde que les chunks qui peuvent montrer une face (`may_have_faces`, plus les chunks édités). Mêmes disques de 2 112 m que ci-dessus. Le temps est celui d'un fil, avec 10 fils en parallèle.
+
+| Site | Complète, o | 4 m, o | 4 m, ms | 8 m, o | 8 m, ms | Rapport 4 m |
+|---|---|---|---|---|---|---|
+| Forêt (58200, 38600) | 2 829 | 298 | 4,8 | 165 | 4,7 | 9,5 |
+| Steppe (80000, 20000) | 810 | 135 | 5,1 | 104 | 5,0 | 6,0 |
+| Glacier, couture (100, 99900) | 1 028 | 139 | 4,6 | 85 | 4,6 | 7,4 |
+| Océan (30000, 70000) | 440 | 156 | 5,2 | 117 | 5,1 | 2,8 |
+
+Lecture :
+- Une colonne lointaine pèse 85 à 330 octets. Sur terre, c'est 6 à 10 fois moins que la colonne complète à 4 m. En mer, la teinte (48 octets de coins, 64 profondeurs) pèse plus que les chunks.
+- Sa construction coûte 4,6 à 5,2 ms, contre 6,7 à 8,9 ms pour la colonne complète. Le gain vient des chunks qu'on ne remplit plus. Une première version, qui prenait une plage continue de chunks, remplissait toute l'eau entre le fond et la surface, et coûtait plus cher que la colonne complète en mer (9,5 ms). Le format envoie donc chaque chunk avec son `cy`. La production sans remplissage des chunks (étape 1c) doit encore réduire ce coût.
+- Test `crates/server/tests/far.rs` : sur 8 colonnes (les deux coutures, un coin du tore, des terres de 104 à 1 523 m, des fonds de −1 097 à −430 m), le maillage de chaque chunk lointain est identique au maillage grossi que ferait un client à partir des colonnes complètes voisines. Un chunk non envoyé n'a aucune face. Le résultat tient aussi après une édition au bord d'une colonne voisine.

@@ -128,6 +128,7 @@ impl RunningServer {
             terrain.clone(),
             deltas.clone(),
             cfg.cache_columns,
+            cfg.cache_far_columns,
             threads_n,
         ));
         let tiles = Arc::new(horizon::TileCache::new(

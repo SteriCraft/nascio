@@ -4,37 +4,99 @@
 //! the modified chunks), encoded with the protocol's codec v2 and compressed. Building runs
 //! on blocking threads, bounded by a semaphore; concurrent requests for the same column wait
 //! for the same build. An edit drops the column from the cache.
+//!
+//! A far column ([`FarColumn`]) is the same column in cells of 4 or 8 blocks, built from the
+//! same chunks (edits included) with their one-block border, and only the chunks that may
+//! show a face: the client meshes it without its neighbours. It has its own cache, keyed by
+//! the column and the cell size. Its border reads the neighbouring columns: an edit drops the
+//! far columns of the edited column and of its eight neighbours.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use nascio_chunk::lod::{COARSE_CELLS, CoarseChunk, CoarseTint};
 use nascio_core::consts::CHUNKS_PER_AXIS;
 use nascio_core::coords::ChunkPos;
 use nascio_protocol::chunk::Column;
+use nascio_protocol::far::FarColumn;
 use nascio_voxel::chunk::ChunkDeltas;
 use nascio_voxel::{ColumnSet, DeltaStore, Terrain};
 use tokio::sync::{OnceCell, Semaphore};
 
 type Cell = Arc<OnceCell<Arc<[u8]>>>;
 
+/// Statistics of one cache.
+#[derive(Debug, Default)]
+pub struct CacheStats {
+    /// Columns built, and their compressed bytes.
+    pub built: AtomicU64,
+    pub built_bytes: AtomicU64,
+    /// Requests, and those served by a column already built.
+    pub requests: AtomicU64,
+    pub hits: AtomicU64,
+    /// Thread time spent building, µs.
+    pub build_us: AtomicU64,
+}
+
+/// Cells of a bounded cache: at most `cap` entries (plus an eighth before a trim), the least
+/// recently used dropped first.
+struct Lru<K> {
+    /// Key, cell, last use.
+    map: Mutex<BTreeMap<K, (Cell, u64)>>,
+    clock: AtomicU64,
+    cap: usize,
+}
+
+impl<K: Ord + Copy> Lru<K> {
+    fn new(cap: usize) -> Self {
+        Self {
+            map: Mutex::new(BTreeMap::new()),
+            clock: AtomicU64::new(0),
+            cap: cap.max(16),
+        }
+    }
+
+    /// The cell of `k`, made if needed.
+    fn cell(&self, k: K) -> Cell {
+        let now = self.clock.fetch_add(1, Ordering::Relaxed);
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        let cell = {
+            let e = map.entry(k).or_insert_with(|| (Cell::default(), now));
+            e.1 = now;
+            e.0.clone()
+        };
+        if map.len() > self.cap + self.cap / 8 {
+            // Drop the least recently used eighth.
+            let mut uses: Vec<(u64, K)> = map.iter().map(|(k, e)| (e.1, *k)).collect();
+            uses.sort_unstable();
+            for (_, k) in uses.into_iter().take(map.len() - self.cap) {
+                map.remove(&k);
+            }
+        }
+        cell
+    }
+
+    fn remove(&self, keys: impl IntoIterator<Item = K>) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        for k in keys {
+            map.remove(&k);
+        }
+    }
+}
+
 pub struct ColumnCache {
     terrain: Arc<Terrain>,
     deltas: Arc<DeltaStore>,
-    /// Column, cell, last use.
-    map: Mutex<BTreeMap<(i32, i32), (Cell, u64)>>,
-    clock: AtomicU64,
-    cap: usize,
+    full: Lru<(i32, i32)>,
+    /// Column and cell size.
+    far: Lru<(i32, i32, u8)>,
     builders: Arc<Semaphore>,
-    /// Columns built, bytes built (statistics).
-    pub built: AtomicU64,
-    pub built_bytes: AtomicU64,
-    /// Requests, and those served by a column already built (statistics).
-    pub requests: AtomicU64,
-    pub hits: AtomicU64,
-    /// Thread time spent building, µs (statistics).
-    pub build_us: AtomicU64,
+    /// Full columns (statistics).
+    pub stats: CacheStats,
+    /// Far columns (statistics).
+    pub far_stats: CacheStats,
 }
 
 /// Wraps column coordinates on the torus.
@@ -46,72 +108,94 @@ pub fn wrap_column(cx: i32, cz: i32) -> (i32, i32) {
 }
 
 impl ColumnCache {
-    pub fn new(terrain: Arc<Terrain>, deltas: Arc<DeltaStore>, cap: usize, threads: usize) -> Self {
+    /// A cache of `cap` full columns and `far_cap` far columns, built on `threads` threads.
+    pub fn new(
+        terrain: Arc<Terrain>,
+        deltas: Arc<DeltaStore>,
+        cap: usize,
+        far_cap: usize,
+        threads: usize,
+    ) -> Self {
         Self {
             terrain,
             deltas,
-            map: Mutex::new(BTreeMap::new()),
-            clock: AtomicU64::new(0),
-            cap: cap.max(16),
+            full: Lru::new(cap),
+            far: Lru::new(far_cap),
             builders: Arc::new(Semaphore::new(threads.max(1))),
-            built: AtomicU64::new(0),
-            built_bytes: AtomicU64::new(0),
-            requests: AtomicU64::new(0),
-            hits: AtomicU64::new(0),
-            build_us: AtomicU64::new(0),
+            stats: CacheStats::default(),
+            far_stats: CacheStats::default(),
         }
     }
 
     /// The compressed column `(cx, cz)`, built if needed.
     pub async fn get(self: &Arc<Self>, cx: i32, cz: i32) -> anyhow::Result<Arc<[u8]>> {
         let k = wrap_column(cx, cz);
-        let cell = {
-            let now = self.clock.fetch_add(1, Ordering::Relaxed);
-            let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-            let cell = {
-                let e = map.entry(k).or_insert_with(|| (Cell::default(), now));
-                e.1 = now;
-                e.0.clone()
-            };
-            if map.len() > self.cap + self.cap / 8 {
-                // Drop the least recently used eighth.
-                let mut uses: Vec<(u64, (i32, i32))> = map.iter().map(|(k, e)| (e.1, *k)).collect();
-                uses.sort_unstable();
-                for (_, k) in uses.into_iter().take(map.len() - self.cap) {
-                    map.remove(&k);
-                }
-            }
-            cell
-        };
-        self.requests.fetch_add(1, Ordering::Relaxed);
+        let me = self.clone();
+        self.serve(self.full.cell(k), &self.stats, move || me.build(k.0, k.1))
+            .await
+    }
+
+    /// The compressed far column `(cx, cz)` in cells of `cell` blocks (one of
+    /// [`COARSE_CELLS`]), built if needed.
+    pub async fn get_far(
+        self: &Arc<Self>,
+        cx: i32,
+        cz: i32,
+        cell: u8,
+    ) -> anyhow::Result<Arc<[u8]>> {
+        anyhow::ensure!(COARSE_CELLS.contains(&cell), "cell of {cell}");
+        let (cx, cz) = wrap_column(cx, cz);
+        let me = self.clone();
+        self.serve(self.far.cell((cx, cz, cell)), &self.far_stats, move || {
+            me.build_far(cx, cz, cell)
+        })
+        .await
+    }
+
+    /// The bytes of `cell`, built by `build` on a blocking thread if it is empty.
+    async fn serve(
+        &self,
+        cell: Cell,
+        stats: &CacheStats,
+        build: impl FnOnce() -> anyhow::Result<Vec<u8>> + Send + 'static,
+    ) -> anyhow::Result<Arc<[u8]>> {
+        stats.requests.fetch_add(1, Ordering::Relaxed);
         if cell.initialized() {
-            self.hits.fetch_add(1, Ordering::Relaxed);
+            stats.hits.fetch_add(1, Ordering::Relaxed);
         }
         let bytes = cell
             .get_or_try_init(|| async {
                 let _permit = self.builders.acquire().await?;
-                let me = self.clone();
-                let bytes = tokio::task::spawn_blocking(move || me.build(k.0, k.1))
+                let start = std::time::Instant::now();
+                let bytes = tokio::task::spawn_blocking(build)
                     .await
                     .context("column builder")??;
+                stats.built.fetch_add(1, Ordering::Relaxed);
+                stats
+                    .built_bytes
+                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                stats
+                    .build_us
+                    .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
                 Ok::<_, anyhow::Error>(Arc::<[u8]>::from(bytes))
             })
             .await?;
         Ok(bytes.clone())
     }
 
-    /// Drops a column (it was edited).
+    /// Drops a column (it was edited), and the far columns whose border reads it.
     pub fn invalidate(&self, cx: i32, cz: i32) {
-        let k = wrap_column(cx, cz);
-        self.map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&k);
+        self.full.remove([wrap_column(cx, cz)]);
+        self.far.remove((-1..=1).flat_map(|dz| {
+            (-1..=1).flat_map(move |dx| {
+                let (x, z) = wrap_column(cx + dx, cz + dz);
+                COARSE_CELLS.map(|cell| (x, z, cell))
+            })
+        }));
     }
 
     /// Builds a column: generation, deltas, codec v2, zstd.
     pub fn build(&self, cx: i32, cz: i32) -> anyhow::Result<Vec<u8>> {
-        let start = std::time::Instant::now();
         // The version is read before the chunks: an edit missing from them is numbered above.
         let version = self.deltas.region_lsn(cx, cz);
         let col = ColumnSet::new(&self.terrain, cx, cz);
@@ -127,7 +211,7 @@ impl ColumnCache {
                 c
             })
             .collect();
-        let bytes = Column {
+        Column {
             cx,
             cz,
             cy_min: lo,
@@ -139,12 +223,52 @@ impl ColumnCache {
                 t
             },
         }
-        .compress()?;
-        self.built.fetch_add(1, Ordering::Relaxed);
-        self.built_bytes
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-        self.build_us
-            .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-        Ok(bytes)
+        .compress()
+    }
+
+    /// The far column `(cx, cz)` in cells of `cell` blocks: the chunks that may show a face
+    /// (the generator's, and every chunk an edit touched in the column or its neighbours),
+    /// with their border and the edits, resampled.
+    pub fn far_column(&self, cx: i32, cz: i32, cell: u8) -> FarColumn {
+        let (cx, cz) = wrap_column(cx, cz);
+        // Read before the chunks, over the regions the border reads.
+        let version = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+            .map(|(dx, dz)| {
+                let (x, z) = wrap_column(cx + dx, cz + dz);
+                self.deltas.region_lsn(x, z)
+            })
+            .max()
+            .unwrap_or(0);
+        let col = ColumnSet::new(&self.terrain, cx, cz);
+        let range = col.chunk_range(self.terrain.config().underground_chunks);
+        let shown: std::collections::BTreeSet<i32> = range
+            .filter(|&cy| col.may_have_faces(cy))
+            .chain(self.deltas.touched_ys(cx, cz))
+            .collect();
+        let blocks = self.terrain.blocks();
+        let chunks = shown
+            .into_iter()
+            .map(|cy| {
+                let mut p = col.padded_chunk(&self.terrain, cy);
+                self.deltas.apply_padded(ChunkPos::new(cx, cy, cz), &mut p);
+                (cy, CoarseChunk::from_padded(&p, blocks, cell))
+            })
+            .collect();
+        let mut tint = self.terrain.chunk_tint(cx, cz);
+        tint.water_depth = col.water_depths();
+        FarColumn {
+            cx,
+            cz,
+            cell,
+            version,
+            chunks,
+            tint: CoarseTint::new(&tint, cell),
+        }
+    }
+
+    /// Builds a far column: [`Self::far_column`], compressed.
+    pub fn build_far(&self, cx: i32, cz: i32, cell: u8) -> anyhow::Result<Vec<u8>> {
+        self.far_column(cx, cz, cell).compress()
     }
 }

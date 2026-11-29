@@ -2,16 +2,17 @@
 //! columns, in cells of 4 or 8 blocks (`nascio_chunk::lod`).
 //!
 //! A batch, compressed with zstd (level 3) as a whole: `cx`, `cz` (varints), the cell size
-//! (one byte), `cy_min` (zigzag varint), the version (varint); the tint: grass block (varint,
-//! 0: none, else id + 1), the four corners' linear RGB (12 `f32`, little-endian), then one
-//! water depth byte per cell (`(32 / cell)²`, `x` fastest); the chunk count (varint), then
-//! each chunk as the values of the chunk codec v2 without its version byte: palette (count,
-//! ids), then — unless the palette has one entry — runs `(palette index, length − 1)` over its
-//! `(32 / cell + 2)³` values (`CoarseChunk`). A uniform chunk takes 2 to 4 bytes.
+//! (one byte), the version (varint); the tint: grass block (varint, 0: none, else id + 1),
+//! the four corners' linear RGB (12 `f32`, little-endian), then one water depth byte per cell
+//! (`(32 / cell)²`, `x` fastest); the chunk count (varint), then each chunk: its `cy` (the
+//! first as a zigzag varint, the next ones as the gap to the previous minus one, varints),
+//! then its values as in the chunk codec v2 without the version byte: palette (count, ids),
+//! then — unless the palette has one entry — runs `(palette index, length − 1)` over its
+//! `(32 / cell + 2)³` values (`CoarseChunk`). A uniform chunk takes 3 to 5 bytes.
 //!
-//! Only the chunks that may show a face are sent, from `cy_min` up; the chunks of the column
-//! outside them have no mesh. Each chunk carries its own border: the client meshes a far
-//! column without its neighbours.
+//! Only the chunks that may show a face are sent, upwards; the other chunks of the column
+//! have no mesh (rock, open water or air). Each chunk carries its own border: the client
+//! meshes a far column without its neighbours.
 
 use anyhow::{Context, bail, ensure};
 use nascio_chunk::block::BlockId;
@@ -31,13 +32,11 @@ pub struct FarColumn {
     pub cz: i32,
     /// Size of the cells, blocks (one of [`COARSE_CELLS`]).
     pub cell: u8,
-    /// Chunk of the first entry of `chunks`.
-    pub cy_min: i32,
     /// Number of the last journal record of the column's region when it was read, as for
     /// `Column::version`.
     pub version: u64,
-    /// Coarse chunks `cy_min..`, all of cells of `cell`.
-    pub chunks: Vec<CoarseChunk>,
+    /// The coarse chunks that may show a face, by `cy` upwards, all of cells of `cell`.
+    pub chunks: Vec<(i32, CoarseChunk)>,
     /// Render data, in cells of `cell`.
     pub tint: CoarseTint,
 }
@@ -56,7 +55,6 @@ impl FarColumn {
         put(&mut raw, u64::from(self.cx as u32));
         put(&mut raw, u64::from(self.cz as u32));
         raw.push(self.cell);
-        put_i(&mut raw, i64::from(self.cy_min));
         put(&mut raw, self.version);
         put(&mut raw, self.tint.grass.map_or(0, |g| u64::from(g) + 1));
         for c in self.tint.corners.iter().flatten() {
@@ -66,8 +64,17 @@ impl FarColumn {
         ensure!(self.tint.water_depth.len() == n * n, "water depths");
         raw.extend_from_slice(&self.tint.water_depth);
         put(&mut raw, self.chunks.len() as u64);
-        for c in &self.chunks {
+        let mut last = None;
+        for (cy, c) in &self.chunks {
             ensure!(c.cell() == self.cell, "chunk in cells of {}", c.cell());
+            match last {
+                None => put_i(&mut raw, i64::from(*cy)),
+                Some(l) => {
+                    ensure!(*cy > l, "chunks out of order");
+                    put(&mut raw, (i64::from(*cy) - i64::from(l) - 1) as u64);
+                }
+            }
+            last = Some(*cy);
             match (c.as_uniform(), c.cells()) {
                 (Some(id), _) => {
                     put(&mut raw, 1);
@@ -89,7 +96,6 @@ impl FarColumn {
         let cz = r.var_max(u64::from(u32::MAX))? as u32 as i32;
         let cell = r.u8()?;
         ensure!(COARSE_CELLS.contains(&cell), "cell of {cell}");
-        let cy_min = i32::try_from(r.var_i()?)?;
         let version = r.var()?;
         let grass = match r.var_max(u64::from(max_id) + 1)? {
             0 => None,
@@ -104,15 +110,27 @@ impl FarColumn {
         let n = r.var_max(MAX_COLUMN_CHUNKS as u64)? as usize;
         let volume = CoarseChunk::volume(cell);
         let mut chunks = Vec::with_capacity(n);
+        let mut last: Option<i32> = None;
         for _ in 0..n {
+            let cy = match last {
+                None => i32::try_from(r.var_i()?)?,
+                Some(l) => {
+                    let gap = r.var_max(u64::from(u32::MAX))?;
+                    i32::try_from(i64::from(l) + 1 + gap as i64).context("chunk cy")?
+                }
+            };
+            last = Some(cy);
             let palette = read_palette(&mut r, max_id, volume)?;
             if palette.len() == 1 {
-                chunks.push(CoarseChunk::uniform(cell, palette[0]));
+                chunks.push((cy, CoarseChunk::uniform(cell, palette[0])));
                 continue;
             }
             let mut cells = vec![0 as BlockId; volume];
             read_runs(&mut r, &palette, &mut cells)?;
-            chunks.push(CoarseChunk::from_cells(cell, cells).context("coarse chunk")?);
+            chunks.push((
+                cy,
+                CoarseChunk::from_cells(cell, cells).context("coarse chunk")?,
+            ));
         }
         if !r.is_empty() {
             bail!("trailing bytes in a far column");
@@ -121,7 +139,6 @@ impl FarColumn {
             cx,
             cz,
             cell,
-            cy_min,
             version,
             chunks,
             tint: CoarseTint {
@@ -214,11 +231,11 @@ mod tests {
                 cx: 17,
                 cz: 4,
                 cell,
-                cy_min: -1,
                 version: 9,
                 chunks: ps
                     .iter()
-                    .map(|p| CoarseChunk::from_padded(p, &b, cell))
+                    .enumerate()
+                    .map(|(k, p)| (3 * k as i32 - 1, CoarseChunk::from_padded(p, &b, cell)))
                     .collect(),
                 tint: CoarseTint::new(&t, cell),
             };
@@ -228,7 +245,7 @@ mod tests {
                 foliage: FoliageMode::Opaque,
                 cell,
             };
-            for (p, c) in ps.iter().zip(&back.chunks) {
+            for (p, (_, c)) in ps.iter().zip(&back.chunks) {
                 let want = mesh_chunk_detail(p, &b, &t, detail);
                 assert!(!want.is_empty(), "cell {cell}: a landscape has faces");
                 assert_eq!(c.mesh(&b, &back.tint.tint()), want, "cell {cell}");
@@ -256,7 +273,7 @@ mod tests {
             }),
         ];
         (
-            prop::collection::vec(chunk, 0..8),
+            prop::collection::vec((chunk, 0i32..4), 0..8),
             prop::collection::vec(any::<u8>(), side * side),
             // Around the seam and far below sea level.
             (
@@ -268,19 +285,30 @@ mod tests {
             prop::option::of(0u16..6),
         )
             .prop_map(
-                move |(chunks, water_depth, (cx, cz, cy_min, version), grass)| FarColumn {
-                    cx,
-                    cz,
-                    cell,
-                    cy_min,
-                    version,
-                    chunks,
-                    tint: CoarseTint {
+                move |(chunks, water_depth, (cx, cz, cy_min, version), grass)| {
+                    // Rising `cy`, with gaps of 0 to 3 chunks.
+                    let mut cy = cy_min;
+                    let chunks = chunks
+                        .into_iter()
+                        .map(|(c, gap)| {
+                            cy += gap;
+                            cy += 1;
+                            (cy - 1, c)
+                        })
+                        .collect();
+                    FarColumn {
+                        cx,
+                        cz,
                         cell,
-                        grass,
-                        corners: [[0.5, 0.25, 1.0]; 4],
-                        water_depth,
-                    },
+                        version,
+                        chunks,
+                        tint: CoarseTint {
+                            cell,
+                            grass,
+                            corners: [[0.5, 0.25, 1.0]; 4],
+                            water_depth,
+                        },
+                    }
                 },
             )
     }
@@ -296,22 +324,24 @@ mod tests {
     }
 
     #[test]
-    fn uniform_chunks_take_two_bytes() {
+    fn uniform_chunks_take_three_bytes() {
         let raw = |n: usize| {
             let col = FarColumn {
                 cx: 0,
                 cz: 0,
                 cell: 8,
-                cy_min: 0,
                 version: 0,
-                chunks: vec![CoarseChunk::uniform(8, AIR); n],
+                chunks: (0..n as i32)
+                    .map(|cy| (cy, CoarseChunk::uniform(8, AIR)))
+                    .collect(),
                 tint: CoarseTint::new(&ChunkTint::NONE, 8),
             };
             zstd::bulk::decompress(&col.compress().unwrap(), MAX_FAR_BYTES)
                 .unwrap()
                 .len()
         };
-        assert_eq!(raw(10) - raw(0), 20);
+        // The first `cy` (0) and each gap (0) take one byte, the palette two.
+        assert_eq!(raw(10) - raw(0), 30);
     }
 
     #[test]
@@ -321,9 +351,8 @@ mod tests {
             cx: 3,
             cz: 4,
             cell: 4,
-            cy_min: 0,
             version: 1,
-            chunks: vec![CoarseChunk::from_padded(&landscape(&b, 0), &b, 4)],
+            chunks: vec![(0, CoarseChunk::from_padded(&landscape(&b, 0), &b, 4))],
             tint: CoarseTint::new(&tint(&b), 4),
         };
         let max = b.len() as BlockId;
@@ -347,8 +376,11 @@ mod tests {
         assert!(FarColumn::decompress(b"not zstd", max).is_err());
         // Chunks and tint must agree with the column's cell.
         let mut mixed = col.clone();
-        mixed.chunks.push(CoarseChunk::uniform(8, AIR));
+        mixed.chunks.push((1, CoarseChunk::uniform(8, AIR)));
         assert!(mixed.compress().is_err());
+        let mut twice = col.clone();
+        twice.chunks.push((0, CoarseChunk::uniform(4, AIR)));
+        assert!(twice.compress().is_err(), "the same cy twice");
         let mut tinted = col;
         tinted.tint = CoarseTint::new(&ChunkTint::NONE, 8);
         assert!(tinted.compress().is_err());

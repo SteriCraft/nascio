@@ -51,7 +51,7 @@ impl History {
         let counters = [
             shared.sent_bytes.load(Ordering::Relaxed),
             s.entity_bytes,
-            shared.cache.built.load(Ordering::Relaxed),
+            shared.cache.stats.built.load(Ordering::Relaxed),
             s.edits,
         ];
         if let Some(t) = self.last {
