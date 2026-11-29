@@ -287,6 +287,7 @@ impl RunningServer {
         };
         let shared = Arc::new(net::Shared {
             seed: world.config.seed,
+            clock: world.config.clock,
             tokens,
             hashing: tokio::sync::Semaphore::new(hash_permits),
             accounts,

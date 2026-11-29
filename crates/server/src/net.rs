@@ -39,6 +39,8 @@ pub struct Shared {
     pub cfg: ServerConfig,
     /// Seed of the world served.
     pub seed: u64,
+    /// The world's clock (real time to game time).
+    pub clock: nascio_core::GameClock,
     pub hello: ServerHello,
     pub cache: Arc<ColumnCache>,
     /// Horizon tiles, shared by every client.
@@ -151,6 +153,29 @@ impl Shared {
     /// How the game time runs now.
     pub fn time(&self) -> TimeFlow {
         *self.time.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The game time now.
+    pub fn now(&self) -> nascio_core::GameTime {
+        self.time().at(&self.clock, unix_ms())
+    }
+
+    /// Sets the time of day at λ = 0 (fraction of the day, `[0, 1)`) on the current game
+    /// day, for every player. As on the window's map, a set time keeps running at its rate
+    /// and real time stops there (paused). Returns the new time.
+    pub fn set_time_of_day(&self, frac: f64) -> nascio_core::GameTime {
+        let flow = self.time();
+        let now_ms = unix_ms();
+        let day = flow.at(&self.clock, now_ms).day_index();
+        let t = nascio_core::GameTime::from_seconds(
+            (day as f64 + frac.clamp(0.0, 1.0)) * nascio_core::consts::SECONDS_PER_DAY,
+        );
+        let rate = match flow {
+            TimeFlow::Real => 0.0,
+            f => f.rate(),
+        };
+        self.set_time(TimeFlow::set(t, now_ms, rate));
+        t
     }
 
     /// Sets how the game time runs, for the server and every player.
@@ -839,6 +864,26 @@ async fn login(shared: &Arc<Shared>, ip: IpAddr, name: &str, auth: &Auth) -> Res
     }
 }
 
+/// The time of day `hh [mm] [ss]` (game hours, minutes and seconds) as a fraction of the
+/// day; `None` for a malformed or out-of-range time.
+pub fn parse_time_of_day(args: &[&str]) -> Option<f64> {
+    if args.is_empty() || args.len() > 3 {
+        return None;
+    }
+    let mut v = [0u32; 3];
+    for (k, a) in args.iter().enumerate() {
+        v[k] = a.parse().ok()?;
+    }
+    let [h, m, s] = v;
+    (h < 24 && m < 60 && s < 60).then(|| f64::from(h * 3_600 + m * 60 + s) / 86_400.0)
+}
+
+/// `hh:mm:ss` of a fraction of the day.
+pub fn hhmmss(day_frac: f64) -> String {
+    let s = (day_frac * 86_400.0).round() as u32 % 86_400;
+    format!("{:02}:{:02}:{:02}", s / 3_600, s / 60 % 60, s % 60)
+}
+
 /// Column offsets within `radius` columns, closest first (ties in a fixed order).
 fn offsets(radius: i32) -> Vec<(i32, i32)> {
     let mut v: Vec<(i32, i32)> = (-radius..=radius)
@@ -1084,6 +1129,31 @@ async fn send_uni(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn times_of_day_are_parsed_and_printed() {
+        assert_eq!(parse_time_of_day(&["12"]), Some(0.5));
+        assert_eq!(parse_time_of_day(&["6", "30"]), Some(6.5 / 24.0));
+        assert_eq!(
+            hhmmss(parse_time_of_day(&["23", "59", "59"]).unwrap()),
+            "23:59:59"
+        );
+        assert_eq!(
+            hhmmss(parse_time_of_day(&["0", "0", "1"]).unwrap()),
+            "00:00:01"
+        );
+        for bad in [
+            &[][..],
+            &["24"],
+            &["12", "60"],
+            &["12", "0", "60"],
+            &["-1"],
+            &["midi"],
+            &["1", "2", "3", "4"],
+        ] {
+            assert_eq!(parse_time_of_day(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn offsets_are_closest_first_and_round() {

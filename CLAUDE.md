@@ -11,6 +11,7 @@ Documents de référence, à lire avant toute tâche importante :
 - `docs/roadmap.md` : les jalons et leurs critères de validation ;
 - `docs/decisions.md` : le journal des décisions, à compléter à chaque décision structurante ;
 - `docs/limites.md` : les limites connues (numérotées L…), auxquelles renvoient les sections « Reste à faire » de `roadmap.md` et `roadmap-serveur.md`.
+- `docs/verifications.md` : ce que l'auteur doit encore vérifier à l'écran, liste cumulative à compléter à la fin de chaque étape.
 
 ## Langues
 - Code, identifiants, noms de crates, messages de commit : **anglais**.

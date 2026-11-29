@@ -484,6 +484,12 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
         "x and z in metres (wrapped on the torus). Without y, the player lands on the highest block that is not air (a tree, the surface of the water), once the columns there are generated; then, as at a respawn, at the nearest free place within 10 m. Players keep their mode. Administrators may write /teleport [name] <x> <z> [y] in the chat.",
     ),
     (
+        "time",
+        "[hh] [mm] [ss] | real",
+        "the game time, set or back to real time",
+        "Without an argument, prints the game time: hour at λ = 0 (the \"origin\" line of the clients' clock), day, year, and whether it is real time or set. With hh [mm] [ss], sets the hour at λ = 0 on the current game day for every player (a game day lasts one real hour): from real time the clock then stays at that hour (paused), a set time keeps its speed. real goes back to real time. The window's map does the same, with the date and the speed.",
+    ),
+    (
         "seed",
         "",
         "the world's seed",
@@ -660,6 +666,34 @@ fn command(server: &RunningServer, line: &str) -> bool {
         }
         Some("stats") => print_stats(server),
         Some("seed") => say!("seed {}", sh.seed),
+        Some("time") => {
+            use nascio_server::net::{hhmmss, parse_time_of_day};
+            let args: Vec<&str> = words.collect();
+            let show = |t: nascio_core::GameTime| {
+                let how = match sh.time() {
+                    nascio_core::TimeFlow::Real => "real time".to_owned(),
+                    f if f.rate() == 0.0 => "set, paused".to_owned(),
+                    f => format!("set, ×{}", f.rate()),
+                };
+                say!(
+                    "game time {} at λ = 0, day {}, year {} ({how})",
+                    hhmmss(t.day_frac()),
+                    t.day_of_year().floor(),
+                    t.year()
+                );
+            };
+            match args.as_slice() {
+                [] => show(sh.now()),
+                ["real"] => {
+                    sh.set_time(nascio_core::TimeFlow::Real);
+                    show(sh.now());
+                }
+                a => match parse_time_of_day(a) {
+                    Some(frac) => show(sh.set_time_of_day(frac)),
+                    None => say!("time [hh] [mm] [ss] | real (hh < 24, mm and ss < 60)"),
+                },
+            }
+        }
         Some("spawns") => {
             let sp = &sh.spawns;
             if let Some(p) = sp.fixed {

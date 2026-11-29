@@ -1,5 +1,6 @@
 //! The game time is the server's: a client connected while the administrator sets it sees
-//! the same instant (its clock offset measured by the probes), then real time again.
+//! the same instant (its clock offset measured by the probes), an hour set by the console
+//! (`time hh mm`), then real time again.
 
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,27 @@ async fn clients_follow_the_server_time() {
     assert!(
         (server_now - client_now).abs() < 3_600.0 * 0.2,
         "{server_now} {client_now}"
+    );
+
+    // The console's `time 13 30`: half past one at λ = 0, same day, paused from real time,
+    // at its speed from a set time.
+    server.shared.set_time(TimeFlow::Real);
+    let day = server.shared.now().day_index();
+    let t = server.shared.set_time_of_day(13.5 / 24.0);
+    assert_eq!(t.day_index(), day);
+    assert!((t.day_frac() - 13.5 / 24.0).abs() < 1e-9);
+    assert_eq!(server.shared.time().rate(), 0.0, "paused");
+    let end = Instant::now() + Duration::from_secs(10);
+    while (c.time.now(&clock).day_frac() - 13.5 / 24.0).abs() > 1e-6 {
+        assert!(Instant::now() < end, "the hour did not come");
+        let _ = c.next(Duration::from_millis(50)).await;
+    }
+    server.shared.set_time(fast);
+    server.shared.set_time_of_day(0.25);
+    assert_eq!(
+        server.shared.time().rate(),
+        3_600.0,
+        "a set time keeps its speed"
     );
 
     server.shared.set_time(TimeFlow::Real);
