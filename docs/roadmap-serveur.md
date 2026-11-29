@@ -65,7 +65,7 @@ Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou 
 - [x] Mesurer l'état de départ avec `netbot` à 2 048 m (fait le 2026-11-29, `reports/lointain-mesures.md`) : 0,4 à 3,2 Ko par colonne selon le biome (forêt : 38,7 Mo pour le disque) ; remplissage en 36 s, limité par le budget ; sans budget, 10 s, limité par la génération (7 à 9 ms par colonne, quel que soit son contenu) ; 2,7 Go de mémoire pour le miroir décodé d'un client.
 - [x] **Dictionnaire zstd** pour les colonnes — mesuré le 2026-11-29 (`netbench dict`, `reports/lointain-mesures.md`, étape 5) : 2 % sur les colonnes complètes, 8 à 18 % sur les lointaines, loin des 30 à 50 % attendus (le codec v2 laisse peu de redondance). Reporté par l'auteur aux optimisations potentielles (ci-dessous).
 - [x] Niveau zstd plus élevé — fait le 2026-11-29 (à valider) : niveau 19 (colonnes complètes −12 %, +0,5 ms de construction payée une fois) ; forêt à 2 048 m 13,2 → 11,8 Mo.
-- [ ] Colonnes déjà vues par le client non renvoyées : avec le cache disque du client (L16), le client annonce la version qu'il détient et le serveur ne renvoie que les colonnes changées. Plus gros gain pour les joueurs qui reviennent au même endroit.
+- [x] Colonnes déjà vues par le client non renvoyées — fait le 2026-11-29 (à valider ; protocole 20 ; `reports/lointain-mesures.md`, étape 6) : cache disque des colonnes chez le client, version par colonne, annonce (`Have`) et colonnes citées au lieu d'envoyées (`Kept`) ; seconde connexion en forêt en 0,4 s au lieu de 12,1 à 2 048 m, 0,7 s au lieu de 27,9 à 4 096 m, sans octet de colonne ni génération (L16).
 - [x] **Lointain réduit** (étape « Prochaine étape » de `roadmap.md`) — fait à 2 048 m (2026-11-29, à valider ; protocole 19 ; `reports/lointain-mesures.md`) : colonnes complètes jusqu'à 1 024 m, colonnes lointaines en cellules de 4 m jusqu'à 2 048 m et de 8 m au-delà, dans un cache à part, produites sans remplir les chunks ; en forêt, 13,2 Mo au lieu de 38,7, remplissage en 13 s au lieu de 36 au budget de 1 Mio/s, 7,2 s au lieu de 10,1 sans budget, miroir du client 0,7 Go au lieu de 2,7 (L22).
 - [ ] Cache disque des colonnes compressées sur le serveur, clé (colonne, version) : plus de régénération après un redémarrage ; génération anticipée autour des points d'apparition et dans le sens de la marche des joueurs.
 - [ ] Taille du cache comptée en octets plutôt qu'en colonnes, et dimensionnée selon le nombre de joueurs.
@@ -74,7 +74,7 @@ Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou 
 **Améliorations repérées** :
 - [ ] Statut d'administrateur pris en compte sans reconnexion (L9).
 - [ ] `swarm` avec la physique des joueurs, pour expliquer les pas manquants (L12, L13).
-- [ ] Cache disque des colonnes dans le client (L16).
+- [x] Cache disque des colonnes dans le client (fait le 2026-11-29, étape 6 du lointain ; angles morts : L16).
 - [ ] Libérer plus vite le compte d'un client qui a planté (L10).
 
 **Optimisations potentielles (pour plus tard)** :

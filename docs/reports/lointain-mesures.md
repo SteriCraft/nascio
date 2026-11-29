@@ -286,3 +286,37 @@ Lecture :
 
 ### Modification de la spec (validée par l'auteur le 2026-11-29, appliquée)
 - **§8.3**, 3ᵉ point : « Les chunks voyagent par lots compressés en zstd (**niveau 19**) ».
+
+## Étape 6 : cache disque des colonnes chez le client, colonnes non renvoyées (2026-11-29)
+Protocole 20. Choix validés par l'auteur avant le travail : une version par colonne, un plafond de 2 Go.
+
+### Ce qui change
+- **Version d'une colonne** : la plus grande, sur ses 3 × 3 colonnes, du numéro de la dernière édition de chaque colonne (`DeltaStore::column_lsn`, 0 si jamais éditée), au lieu du numéro de sa région de 800 m. Une édition ne change donc plus que 9 colonnes, au lieu des 625 de sa région (et de ses voisines pour les lointaines). Après un redémarrage, une colonne éditée reprend le numéro de son fichier de région : jamais moins que sa vraie dernière édition, au pire un renvoi de trop. Les fichiers ne changent pas.
+- **Identifiant du cache** (`ServerHello.column_cache`) : empreinte d'un identifiant aléatoire tiré une fois par dossier d'éditions (`deltas/history-id`), de la version du protocole et de la table des blocs. Un historique neuf ne reprend jamais les versions d'un ancien.
+- **Annonce** : à la connexion, le client annonce ce que son disque tient autour du point d'apparition (`ClientMsg::Have`, 8 192 colonnes par message, le dernier avec `done`), puis, à chaque changement de paquet du joueur, les paquets nouveaux à portée. Le serveur attend la fin de l'annonce (3 s au plus) avant d'envoyer.
+- **Réponse** : arrivé sur une colonne dans son ordre d'envoi, si le client la tient au même niveau et à la même version, le serveur l'abonne, lit la version après l'abonnement, et ne l'envoie pas : il la cite dans `ServerMsg::Kept` (regroupés par passage, avec le numéro d'envoi), sans la générer. Il retient aussi ce qu'il envoie à un client qui garde ses colonnes : une colonne quittée puis retrouvée dans la même connexion n'est pas renvoyée. Une colonne absente du disque ou abîmée est redemandée (`Resend`, désormais aussi pour les lointaines).
+- **Disque du client** (`nascio_client::disk`) : `client-cache/g<version>-<empreinte>/columns-<identifiant>/`, paquets de 25 × 25 colonnes (800 m, un fichier `p<x>_<z>.bin` chacun) où chaque colonne reçue s'ajoute telle qu'elle est arrivée (compressée), avec sa version et une somme de contrôle. Un paquet est réécrit quand ses anciennes copies pèsent plus que les vivantes ; au-delà du plafond (`column_cache_mb` dans `client-settings.toml`, 2 048 Mo), les paquets les plus loin du joueur sont supprimés. Un verrou de fichier réserve le dossier à un client : un second client lancé du même endroit se passe du cache.
+
+### Mesures (`netbot --cache`, serveur local, forêt de l'étape 0, budget de 1 Mio/s)
+
+| Cas | Octets de colonnes reçus | Remplissage | Colonnes générées par le serveur |
+|---|---|---|---|
+| 2 048 m, première connexion | 11,8 Mo | 12,1 s | 13 673 |
+| 2 048 m, seconde connexion | 0 | 0,4 s | 0 (13 673 citées) |
+| 2 048 m, serveur redémarré à froid, client au cache plein | 0 | 0,4 s | 0 (4 pour poser le joueur) |
+| 4 096 m, première connexion | 17,6 Mo | 27,9 s | 51 433 |
+| 4 096 m, seconde connexion | 0 | 0,7 s | 0 |
+
+- L'annonce lit 9 à 104 paquets en 0,04 à 0,06 s ; le cache pèse 12 Mo à 2 048 m et 18 Mo à 4 096 m. Les messages `Kept` coûtent environ 12 octets par colonne (0,6 Mo pour la vue de 4 096 m), hors des octets de colonnes ci-dessus.
+- Le remplissage n'est plus limité ni par le budget ni par la génération, mais par la lecture du disque et le décodage chez le client (netbot ne maille pas : dans le visualiseur, c'est le maillage qui limitera).
+- Test de bout en bout `crates/server/tests/disk_cache.rs` : après une édition au bord des colonnes complètes, une seconde connexion ne reçoit que les 4 colonnes complètes que l'édition a atteintes. Les 5 lointaines atteintes étaient déjà arrivées à leur nouvelle version au premier client, qui les avait gardées. Toutes les autres sont citées, et l'édition est bien là.
+
+### Ce qui reste (L16 révisée)
+- Une édition renvoie ses 3 × 3 colonnes, même si seule la sienne a changé de blocs (la plage de chunks d'une voisine peut changer).
+- Une sauvegarde du dossier `deltas/` restaurée garde son identifiant, alors que ses numéros d'édition reprennent plus bas : un client pourrait garder une colonne périmée. Pour l'éviter, supprimer `deltas/history-id` en restaurant.
+- Un second client lancé depuis le même dossier n'a pas de cache de colonnes.
+
+### Modification de la spec proposée (§8.3, à valider)
+- Remplacer « Une colonne porte une version : le LSN de sa région (§5) lu avant ses chunks. » par : « Une colonne, complète ou lointaine, porte une version : le plus grand, sur ses 3 × 3 colonnes, du numéro de la dernière édition de chaque colonne (0 si jamais éditée ; après un redémarrage, le numéro du fichier de sa région pour une colonne éditée), lu avant ses chunks. »
+- Dans « **Colonne lointaine** », supprimer « Sa version est le plus grand LSN des régions de ses 3 × 3 colonnes. »
+- Remplacer « Le client pourra garder aussi les colonnes reçues dans ce cache disque, indexées par la position et la version (à venir). » par : « **Colonnes en cache** (protocole 20) : `ServerHello.column_cache` nomme le cache (empreinte de l'identifiant aléatoire de l'historique des éditions, de la version du protocole et de la table des blocs). Le client garde les colonnes reçues, complètes et lointaines, dans `columns-<nom>/`, par paquets de 25 × 25 colonnes, au plus `column_cache_mb` (2 048 Mo), les paquets les plus éloignés supprimés d'abord. Il annonce celles qu'il tient (`Have`) à la connexion, puis en avançant ; le serveur commence à envoyer après l'annonce (3 s au plus). Une colonne que le client tient au niveau et à la version où elle serait envoyée ne l'est pas : le serveur la cite (`Kept`, avec son numéro d'envoi), et le client la lit sur son disque, ou la redemande (`Resend`) s'il ne l'a plus. »

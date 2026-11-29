@@ -27,7 +27,14 @@ use nascio_voxel::chunk::ChunkDeltas;
 use nascio_voxel::{ColumnSet, DeltaStore, Terrain};
 use tokio::sync::{OnceCell, Semaphore};
 
-type Cell = Arc<OnceCell<Arc<[u8]>>>;
+/// A compressed column and its version ([`ColumnCache::version`] when it was read).
+#[derive(Clone, Debug)]
+pub struct Built {
+    pub version: u64,
+    pub bytes: Arc<[u8]>,
+}
+
+type Cell = Arc<OnceCell<Built>>;
 
 /// Statistics of one cache.
 #[derive(Debug, Default)]
@@ -131,10 +138,18 @@ impl ColumnCache {
 
     /// The compressed column `(cx, cz)`, built if needed.
     pub async fn get(self: &Arc<Self>, cx: i32, cz: i32) -> anyhow::Result<Arc<[u8]>> {
+        Ok(self.get_built(cx, cz).await?.bytes)
+    }
+
+    /// [`get`](Self::get) with the column's version.
+    pub async fn get_built(self: &Arc<Self>, cx: i32, cz: i32) -> anyhow::Result<Built> {
         let k = wrap_column(cx, cz);
         let me = self.clone();
-        self.serve(self.full.cell(k), &self.stats, move || me.build(k.0, k.1))
-            .await
+        self.serve(self.full.cell(k), &self.stats, move || {
+            let c = me.column(k.0, k.1);
+            Ok((c.version, c.compress()?))
+        })
+        .await
     }
 
     /// The compressed far column `(cx, cz)` in cells of `cell` blocks (one of
@@ -145,11 +160,22 @@ impl ColumnCache {
         cz: i32,
         cell: u8,
     ) -> anyhow::Result<Arc<[u8]>> {
+        Ok(self.get_far_built(cx, cz, cell).await?.bytes)
+    }
+
+    /// [`get_far`](Self::get_far) with the column's version.
+    pub async fn get_far_built(
+        self: &Arc<Self>,
+        cx: i32,
+        cz: i32,
+        cell: u8,
+    ) -> anyhow::Result<Built> {
         anyhow::ensure!(COARSE_CELLS.contains(&cell), "cell of {cell}");
         let (cx, cz) = wrap_column(cx, cz);
         let me = self.clone();
         self.serve(self.far.cell((cx, cz, cell)), &self.far_stats, move || {
-            me.build_far(cx, cz, cell)
+            let c = me.far_column(cx, cz, cell);
+            Ok((c.version, c.compress()?))
         })
         .await
     }
@@ -159,17 +185,17 @@ impl ColumnCache {
         &self,
         cell: Cell,
         stats: &CacheStats,
-        build: impl FnOnce() -> anyhow::Result<Vec<u8>> + Send + 'static,
-    ) -> anyhow::Result<Arc<[u8]>> {
+        build: impl FnOnce() -> anyhow::Result<(u64, Vec<u8>)> + Send + 'static,
+    ) -> anyhow::Result<Built> {
         stats.requests.fetch_add(1, Ordering::Relaxed);
         if cell.initialized() {
             stats.hits.fetch_add(1, Ordering::Relaxed);
         }
-        let bytes = cell
+        let built = cell
             .get_or_try_init(|| async {
                 let _permit = self.builders.acquire().await?;
                 let start = std::time::Instant::now();
-                let bytes = tokio::task::spawn_blocking(build)
+                let (version, bytes) = tokio::task::spawn_blocking(build)
                     .await
                     .context("column builder")??;
                 stats.built.fetch_add(1, Ordering::Relaxed);
@@ -179,10 +205,13 @@ impl ColumnCache {
                 stats
                     .build_us
                     .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-                Ok::<_, anyhow::Error>(Arc::<[u8]>::from(bytes))
+                Ok::<_, anyhow::Error>(Built {
+                    version,
+                    bytes: Arc::from(bytes),
+                })
             })
             .await?;
-        Ok(bytes.clone())
+        Ok(built.clone())
     }
 
     /// Drops a column (it was edited), and the far columns whose border reads it.
@@ -201,10 +230,23 @@ impl ColumnCache {
         self.column(cx, cz).compress()
     }
 
+    /// Version of column `(cx, cz)`, full or far: the highest [`DeltaStore::column_lsn`] of
+    /// its 3 × 3 columns, whose edits may change its chunk range or its border. Read before
+    /// the chunks: an edit missing from them is numbered above. Clients cache columns by it.
+    pub fn version(&self, cx: i32, cz: i32) -> u64 {
+        (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
+            .map(|(dx, dz)| {
+                let (x, z) = wrap_column(cx + dx, cz + dz);
+                self.deltas.column_lsn(x, z)
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Column `(cx, cz)` as sent, before encoding: generation and deltas.
     pub fn column(&self, cx: i32, cz: i32) -> Column {
-        // The version is read before the chunks: an edit missing from them is numbered above.
-        let version = self.deltas.region_lsn(cx, cz);
+        let version = self.version(cx, cz);
         let col = ColumnSet::new(&self.terrain, cx, cz);
         let range = col.chunk_range(self.terrain.config().underground_chunks);
         let touched = self.deltas.touched_ys(cx, cz);
@@ -237,15 +279,7 @@ impl ColumnCache {
     /// with their border and the edits, resampled.
     pub fn far_column(&self, cx: i32, cz: i32, cell: u8) -> FarColumn {
         let (cx, cz) = wrap_column(cx, cz);
-        // Read before the chunks, over the regions the border reads.
-        let version = (-1..=1)
-            .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
-            .map(|(dx, dz)| {
-                let (x, z) = wrap_column(cx + dx, cz + dz);
-                self.deltas.region_lsn(x, z)
-            })
-            .max()
-            .unwrap_or(0);
+        let version = self.version(cx, cz);
         let col = ColumnSet::new(&self.terrain, cx, cz);
         let range = col.chunk_range(self.terrain.config().underground_chunks);
         let touched = self.deltas.touched_ys(cx, cz);

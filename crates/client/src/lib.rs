@@ -6,6 +6,7 @@
 //! (checked by `tests/no_generation.rs`). The block table comes from the server's hello.
 
 pub mod discovery;
+pub mod disk;
 pub mod edits;
 pub mod entities;
 pub mod mirror;

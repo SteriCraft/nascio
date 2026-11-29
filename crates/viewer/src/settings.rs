@@ -49,6 +49,9 @@ pub struct Saved {
     pub auto_jump: bool,
     /// A predicted edit the server has not answered after this long is undone, ms.
     pub edit_timeout_ms: u32,
+    /// Disk cache of the columns received (`client-cache/`), MB at most (author's decision,
+    /// 2026-11-29: about a hundred places seen at 4 096 m). 0: no column cache.
+    pub column_cache_mb: u32,
 }
 
 impl Default for Saved {
@@ -72,6 +75,7 @@ impl Default for Saved {
             fov_deg: crate::player::FOV_DEFAULT_DEG,
             auto_jump: false,
             edit_timeout_ms: 1000,
+            column_cache_mb: 2048,
         }
     }
 }

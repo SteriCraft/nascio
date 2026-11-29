@@ -34,7 +34,7 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 
 **L15. Le mot de passe est en clair dans `client-settings.toml`**, à côté de l'exécutable du client, enregistré après une connexion réussie. Les joueurs passeront par les jetons du site ; le secret reste surtout pour les administrateurs. Source : `reports/chantier-interfaces.md`.
 
-**L16. Le client ne garde pas les colonnes sur le disque.** Seuls le ciel et les tuiles d'horizon sont en cache (`client-cache/`) : chaque connexion retélécharge les colonnes. Source : spec §8.3.
+**L16. Le cache disque des colonnes du client a des angles morts** (étape 6 du lointain, 2026-11-29). Une édition fait renvoyer ses 3 × 3 colonnes, même celles dont les blocs n'ont pas changé. Une sauvegarde de `deltas/` restaurée garde son identifiant d'historique alors que ses numéros d'édition reprennent plus bas : un client pourrait garder une colonne périmée (supprimer `deltas/history-id` en restaurant). Un second client lancé depuis le même dossier se passe du cache de colonnes (verrou). La liste `Kept` coûte environ 12 octets par colonne citée. Source : `reports/lointain-mesures.md`, étape 6.
 
 **L17. Le feuillage ajouré coûte surtout dans les ombres.** Mesuré sur le portable à fréquence fixe (1 400 MHz), forêt à 1 024 m avec les niveaux de détail : rayon de découpe 4 colonnes +1,1 ms de GPU en moyenne et +3,1 ms au p95 par rapport au feuillage opaque, rayon 3 +0,9 et +2,5 ms ; p95 du temps d'image 12,6, 11,5 et 8,5 ms, tous sous le seuil de 16,7 ms. Pour la lever : réduire le rayon (`[render] foliage_cutout_chunks`), ou projeter les ombres du feuillage sans découpe. Source : `reports/banc-2026-11.md`.
 

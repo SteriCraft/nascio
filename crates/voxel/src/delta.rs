@@ -274,6 +274,9 @@ struct Region {
     chunks: BTreeMap<(i32, i32, i32), Arc<ChunkDelta>>,
     /// Sequence number of the last journal record applied (from the file, then the edits).
     lsn: u64,
+    /// Per modified column, an upper bound of the number of its last edit: the file's number
+    /// for the columns read from it, then each edit's own.
+    columns: BTreeMap<(i32, i32), u64>,
     /// Holds edits that are not in the region file yet (only in the journal).
     dirty: bool,
     /// Why the region could not be read: it then reads as unmodified and refuses edits
@@ -607,10 +610,16 @@ impl DeltaStore {
         match result {
             Ok((file_lsn, migrated)) => {
                 g.lsn = file_lsn;
+                g.columns = chunks
+                    .keys()
+                    .map(|&(cx, cz, _)| ((cx, cz), file_lsn))
+                    .collect();
                 let records = lock(&self.pending).remove(&r).unwrap_or_default();
                 for p in records.iter().filter(|p| p.lsn > file_lsn) {
                     set_in(&mut chunks, p.pos, p.id, self.cfg.palette_above);
                     g.lsn = p.lsn;
+                    g.columns
+                        .insert((p.pos.chunk().cx, p.pos.chunk().cz), p.lsn);
                     g.dirty = true;
                 }
                 g.chunks = chunks;
@@ -673,6 +682,7 @@ impl DeltaStore {
             }
             set_in(&mut g.chunks, p, id, self.cfg.palette_above);
             g.lsn = lsn;
+            g.columns.insert((c.cx, c.cz), lsn);
             g.dirty = true;
         }
         drop(r);
@@ -803,6 +813,16 @@ impl DeltaStore {
     pub fn region_lsn(&self, cx: i32, cz: i32) -> u64 {
         let r = self.region(region_of(cx, cz));
         read(&r).lsn
+    }
+
+    /// At least the number of the last edit of column `(cx, cz)` (0 if never edited): the
+    /// number of the edit in this run, or the region file's number for a column edited
+    /// before. It only grows, across restarts too. Read it **before** the chunks of a
+    /// column, and every edit of it missing from them has a higher number.
+    pub fn column_lsn(&self, cx: i32, cz: i32) -> u64 {
+        let n = ChunkPos::new(cx, 0, cz);
+        let r = self.region(region_of(n.cx, n.cz));
+        read(&r).columns.get(&(n.cx, n.cz)).copied().unwrap_or(0)
     }
 
     /// Whether column `(cx, cz)` holds a modified block.
@@ -1537,6 +1557,36 @@ mod tests {
         assert_eq!(s.set(BlockPos::new(1, 0, 0), stone).unwrap(), 3);
         assert_eq!(s.region_lsn(0, 0), 3);
         assert_eq!(s.region_lsn(100, 0), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn each_column_keeps_the_number_of_its_last_edit() {
+        let b = blocks();
+        let stone = b.id("granite").unwrap();
+        let d = dir("column-lsn");
+        let (s, _) = DeltaStore::open(&d, 1, "h", &b, DeltaConfig::default()).unwrap();
+        s.set(BlockPos::new(0, 0, 0), stone).unwrap();
+        s.set(BlockPos::new(40, 0, 0), stone).unwrap();
+        s.set(BlockPos::new(-1, 0, 0), stone).unwrap();
+        // Same region, other columns; the last one across the seam.
+        assert_eq!(s.column_lsn(0, 0), 1);
+        assert_eq!(s.column_lsn(1, 0), 2);
+        assert_eq!(s.column_lsn(-1, 0), 3);
+        assert_eq!(s.column_lsn(CHUNKS_PER_AXIS - 1, 0), 3);
+        assert_eq!(s.column_lsn(2, 0), 0);
+        assert_eq!(s.region_lsn(2, 0), 2);
+        // After a checkpoint and a restart, an edited column reads its region file's number:
+        // never below its last edit.
+        s.checkpoint().unwrap();
+        drop(s);
+        let (s, _) = DeltaStore::open(&d, 1, "h", &b, DeltaConfig::default()).unwrap();
+        assert_eq!(s.column_lsn(0, 0), 2);
+        assert_eq!(s.column_lsn(1, 0), 2);
+        assert_eq!(s.column_lsn(2, 0), 0);
+        assert_eq!(s.set(BlockPos::new(64, 0, 0), stone).unwrap(), 4);
+        assert_eq!(s.column_lsn(2, 0), 4);
+        assert_eq!(s.column_lsn(0, 0), 2);
         let _ = std::fs::remove_dir_all(&d);
     }
 

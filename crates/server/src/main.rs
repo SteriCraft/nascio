@@ -371,7 +371,7 @@ fn print_stats(server: &RunningServer) {
     let sh = &server.shared;
     let load = |a: &std::sync::atomic::AtomicU64| a.load(std::sync::atomic::Ordering::Relaxed);
     say!(
-        "players {} · tick p50 {:.2} ms p99 {:.2} ms (movement p99 {:.2} ms, replication p99 {:.2} ms) · steps {} (without commands {}) · deaths {} · sim columns {} ({:.1} MB) · edits {} (refused {}) · columns built {} ({:.1} s of generation, cache hits {}/{}) · far columns built {} ({:.1} MB, {:.1} s, cache hits {}/{}) · sent {} full and {} far ({:.1} MB) · entities {} datagrams ({:.1} MB, {} skipped) · abuse events {}",
+        "players {} · tick p50 {:.2} ms p99 {:.2} ms (movement p99 {:.2} ms, replication p99 {:.2} ms) · steps {} (without commands {}) · deaths {} · sim columns {} ({:.1} MB) · edits {} (refused {}) · columns built {} ({:.1} s of generation, cache hits {}/{}) · far columns built {} ({:.1} MB, {:.1} s, cache hits {}/{}) · sent {} full and {} far ({:.1} MB), {} kept by clients · entities {} datagrams ({:.1} MB, {} skipped) · abuse events {}",
         s.players,
         s.tick_ms(0.5),
         s.tick_ms(0.99),
@@ -396,6 +396,7 @@ fn print_stats(server: &RunningServer) {
         load(&sh.sent_columns),
         load(&sh.sent_far),
         load(&sh.sent_bytes) as f64 / 1e6,
+        load(&sh.kept_columns),
         s.entity_datagrams,
         s.entity_bytes as f64 / 1e6,
         s.entity_skipped,

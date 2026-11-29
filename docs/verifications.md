@@ -35,5 +35,12 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Raccord horizon–chunks à 4 km** : en hauteur (300 à 500 m), regarder le bord des chunks. Attendu : pas de marche ni de fente plus visible qu'à 2 km.
 - [ ] **Fluidité** : voler une minute à 4 096 m connecté et noter le temps d'image (F3), à comparer avec 2 048 m.
 
+## Cache disque des colonnes (étape 6, 2026-11-29)
+- [ ] **Retour au même endroit** : se connecter, attendre que tout soit là, quitter, se reconnecter. Attendu : le sol et le lointain reviennent en moins d'une seconde ou deux (le temps du maillage), au lieu d'une douzaine de secondes ; dans la console du serveur, `stats` compte des colonnes « kept by clients ».
+- [ ] **Édition entre deux visites** : se connecter, construire un mur, quitter ; se reconnecter avec un autre compte ou après un redémarrage du serveur. Attendu : le mur est là, sans trou autour.
+- [ ] **Édition par un autre pendant l'absence** : avec un second client, construire pendant que le premier est déconnecté, puis reconnecter le premier. Attendu : la construction est visible, de près comme de loin.
+- [ ] **Deux clients depuis le même dossier** : lancer deux fois le même exécutable. Attendu : les deux se connectent ; le second recharge tout du serveur (le cache est réservé au premier).
+- [ ] **Taille** : `client-cache/g…/columns-…/` pèse une douzaine de Mo à 2 048 m, une vingtaine à 4 096 m ; `column_cache_mb = 0` dans `client-settings.toml` coupe le cache.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

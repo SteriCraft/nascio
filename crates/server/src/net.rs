@@ -20,8 +20,8 @@ use nascio_protocol::far::{self, FULL, Ring};
 use nascio_protocol::frame::{Deframer, MAX_CONTROL_FRAME, frame};
 use nascio_protocol::horizon::MAX_TILES_PER_REQUEST;
 use nascio_protocol::messages::{
-    Auth, Chat, ClientMsg, CommandError, MAX_CHAT_CHARS, ServerHello, ServerMsg, from_bytes,
-    to_bytes,
+    Auth, CachedColumn, Chat, ClientMsg, CommandError, HAVE_WAIT_MS, MAX_CACHED_PER_MSG,
+    MAX_CHAT_CHARS, ServerHello, ServerMsg, from_bytes, to_bytes,
 };
 use nascio_protocol::player::{Commands, InputQueue};
 use tokio::sync::mpsc;
@@ -54,6 +54,8 @@ pub struct Shared {
     pub sent_bytes: AtomicU64,
     pub sent_columns: AtomicU64,
     pub sent_far: AtomicU64,
+    /// Columns the clients took from their disk cache (`Kept`), full and far.
+    pub kept_columns: AtomicU64,
     /// `WorldSky` and horizon tiles sent (statistics; the client cache test reads them).
     pub sent_skies: AtomicU64,
     pub sent_tiles: AtomicU64,
@@ -413,6 +415,10 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
         ip,
         out,
         subs: Mutex::new(BTreeMap::new()),
+        have: Mutex::new(BTreeMap::new()),
+        kept: Mutex::new(Vec::new()),
+        announced: AtomicBool::new(false),
+        keeps: AtomicBool::new(false),
         view: Mutex::new(View {
             pos: sh.spawn,
             ..View::default()
@@ -727,14 +733,41 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
                     });
                 }
                 ClientMsg::Resend { column } => {
-                    // Sent again under the client's budget, once the streamer sees it missing.
-                    // Not held (forgotten meanwhile by the server, or never sent): ignored.
-                    // Only a full column: a far one has no edits below its chunks.
+                    // Sent again under the client's budget, once the streamer sees it missing,
+                    // and no longer taken from the client's cache. Not held (forgotten
+                    // meanwhile by the server, or never sent): ignored.
                     let k = wrap_column(column[0], column[1]);
                     let mut subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
-                    if subs.get(&k) == Some(&FULL) {
-                        subs.remove(&k);
+                    if subs.remove(&k).is_some() {
+                        let mut have = link.have.lock().unwrap_or_else(|e| e.into_inner());
+                        have.retain(|&(cx, cz, _), _| (cx, cz) != k);
                         link.rescan.store(true, Ordering::Relaxed);
+                    }
+                }
+                ClientMsg::Have {
+                    columns,
+                    done,
+                    keeps,
+                } => {
+                    if columns.len() > MAX_CACHED_PER_MSG {
+                        violations += 1;
+                        abuse("have", &format!("{} columns announced", columns.len()));
+                        continue;
+                    }
+                    let mut have = link.have.lock().unwrap_or_else(|e| e.into_inner());
+                    for c in columns {
+                        if have.len() >= MAX_HAVE_COLUMNS {
+                            abuse("have", "too many columns announced, the rest dropped");
+                            break;
+                        }
+                        if c.cell == FULL || cfg.rings.iter().any(|r| r.cell == c.cell) {
+                            let (cx, cz) = wrap_column(c.column[0], c.column[1]);
+                            have.insert((cx, cz, c.cell), c.version);
+                        }
+                    }
+                    if done {
+                        link.keeps.store(keeps, Ordering::Relaxed);
+                        link.announced.store(true, Ordering::Relaxed);
                     }
                 }
                 ClientMsg::ViewRadius { radius_m } => {
@@ -916,6 +949,13 @@ const MIN_VIEW_RADIUS_M: u32 = 64;
 /// Columns per `Forget` message at most (a few bytes each).
 const FORGET_BATCH: usize = 4_096;
 
+/// Columns a client's disk may hold for the server at most (`PlayerLink::have`): about
+/// five times a view of 4 096 m. Beyond, the farthest are dropped (sent again if needed).
+const MAX_HAVE_COLUMNS: usize = 262_144;
+
+/// Bytes reserved for a column the client may take from its disk (`Kept`, about its entry).
+const KEPT_RESERVE: f64 = 16.0;
+
 /// Bytes reserved for a tile until it is sent (about its compressed size).
 const TILE_RESERVE: f64 = 3_000.0;
 
@@ -928,6 +968,10 @@ const FAR_RESERVE: f64 = 256.0;
 /// ring for a coarser one keeps its level within `forget_margin_m` ([`far::keeps`]); one
 /// that enters a finer ring is sent again at once. Once the columns in range are all sent,
 /// sends the horizon tiles the client asked, out of the same budget.
+///
+/// Starts once the client announced its disk cache (`Have` with `done`), or after
+/// [`HAVE_WAIT_MS`]. A column the client holds on its disk at the level and version it would
+/// be sent at is not sent: the client takes it from there (`Kept`, sent in batches).
 async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: Arc<Shared>) {
     let cfg = &shared.cfg;
     let margin = i64::from(cfg.forget_margin_m) / i64::from(CHUNK_SIZE);
@@ -961,7 +1005,9 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
     // Send number of the last column sent: the client keeps the latest one of each column
     // (a full column and the far one replacing it travel on different streams).
     let mut seq = 0u64;
+    let started = Instant::now();
     loop {
+        flush_kept(&link);
         tokio::select! {
             _ = conn.closed() => return,
             Some(done) = flight.join_next(), if !flight.is_empty() => {
@@ -978,6 +1024,11 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
         let now = Instant::now();
         tokens = (tokens + budget * (now - last).as_secs_f64()).min(budget);
         last = now;
+        if !link.announced.load(Ordering::Relaxed)
+            && started.elapsed() < Duration::from_millis(HAVE_WAIT_MS)
+        {
+            continue;
+        }
         if link.rescan.swap(false, Ordering::Relaxed) {
             complete = None;
             plan_at = None;
@@ -1044,6 +1095,24 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             for k in &out {
                 subs.remove(k);
             }
+            let mut have = link.have.lock().unwrap_or_else(|e| e.into_inner());
+            if have.len() > MAX_HAVE_COLUMNS {
+                // The farthest go first.
+                let mut by_distance: Vec<(i64, (i32, i32, u8))> = have
+                    .keys()
+                    .map(|&(cx, cz, cell)| {
+                        let (dx, dz) = (torus::delta_chunks(pcx, cx), torus::delta_chunks(pcz, cz));
+                        (
+                            -(i64::from(dx).pow(2) + i64::from(dz).pow(2)),
+                            (cx, cz, cell),
+                        )
+                    })
+                    .collect();
+                by_distance.sort_unstable();
+                for (_, k) in &by_distance[..have.len() - MAX_HAVE_COLUMNS * 3 / 4] {
+                    have.remove(k);
+                }
+            }
             out.into_iter().map(|(x, z)| [x, z]).collect()
         };
         // In pieces, well under the control frame size (a teleport forgets a whole ring).
@@ -1079,33 +1148,80 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
                 complete = Some((pcx, pcz));
                 break;
             };
-            let conn = conn.clone();
-            let shared = shared.clone();
+            // The version the client's disk holds at this level, if any.
+            let cached = link
+                .have
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(cx, cz, level))
+                .copied();
+            let (conn, shared, link) = (conn.clone(), shared.clone(), link.clone());
             seq += 1;
-            if level == FULL {
-                tokens -= COLUMN_RESERVE;
-                flight.spawn(async move {
-                    let bytes = shared.cache.get(cx, cz).await?;
-                    send_uni(&conn, UniKind::Column, seq, &bytes).await?;
-                    shared.sent_columns.fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .sent_bytes
-                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                    Ok(bytes.len() as f64 - COLUMN_RESERVE)
-                });
-            } else {
-                tokens -= FAR_RESERVE;
-                flight.spawn(async move {
-                    let bytes = shared.cache.get_far(cx, cz, level).await?;
-                    send_uni(&conn, UniKind::Far, seq, &bytes).await?;
-                    shared.sent_far.fetch_add(1, Ordering::Relaxed);
-                    shared
-                        .sent_bytes
-                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                    Ok(bytes.len() as f64 - FAR_RESERVE)
-                });
-            }
+            let reserve = match (cached, level) {
+                (Some(_), _) => KEPT_RESERVE,
+                (None, FULL) => COLUMN_RESERVE,
+                (None, _) => FAR_RESERVE,
+            };
+            tokens -= reserve;
+            flight.spawn(async move {
+                if let Some(v) = cached {
+                    // Read after the subscription, like the chunks of a column sent.
+                    let cache = shared.cache.clone();
+                    let now = tokio::task::spawn_blocking(move || cache.version(cx, cz)).await?;
+                    if now == v {
+                        let entry = CachedColumn {
+                            column: [cx, cz],
+                            cell: level,
+                            version: v,
+                        };
+                        link.kept
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((entry, seq));
+                        shared.kept_columns.fetch_add(1, Ordering::Relaxed);
+                        return Ok(0.0);
+                    }
+                }
+                let built = if level == FULL {
+                    shared.cache.get_built(cx, cz).await?
+                } else {
+                    shared.cache.get_far_built(cx, cz, level).await?
+                };
+                let kind = if level == FULL {
+                    UniKind::Column
+                } else {
+                    UniKind::Far
+                };
+                send_uni(&conn, kind, seq, &built.bytes).await?;
+                if link.keeps.load(Ordering::Relaxed) {
+                    link.have
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert((cx, cz, level), built.version);
+                }
+                let counter = if level == FULL {
+                    &shared.sent_columns
+                } else {
+                    &shared.sent_far
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                shared
+                    .sent_bytes
+                    .fetch_add(built.bytes.len() as u64, Ordering::Relaxed);
+                Ok(built.bytes.len() as f64 - reserve)
+            });
         }
+        flush_kept(&link);
+    }
+}
+
+/// Sends the `Kept` entries waiting, in batches of [`MAX_CACHED_PER_MSG`].
+fn flush_kept(link: &PlayerLink) {
+    let kept = std::mem::take(&mut *link.kept.lock().unwrap_or_else(|e| e.into_inner()));
+    for columns in kept.chunks(MAX_CACHED_PER_MSG) {
+        let _ = link.out.send(ServerMsg::Kept {
+            columns: columns.to_vec(),
+        });
     }
 }
 

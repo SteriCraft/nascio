@@ -60,6 +60,16 @@ pub struct PlayerLink {
     /// Columns sent to the player or on their way, with their level (`far::FULL`: a full
     /// column, whose block changes it gets; else the cell size of a far column).
     pub subs: Mutex<BTreeMap<(i32, i32), u8>>,
+    /// Columns the client holds on its disk, by position and level, with their version:
+    /// announced (`ClientMsg::Have`), or sent in this connection to a client that keeps
+    /// them. The streamer answers `Kept` for one it would send at the same level and version.
+    pub have: Mutex<BTreeMap<(i32, i32, u8), u64>>,
+    /// `Kept` entries waiting to be sent by the column streamer, with their send number.
+    pub kept: Mutex<Vec<(nascio_protocol::messages::CachedColumn, u64)>>,
+    /// The client announced its cache (`Have` with `done`), and whether it keeps the columns
+    /// it receives.
+    pub announced: AtomicBool,
+    pub keeps: AtomicBool,
     /// Position from the simulation; heading and pitch from the newest commands.
     pub view: Mutex<View>,
     /// Datagrams (state, entities), handed to the connection by a network task: the

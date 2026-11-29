@@ -91,6 +91,42 @@ fn udp_socket(bind: SocketAddr, buffer: usize) -> anyhow::Result<std::net::UdpSo
     Ok(s.into())
 }
 
+/// File of the deltas folder holding the random identifier of its edit history.
+const HISTORY_ID_FILE: &str = "history-id";
+
+/// Name of the clients' column cache (`ServerHello::column_cache`): a hash of the edit
+/// history's identifier (drawn at random once per deltas folder, so that a new history never
+/// reuses the versions of an old one), the protocol version and the block table (the ids
+/// of the encoded columns).
+fn column_cache_id(deltas_dir: &Path, blocks: &[u8]) -> anyhow::Result<String> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let path = deltas_dir.join(HISTORY_ID_FILE);
+    let id = match std::fs::read_to_string(&path) {
+        Ok(s) if s.trim().len() == 32 && s.trim().bytes().all(|b| b.is_ascii_hexdigit()) => {
+            s.trim().to_owned()
+        }
+        _ => {
+            let mut b = [0u8; 16];
+            SystemRandom::new()
+                .fill(&mut b)
+                .map_err(|_| anyhow::anyhow!("no system randomness"))?;
+            let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
+            write_durable(&path, id.as_bytes())
+                .with_context(|| format!("writing {}", path.display()))?;
+            id
+        }
+    };
+    let mut h = ring::digest::Context::new(&ring::digest::SHA256);
+    h.update(b"nascio-column-cache\0");
+    h.update(id.as_bytes());
+    h.update(&nascio_protocol::PROTOCOL_VERSION.to_le_bytes());
+    h.update(blocks);
+    Ok(h.finish().as_ref()[..16]
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect())
+}
+
 impl RunningServer {
     /// Starts a server for `world`; deltas and the certificate live in `data_dir`
     /// (`deltas/`, `server/`). Call from inside a tokio runtime.
@@ -117,6 +153,10 @@ impl RunningServer {
             crate::say_err!("deltas: {w}");
         }
         let deltas = Arc::new(deltas);
+        let column_cache = column_cache_id(
+            &data_dir.join("deltas"),
+            &postcard::to_allocvec(&terrain.blocks().registry().blocks)?,
+        )?;
         let threads_n = match cfg.generation_threads {
             0 => std::thread::available_parallelism()
                 .map_or(2, |n| n.get())
@@ -168,6 +208,7 @@ impl RunningServer {
             physics: cfg.player.clone(),
             mode: nascio_physics::Mode::Walk,
             admin: false,
+            column_cache: Some(column_cache),
         };
 
         let (cert_der, key_der) = certificate(&data_dir.join("server"))?;
@@ -307,6 +348,7 @@ impl RunningServer {
             sent_bytes: AtomicU64::new(0),
             sent_columns: AtomicU64::new(0),
             sent_far: AtomicU64::new(0),
+            kept_columns: AtomicU64::new(0),
             sent_skies: AtomicU64::new(0),
             sent_tiles: AtomicU64::new(0),
         });

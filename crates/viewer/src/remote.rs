@@ -27,7 +27,8 @@ use bevy::prelude::{
 };
 use nascio_chunk::horizon::{HorizonTile, TileKey};
 use nascio_chunk::{Blocks, ChunkMesh, MeshDetail, mesh_chunk_detail};
-use nascio_client::{Auth, Entities, Event, Mirror, Player, columns_for_cell, connect_with};
+use nascio_client::net::{CacheOptions, connect_cached, world_cache_dir};
+use nascio_client::{Auth, Entities, Event, Mirror, Player, columns_for_cell};
 use nascio_core::consts::CHUNKS_PER_AXIS;
 use nascio_core::coords::{BlockPos, ChunkPos, WorldPos};
 use nascio_physics::Shapes;
@@ -129,19 +130,6 @@ fn cache_root() -> std::path::PathBuf {
         .join("client-cache")
 }
 
-/// Cache folder of a world under `root`: `g<generator_version>-<fingerprint>`. `None` if the
-/// server's fingerprint is not plain hexadecimal (it becomes a path).
-fn cache_dir(
-    root: &std::path::Path,
-    generator_version: u32,
-    fingerprint: &str,
-) -> Option<std::path::PathBuf> {
-    let ok = !fingerprint.is_empty()
-        && fingerprint.len() <= 128
-        && fingerprint.bytes().all(|b| b.is_ascii_hexdigit());
-    ok.then(|| root.join(format!("g{generator_version}-{fingerprint}")))
-}
-
 /// The `WorldSky` file of a cache folder.
 fn sky_file(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join(format!("sky-p{}.bin", nascio_protocol::PROTOCOL_VERSION))
@@ -171,8 +159,14 @@ impl Remote {
     /// Connects, gets the sky (disk cache or server) and starts the connection thread.
     /// `cert`: the server's certificate (DER), pinned. The player starts at the spawn point of
     /// the server.
-    pub fn start(addr: SocketAddr, cert: Vec<u8>, name: &str, auth: Auth) -> anyhow::Result<Self> {
-        Self::start_in(addr, cert, name, auth, cache_root())
+    pub fn start(
+        addr: SocketAddr,
+        cert: Vec<u8>,
+        name: &str,
+        auth: Auth,
+        column_cache_mb: u32,
+    ) -> anyhow::Result<Self> {
+        Self::start_in(addr, cert, name, auth, cache_root(), column_cache_mb)
     }
 
     /// [`Remote::start`] with the disk cache under `root` (tests).
@@ -182,6 +176,7 @@ impl Remote {
         name: &str,
         auth: Auth,
         root: std::path::PathBuf,
+        column_cache_mb: u32,
     ) -> anyhow::Result<Self> {
         let mirror = Arc::new(Mutex::new(Mirror::default()));
         let dirty = Arc::new(Mutex::new(Dirty::default()));
@@ -220,12 +215,17 @@ impl Remote {
                     Err(e) => return drop(ready_tx.send(Err(e.into()))),
                 };
                 rt.block_on(async move {
-                    let mut c = match connect_with(addr, &cert, &name, auth).await {
+                    let columns = (column_cache_mb > 0).then(|| CacheOptions {
+                        root: root.clone(),
+                        column_bytes: u64::from(column_cache_mb) << 20,
+                    });
+                    let mut c = match connect_cached(addr, &cert, &name, auth, columns).await {
                         Ok(c) => c,
                         Err(e) => return drop(ready_tx.send(Err(e))),
                     };
                     let spawn = c.hello.spawn;
-                    let cache = cache_dir(&root, c.hello.generator_version, &c.hello.fingerprint);
+                    let cache =
+                        world_cache_dir(&root, c.hello.generator_version, &c.hello.fingerprint);
                     let (radius, blocks) = (c.hello.chunk_radius_m, c.blocks.clone());
                     let admin = c.hello.admin;
                     let time = c.time.clone();
@@ -271,8 +271,11 @@ impl Remote {
                             }
                         }
                     };
+                    // The columns of the disk cache around the player, as it moves.
+                    let mut announce = tokio::time::interval(Duration::from_secs(1));
                     loop {
                         tokio::select! {
+                            _ = announce.tick() => c.announce(lock(&pl).eye(), radius),
                             Some(msg) = out_rx.recv() => match msg {
                                 // Leaving: the connection is closed, so the server sees the
                                 // player go at once (not after its 30 s idle timeout).

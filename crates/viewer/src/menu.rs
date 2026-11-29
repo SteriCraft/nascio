@@ -145,7 +145,13 @@ pub fn connect(address: &str, login: &Login) -> anyhow::Result<Remote> {
             (addr, found.info.cert_der)
         }
     };
-    Remote::start(addr, cert, &login.name, login.auth.clone())
+    Remote::start(
+        addr,
+        cert,
+        &login.name,
+        login.auth.clone(),
+        crate::settings::Saved::load().column_cache_mb,
+    )
 }
 
 /// The result of a thread, if it came.

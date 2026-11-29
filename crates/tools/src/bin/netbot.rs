@@ -2,6 +2,9 @@
 //! spawn (full and far, at the level of their ring) and reports when it holds all of them.
 //! The seed of the load test (S6).
 //!
+//! With `--cache <dir>`, each bot keeps the columns it receives in `<dir>/bot<k>/` (the
+//! client's disk cache): a second run at the same place takes them from there.
+//!
 //! With `--walk`, the bots then walk in circles from their spawn for `--hold` seconds
 //! (commands sent at 20 Hz, moved by the server), to be seen in the viewer (`--connect`).
 //!
@@ -14,7 +17,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use nascio_client::{Event, Mirror, connect};
+use nascio_client::net::{CacheOptions, connect_cached};
+use nascio_client::{Auth, Event, Mirror};
 use nascio_physics::{Input, keys};
 use nascio_protocol::entity::quantize_pitch;
 use nascio_protocol::far::{FULL, level_of};
@@ -38,6 +42,12 @@ struct Cli {
     /// Seconds of walking.
     #[arg(long, default_value_t = 60.0)]
     hold: f64,
+    /// Disk cache of the columns, one folder per bot inside.
+    #[arg(long)]
+    cache: Option<PathBuf>,
+    /// Size cap of each bot's column cache, MB.
+    #[arg(long, default_value_t = 2048)]
+    cache_mb: u64,
 }
 
 #[tokio::main]
@@ -54,9 +64,15 @@ async fn main() -> anyhow::Result<()> {
         let cert = cert.clone();
         let timeout = cli.timeout;
         let (walk, hold) = (cli.walk, cli.hold);
+        let cache = cli.cache.as_ref().map(|d| CacheOptions {
+            root: d.join(format!("bot{k}")),
+            column_bytes: cli.cache_mb << 20,
+        });
         tasks.push(tokio::spawn(async move {
             let start = Instant::now();
-            let mut c = connect(cli.addr, &cert, &format!("bot{k}"), "netbot-dev-secret").await?;
+            let auth = Auth::Secret("netbot-dev-secret".into());
+            let mut c = connect_cached(cli.addr, &cert, &format!("bot{k}"), auth, cache).await?;
+            let connected = start.elapsed().as_secs_f64();
             let r = c.hello.chunk_radius_m.div_ceil(32) as i32;
             let rings = c.hello.rings.clone();
             let levels: Vec<u8> = (-r..=r)
@@ -102,6 +118,19 @@ async fn main() -> anyhow::Result<()> {
                 full_heap as f64 / 1e6
             );
             let (far_held, far_heap) = (m.far_len(), m.far_heap_bytes());
+            if c.caches_columns() {
+                let s = &c.cache_stats;
+                let load = |a: &std::sync::atomic::AtomicU64| {
+                    a.load(std::sync::atomic::Ordering::Relaxed)
+                };
+                println!(
+                    "bot{k} disk cache: {} columns announced in {connected:.2} s, {} taken from the disk ({:.1} MB), {} missing",
+                    load(&s.announced),
+                    load(&s.hits),
+                    load(&s.hit_bytes) as f64 / 1e6,
+                    load(&s.misses)
+                );
+            }
             if walk {
                 // One turn in 10 s, alternate directions (a circle of about 7 m at walking
                 // speed, from where the server has the bot).

@@ -2,9 +2,11 @@
 //! unidirectional stream per column, far column, horizon tile or `WorldSky` sent by the
 //! server (a [`UniKind`] byte first).
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -12,11 +14,13 @@ use nascio_chunk::horizon::HorizonTile;
 use nascio_chunk::{BlockRegistry, Blocks};
 use nascio_protocol::chunk::{Column, MAX_COLUMN_BYTES};
 use nascio_protocol::clock::Probe;
+use nascio_protocol::far::FULL;
 use nascio_protocol::far::{FarColumn, MAX_FAR_BYTES};
 use nascio_protocol::frame::{Deframer, MAX_CONTROL_FRAME, frame};
 use nascio_protocol::horizon::{MAX_TILE_BYTES, decode_tile};
 use nascio_protocol::messages::{
-    Auth, ClientHello, ClientMsg, ServerHello, ServerMsg, from_bytes, to_bytes,
+    Auth, CachedColumn, ClientHello, ClientMsg, MAX_CACHED_PER_MSG, ServerHello, ServerMsg,
+    from_bytes, to_bytes,
 };
 use nascio_protocol::player::{Commands, PlayerState, server_datagram_kind};
 use nascio_protocol::sky::{MAX_SKY_BYTES, WorldSky};
@@ -25,7 +29,51 @@ use quinn::rustls::RootCertStore;
 use quinn::rustls::pki_types::CertificateDer;
 use tokio::sync::mpsc;
 
+use crate::disk::{ColumnStore, PACK, pack_of, packs_around};
 use crate::time::{ServerTime, unix_ms};
+
+/// Where the client keeps what it received (`client-cache/`, spec §8.3), and how many bytes
+/// of columns at most.
+#[derive(Clone, Debug)]
+pub struct CacheOptions {
+    pub root: PathBuf,
+    pub column_bytes: u64,
+}
+
+/// Cache folder of a world under `root`: `g<generator_version>-<fingerprint>`. `None` if the
+/// server's fingerprint is not plain hexadecimal (it becomes a path).
+pub fn world_cache_dir(root: &Path, generator_version: u32, fingerprint: &str) -> Option<PathBuf> {
+    is_hex(fingerprint).then(|| root.join(format!("g{generator_version}-{fingerprint}")))
+}
+
+fn is_hex(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The disk cache of a connection, shared by its tasks.
+type Store = Arc<Mutex<ColumnStore>>;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Packs announced to the server, and the pack of the player when they last were.
+#[derive(Default)]
+struct Announced {
+    packs: BTreeSet<(i32, i32)>,
+    at: Option<(i32, i32)>,
+}
+
+/// Statistics of the disk cache of a connection.
+#[derive(Debug, Default)]
+pub struct CacheStats {
+    /// Columns announced (`Have`), taken from the disk (`Kept`) and their bytes, and those
+    /// missing from it (asked again).
+    pub announced: AtomicU64,
+    pub hits: AtomicU64,
+    pub hit_bytes: AtomicU64,
+    pub misses: AtomicU64,
+}
 
 /// Clock probes sent one second apart after the handshake, then one every
 /// [`PROBE_EVERY`].
@@ -69,6 +117,11 @@ pub struct Connection {
     /// The game time as the server runs it (kept up to date by the connection: `Time`
     /// messages, clock probes).
     pub time: Arc<ServerTime>,
+    /// The disk cache of the columns, if the server and the caller allow one.
+    store: Option<Store>,
+    announced: Arc<Mutex<Announced>>,
+    pub cache_stats: Arc<CacheStats>,
+    rt: tokio::runtime::Handle,
     _endpoint: quinn::Endpoint,
 }
 
@@ -101,6 +154,69 @@ impl Connection {
     pub fn rtt(&self) -> Duration {
         self.conn.rtt()
     }
+
+    /// Whether the columns received are kept on the disk.
+    pub fn caches_columns(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Announces the columns of the disk cache within `radius_m` of `pos` not announced yet
+    /// (`ClientMsg::Have`), when the player enters another pack. Cheap otherwise: call it
+    /// as the player moves.
+    pub fn announce(&self, pos: [f64; 3], radius_m: u32) {
+        let Some(store) = &self.store else { return };
+        let (cx, cz) = column_of(pos);
+        let packs = {
+            let mut a = lock(&self.announced);
+            if a.at == Some(pack_of(cx, cz)) {
+                return;
+            }
+            a.at = Some(pack_of(cx, cz));
+            let radius = radius_columns(radius_m);
+            let new: Vec<(i32, i32)> = packs_around(cx, cz, radius)
+                .into_iter()
+                .filter(|p| !a.packs.contains(p))
+                .collect();
+            a.packs.extend(new.iter().copied());
+            new
+        };
+        if packs.is_empty() {
+            return;
+        }
+        let (store, out, stats) = (store.clone(), self.out.clone(), self.cache_stats.clone());
+        self.rt.spawn(async move {
+            let held = tokio::task::spawn_blocking(move || {
+                let mut s = lock(&store);
+                packs
+                    .into_iter()
+                    .flat_map(|p| s.held(p))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            stats
+                .announced
+                .fetch_add(held.len() as u64, Ordering::Relaxed);
+            for columns in held.chunks(MAX_CACHED_PER_MSG) {
+                let _ = out.send(ClientMsg::Have {
+                    columns: columns.to_vec(),
+                    done: false,
+                    keeps: true,
+                });
+            }
+        });
+    }
+}
+
+/// Column of a world position.
+fn column_of(pos: [f64; 3]) -> (i32, i32) {
+    let cs = f64::from(nascio_core::consts::CHUNK_SIZE);
+    ((pos[0] / cs).floor() as i32, (pos[2] / cs).floor() as i32)
+}
+
+/// Columns within `radius_m` metres, plus a pack: the player moves before it announces more.
+fn radius_columns(radius_m: u32) -> i32 {
+    (radius_m.div_ceil(nascio_core::consts::CHUNK_SIZE as u32)) as i32 + PACK
 }
 
 /// Connects and logs in. `cert_der` is the server's certificate, trusted as is
@@ -114,12 +230,24 @@ pub async fn connect(
     connect_with(addr, cert_der, name, Auth::Secret(secret.to_owned())).await
 }
 
-/// Connects with a secret or a token from the site.
+/// Connects with a secret or a token from the site, without a disk cache.
 pub async fn connect_with(
     addr: SocketAddr,
     cert_der: &[u8],
     name: &str,
     auth: Auth,
+) -> anyhow::Result<Connection> {
+    connect_cached(addr, cert_der, name, auth, None).await
+}
+
+/// Connects; with `cache`, keeps the columns received on the disk and announces those it
+/// holds around the spawn point before returning (`ClientMsg::Have`).
+pub async fn connect_cached(
+    addr: SocketAddr,
+    cert_der: &[u8],
+    name: &str,
+    auth: Auth,
+    cache: Option<CacheOptions>,
 ) -> anyhow::Result<Connection> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(cert_der.to_vec()))?;
@@ -180,6 +308,58 @@ pub async fn connect_with(
     let max_id = u16::try_from(blocks.len().saturating_sub(1)).unwrap_or(u16::MAX);
     let (out, mut out_rx) = mpsc::unbounded_channel::<ClientMsg>();
     let (ev, events) = mpsc::unbounded_channel();
+    // The disk cache: one folder per world and per server history.
+    let dir = cache.as_ref().and_then(|c| {
+        let id = hello.column_cache.as_deref().filter(|id| is_hex(id))?;
+        let world = world_cache_dir(&c.root, hello.generator_version, &hello.fingerprint)?;
+        Some((world.join(format!("columns-{id}")), c.column_bytes))
+    });
+    let store: Option<Store> = match dir {
+        Some((dir, cap)) => tokio::task::spawn_blocking(move || ColumnStore::open(&dir, cap))
+            .await?
+            .ok()
+            .map(|s| Arc::new(Mutex::new(s))),
+        None => None,
+    };
+    let cache_stats = Arc::new(CacheStats::default());
+    let announced = Arc::new(Mutex::new(Announced::default()));
+    // What the disk holds around the spawn point, before the server starts sending.
+    let held = match &store {
+        Some(store) => {
+            let (cx, cz) = column_of(hello.spawn);
+            let packs = packs_around(cx, cz, radius_columns(hello.chunk_radius_m));
+            {
+                let mut a = lock(&announced);
+                a.at = Some(pack_of(cx, cz));
+                a.packs.extend(packs.iter().copied());
+            }
+            let store = store.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut s = lock(&store);
+                packs
+                    .into_iter()
+                    .flat_map(|p| s.held(p))
+                    .collect::<Vec<_>>()
+            })
+            .await?
+        }
+        None => Vec::new(),
+    };
+    cache_stats
+        .announced
+        .fetch_add(held.len() as u64, Ordering::Relaxed);
+    let pieces: Vec<&[CachedColumn]> = if held.is_empty() {
+        vec![&[]]
+    } else {
+        held.chunks(MAX_CACHED_PER_MSG).collect()
+    };
+    for (i, columns) in pieces.iter().enumerate() {
+        let _ = out.send(ClientMsg::Have {
+            columns: columns.to_vec(),
+            done: i + 1 == pieces.len(),
+            keeps: store.is_some(),
+        });
+    }
     // Writer of the control stream.
     tokio::spawn(async move {
         while let Some(m) = out_rx.recv().await {
@@ -209,8 +389,16 @@ pub async fn connect_with(
             tokio::time::sleep(wait).await;
         }
     });
-    // Reader of the control stream. The time and the clock probes are also read here.
+    let latest = Arc::new(Mutex::new(Latest::default()));
+    // Reader of the control stream. The time and the clock probes are also read here, and
+    // the columns to take from the disk cache (`Kept`).
     let (ev2, time2) = (ev.clone(), time.clone());
+    let (store2, latest2, out2, stats2) = (
+        store.clone(),
+        latest.clone(),
+        out.downgrade(),
+        cache_stats.clone(),
+    );
     tokio::spawn(async move {
         let mut buf = vec![0u8; 16 << 10];
         let reason = loop {
@@ -228,6 +416,19 @@ pub async fn connect_with(
                                     server_ms: server_unix_ms,
                                 }),
                                 ServerMsg::Time(flow) => time2.set_flow(flow),
+                                ServerMsg::Kept { columns } => {
+                                    let Some(out) = out2.upgrade() else { continue };
+                                    take_kept(
+                                        columns,
+                                        store2.clone(),
+                                        max_id,
+                                        ev2.clone(),
+                                        out,
+                                        latest2.clone(),
+                                        stats2.clone(),
+                                    );
+                                    continue;
+                                }
                                 _ => {}
                             }
                             let _ = ev2.send(Event::Msg(m));
@@ -268,10 +469,11 @@ pub async fn connect_with(
     let column_bytes = Arc::new(AtomicU64::new(0));
     let far_bytes = Arc::new(AtomicU64::new(0));
     let (cb, fb) = (column_bytes.clone(), far_bytes.clone());
-    let latest = Arc::new(std::sync::Mutex::new(Latest::default()));
+    let store3 = store.clone();
     tokio::spawn(async move {
         while let Ok(mut s) = c2.accept_uni().await {
             let (ev, cb, fb, latest) = (ev.clone(), cb.clone(), fb.clone(), latest.clone());
+            let store = store3.clone();
             tokio::spawn(async move {
                 let mut kind = [0u8; 1];
                 if s.read_exact(&mut kind).await.is_err() {
@@ -296,7 +498,7 @@ pub async fn connect_with(
                     UniKind::Tile | UniKind::Sky => 0,
                 };
                 // A column's send number, then the column.
-                let (seq, bytes) = match kind {
+                let (seq, mut bytes) = match kind {
                     UniKind::Column | UniKind::Far => {
                         let mut r = nascio_protocol::varint::Reader::new(&bytes);
                         let Ok(seq) = r.var() else {
@@ -311,27 +513,38 @@ pub async fn connect_with(
                     UniKind::Column => Column::decompress(&bytes, max_id)
                         .map(|c| Event::Column(Box::new(c)))
                         .map_err(|e| format!("bad column: {e:#}")),
-                    UniKind::Tile => decode_tile(&bytes)
-                        .map(|t| Event::Tile(Box::new(t), bytes))
-                        .map_err(|e| format!("bad horizon tile: {e:#}")),
-                    UniKind::Sky => WorldSky::decompress(&bytes)
-                        .map(|s| Event::Sky(Box::new(s), bytes))
-                        .map_err(|e| format!("bad sky: {e:#}")),
+                    UniKind::Tile => {
+                        let bytes = std::mem::take(&mut bytes);
+                        decode_tile(&bytes)
+                            .map(|t| Event::Tile(Box::new(t), bytes))
+                            .map_err(|e| format!("bad horizon tile: {e:#}"))
+                    }
+                    UniKind::Sky => {
+                        let bytes = std::mem::take(&mut bytes);
+                        WorldSky::decompress(&bytes)
+                            .map(|s| Event::Sky(Box::new(s), bytes))
+                            .map_err(|e| format!("bad sky: {e:#}"))
+                    }
                     UniKind::Far => FarColumn::decompress(&bytes, max_id)
                         .map(|c| Event::Far(Box::new(c)))
                         .map_err(|e| format!("bad far column: {e:#}")),
                 };
                 let column = match &event {
-                    Ok(Event::Column(c)) => Some((c.cx, c.cz)),
-                    Ok(Event::Far(c)) => Some((c.cx, c.cz)),
+                    Ok(Event::Column(c)) => Some((c.cx, c.cz, FULL, c.version)),
+                    Ok(Event::Far(c)) => Some((c.cx, c.cz, c.cell, c.version)),
                     _ => None,
                 };
                 match column {
                     // Under the lock: the events of a column leave in their send order.
-                    Some(k) => {
-                        let mut l = latest.lock().unwrap_or_else(|e| e.into_inner());
-                        if l.newer(k, seq) {
+                    Some((cx, cz, cell, version)) => {
+                        let newer = lock(&latest).newer((cx, cz), seq);
+                        if newer {
                             let _ = ev.send(event.unwrap_or_else(Event::Closed));
+                            if let Some(store) = store {
+                                tokio::task::spawn_blocking(move || {
+                                    let _ = lock(&store).put(cx, cz, cell, version, &bytes);
+                                });
+                            }
                         }
                     }
                     None => {
@@ -350,8 +563,73 @@ pub async fn connect_with(
         column_bytes,
         far_bytes,
         time,
+        store,
+        announced,
+        cache_stats,
+        rt: tokio::runtime::Handle::current(),
         _endpoint: endpoint,
     })
+}
+
+/// Columns read from the disk at a time.
+const KEPT_PIECE: usize = 32;
+
+/// Takes the columns of a `Kept` from the disk cache, as if they had been sent (with their
+/// send number); asks again those missing or unreadable.
+fn take_kept(
+    columns: Vec<(CachedColumn, u64)>,
+    store: Option<Store>,
+    max_id: u16,
+    ev: mpsc::UnboundedSender<Event>,
+    out: mpsc::UnboundedSender<ClientMsg>,
+    latest: Arc<Mutex<Latest>>,
+    stats: Arc<CacheStats>,
+) {
+    for piece in columns.chunks(KEPT_PIECE) {
+        let piece = piece.to_vec();
+        let (store, ev, out, latest, stats) = (
+            store.clone(),
+            ev.clone(),
+            out.clone(),
+            latest.clone(),
+            stats.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            for (c, seq) in piece {
+                let [cx, cz] = c.column;
+                let bytes = store
+                    .as_ref()
+                    .and_then(|s| lock(s).get(cx, cz, c.cell, c.version));
+                let event = bytes.as_ref().and_then(|b| {
+                    let e = if c.cell == FULL {
+                        Column::decompress(b, max_id)
+                            .ok()
+                            .filter(|col| col.version == c.version)
+                            .map(|col| Event::Column(Box::new(col)))
+                    } else {
+                        FarColumn::decompress(b, max_id)
+                            .ok()
+                            .filter(|col| col.version == c.version && col.cell == c.cell)
+                            .map(|col| Event::Far(Box::new(col)))
+                    };
+                    e.map(|e| (e, b.len()))
+                });
+                match event {
+                    Some((e, n)) => {
+                        stats.hits.fetch_add(1, Ordering::Relaxed);
+                        stats.hit_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                        if lock(&latest).newer((cx, cz), seq) {
+                            let _ = ev.send(e);
+                        }
+                    }
+                    None => {
+                        stats.misses.fetch_add(1, Ordering::Relaxed);
+                        let _ = out.send(ClientMsg::Resend { column: c.column });
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// Send number of the latest column received for each column (full or far).

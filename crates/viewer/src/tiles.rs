@@ -203,6 +203,7 @@ mod tests {
             "player_a",
             auth(),
             root.clone(),
+            64,
         )
         .unwrap();
         assert_eq!(shared.sent_skies.load(Ordering::Relaxed), 1);
@@ -233,6 +234,7 @@ mod tests {
             "player_b",
             auth(),
             root.clone(),
+            64,
         )
         .unwrap();
         assert_eq!(b.cache.as_deref(), Some(dir.as_path()));

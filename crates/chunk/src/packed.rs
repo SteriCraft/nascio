@@ -420,7 +420,7 @@ mod tests {
                         normal,
                         kind,
                         color: [0.0, 0.5, 1.0, 0.4],
-                        layer: if n % 3 == 0 {
+                        layer: if n.is_multiple_of(3) {
                             NO_LAYER
                         } else {
                             (n * 11) as u16

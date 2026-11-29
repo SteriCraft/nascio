@@ -59,7 +59,27 @@ pub struct ServerHello {
     pub mode: Mode,
     /// The account is an administrator at login: it may ask to fly (`ClientMsg::Fly`).
     pub admin: bool,
+    /// Identifier of the server's edit history and block table (hexadecimal): the client
+    /// keeps the columns it receives in a disk cache of this name, and announces them with
+    /// [`ClientMsg::Have`]. `None`: no disk cache (a server whose edits are not kept).
+    pub column_cache: Option<String>,
 }
+
+/// A column the client holds on its disk, or that the server lets it take from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedColumn {
+    pub column: [i32; 2],
+    /// `crate::far::FULL` for a full column, else the cell size of a far column.
+    pub cell: u8,
+    /// The column's version (`Column::version`, `FarColumn::version`).
+    pub version: u64,
+}
+
+/// Entries of a [`ClientMsg::Have`] or a [`ServerMsg::Kept`] at most.
+pub const MAX_CACHED_PER_MSG: usize = 8_192;
+
+/// Longest wait of the server for the client's first `ClientMsg::Have` with `done`, ms.
+pub const HAVE_WAIT_MS: u64 = 3_000;
 
 /// Messages from the client.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,9 +108,18 @@ pub enum ClientMsg {
     Ack {
         seqs: Vec<u32>,
     },
-    /// The client already holds these columns at these versions (from its disk cache).
+    /// The client holds these columns on its disk ([`ServerHello::column_cache`]), at most
+    /// [`MAX_CACHED_PER_MSG`]: the server answers [`ServerMsg::Kept`] instead of sending a
+    /// column it would send at the same level and version. Right after the handshake, the
+    /// client announces its cache in one or more of them, the last with `done` (even empty,
+    /// without a cache); the server starts sending columns after it, or after
+    /// [`HAVE_WAIT_MS`]. Later ones (`done` false) announce more as the player moves.
+    /// `keeps`: the client writes the columns it receives to its disk, so the server may also
+    /// answer `Kept` for a column it sent before in this connection.
     Have {
-        columns: Vec<([i32; 2], u64)>,
+        columns: Vec<CachedColumn>,
+        done: bool,
+        keeps: bool,
     },
     /// A chat line for every player (at most [`MAX_CHAT_CHARS`] characters).
     Chat {
@@ -112,8 +141,9 @@ pub enum ClientMsg {
     /// Asks god mode on or off (unlimited blocks, flight); administrators only. The server
     /// answers [`ServerMsg::God`]; leaving it walks again.
     God(bool),
-    /// Asks a column again (an edit fell below its chunks: the client forgot it). Ignored for
-    /// a column the server is not sending to the client.
+    /// Asks a column again, full or far (an edit fell below its chunks and the client forgot
+    /// it, or a column of [`ServerMsg::Kept`] is missing from its disk cache). Ignored for a
+    /// column the server is not sending to the client.
     Resend {
         column: [i32; 2],
     },
@@ -152,6 +182,13 @@ pub enum ServerMsg {
     EditRefused {
         pos: [i32; 3],
         reason: String,
+    },
+    /// Columns the client takes from its disk cache (announced with [`ClientMsg::Have`], or
+    /// sent before in this connection): they replace a column received, like one sent, with
+    /// their send number (`seq`, the one of a column stream). One missing from the cache, or
+    /// at another version, is asked again ([`ClientMsg::Resend`]).
+    Kept {
+        columns: Vec<(CachedColumn, u64)>,
     },
     /// Columns the client should drop (out of range).
     Forget {
@@ -247,6 +284,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_largest_cache_messages_fit_a_control_frame() {
+        let worst = CachedColumn {
+            column: [i32::MIN, i32::MIN],
+            cell: u8::MAX,
+            version: u64::MAX,
+        };
+        let have = ClientMsg::Have {
+            columns: vec![worst; MAX_CACHED_PER_MSG],
+            done: true,
+            keeps: true,
+        };
+        let kept = ServerMsg::Kept {
+            columns: vec![(worst, u64::MAX); MAX_CACHED_PER_MSG],
+        };
+        assert!(to_bytes(&have).unwrap().len() < crate::frame::MAX_CONTROL_FRAME / 2);
+        assert!(to_bytes(&kept).unwrap().len() < crate::frame::MAX_CONTROL_FRAME / 2);
+    }
+
+    #[test]
     fn messages_round_trip_and_stay_small() {
         let hello = ServerMsg::Hello(Box::new(ServerHello {
             protocol: crate::PROTOCOL_VERSION,
@@ -271,6 +327,7 @@ mod tests {
             physics: PlayerParams::default(),
             mode: Mode::Walk,
             admin: true,
+            column_cache: Some("0123abcd".into()),
         }));
         let client = ClientMsg::Hello(ClientHello {
             protocol: crate::PROTOCOL_VERSION,
@@ -291,6 +348,16 @@ mod tests {
             ServerMsg::Pong {
                 client_ms: -5,
                 server_unix_ms: 1,
+            },
+            ServerMsg::Kept {
+                columns: vec![(
+                    CachedColumn {
+                        column: [3_124, 0],
+                        cell: 4,
+                        version: 77,
+                    },
+                    12,
+                )],
             },
             ServerMsg::Chat(Chat::Say {
                 from: "alice".into(),
