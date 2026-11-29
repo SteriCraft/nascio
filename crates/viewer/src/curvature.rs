@@ -74,6 +74,10 @@ pub struct RenderConfig {
     /// distance and its fraction (a long view pushes the levels out, a short one never pulls
     /// them in).
     pub lod_view_fractions: [f32; 2],
+    /// Distance beyond which chunks generated here (`--fly`) are meshed in cells of 8 blocks,
+    /// m (0: off); in network mode the server's rings decide it. As the server's ring of
+    /// cells of 8 by default.
+    pub lod_cell8_m: f32,
     /// Shadow distance, m; overrides the client's "Distance des ombres" for the session
     /// (default: the client's).
     pub shadow_distance_m: Option<f32>,
@@ -95,6 +99,9 @@ pub fn lod_starts(distances_m: [f32; 2], fractions: [f32; 2], view_m: f32) -> [f
     })
 }
 
+/// Default of [`RenderConfig::lod_cell8_m`]: the server's ring of cells of 8.
+pub const DEFAULT_LOD_CELL8_M: f32 = 2_048.0;
+
 /// Default of [`RenderConfig::foliage_cutout_chunks`] (author's choice).
 pub const DEFAULT_FOLIAGE_CUTOUT_CHUNKS: i32 = 4;
 
@@ -105,6 +112,7 @@ impl Default for RenderConfig {
             foliage_cutout_chunks: DEFAULT_FOLIAGE_CUTOUT_CHUNKS,
             lod_distances_m: DEFAULT_LOD_DISTANCES_M,
             lod_view_fractions: DEFAULT_LOD_VIEW_FRACTIONS,
+            lod_cell8_m: DEFAULT_LOD_CELL8_M,
             shadow_distance_m: None,
         }
     }

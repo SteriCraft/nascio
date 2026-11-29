@@ -320,10 +320,12 @@ impl Remote {
                                         Err(e) => bevy::log::warn!("entities: {e:#}"),
                                     }
                                 }
-                                // The far view is not drawn yet (step 1f): a far column only
-                                // replaces a full one held there.
+                                // A far column (it replaces a full one held there): meshed
+                                // on its own; its neighbours' borders read it.
                                 Some(Event::Far(far)) => {
-                                    lock(&m).forget(&[[far.cx, far.cz]]);
+                                    let (cx, cz) = (far.cx, far.cz);
+                                    lock(&m).far_column(*far);
+                                    mark(cx, cz);
                                 }
                                 Some(Event::Msg(ServerMsg::Forget { columns })) => {
                                     lock(&m).forget(&columns);
@@ -488,16 +490,40 @@ impl Remote {
         std::thread::sleep(Duration::from_millis(250));
     }
 
-    /// Whether column `key` and its neighbours are held (it can be meshed).
+    /// Whether column `key` can be meshed: a far column, or a full one with its neighbours
+    /// held (full or far).
     pub fn can_mesh(&self, key: (i32, i32)) -> bool {
-        lock(&self.mirror).can_mesh(key.0, key.1)
+        let m = lock(&self.mirror);
+        m.get_far(key.0, key.1).is_some() || m.can_mesh(key.0, key.1)
     }
 
     /// Meshes a column from the mirror with the server's block table: `None` while a
-    /// neighbour is missing. Foliage and detail as `mode` says.
-    pub fn mesh_column(&self, key: (i32, i32), mode: MeshDetail) -> Option<Vec<(i32, ChunkMesh)>> {
+    /// neighbour of a full column is missing. A full column is meshed with the foliage and
+    /// detail `mode` says; a far one at its own level (its cells, opaque foliage). Returns
+    /// how it was meshed, whether from a far column, and the meshes.
+    pub fn mesh_column(&self, key: (i32, i32), mode: MeshDetail) -> Option<MeshedColumn> {
         let (padded, tint) = {
             let m = lock(&self.mirror);
+            if let Some(far) = m.get_far(key.0, key.1) {
+                let far = far.clone();
+                drop(m);
+                let tint = far.tint.tint();
+                let meshes = far
+                    .chunks
+                    .iter()
+                    .map(|(cy, c)| (*cy, c.mesh(&self.blocks, &tint)))
+                    .filter(|(_, m)| !m.is_empty())
+                    .collect();
+                let detail = MeshDetail {
+                    foliage: nascio_chunk::FoliageMode::Opaque,
+                    cell: far.cell,
+                };
+                return Some(MeshedColumn {
+                    mode: detail,
+                    far: true,
+                    meshes,
+                });
+            }
             if !m.can_mesh(key.0, key.1) {
                 return None;
             }
@@ -508,14 +534,25 @@ impl Remote {
                 .collect();
             (padded, col.tint)
         };
-        Some(
-            padded
+        Some(MeshedColumn {
+            mode,
+            far: false,
+            meshes: padded
                 .into_iter()
                 .map(|(cy, p)| (cy, mesh_chunk_detail(&p, &self.blocks, &tint, mode)))
                 .filter(|(_, m)| !m.is_empty())
                 .collect(),
-        )
+        })
     }
+}
+
+/// A column meshed from the mirror.
+pub struct MeshedColumn {
+    /// How it was meshed.
+    pub mode: MeshDetail,
+    /// From a far column (at the server's level).
+    pub far: bool,
+    pub meshes: Vec<(i32, ChunkMesh)>,
 }
 
 /// Predicted edits left unanswered go; columns that arrived or changed are meshed again

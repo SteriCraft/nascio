@@ -21,7 +21,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContexts, egui};
-use nascio_chunk::lod::{MeshDetail, mesh_chunk_detail};
+use nascio_chunk::lod::{CoarseTint, MeshDetail, mesh_chunk_detail};
 use nascio_core::astro::AstroConfig;
 use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS};
 use nascio_core::coords::{BlockPos, ChunkPos, WorldPos};
@@ -86,6 +86,8 @@ pub struct FlySettings {
     /// Fractions of the view distance where they start at the latest
     /// (`[render] lod_view_fractions`).
     pub lod_view_fractions: [f32; 2],
+    /// Distance of the cells of 8 blocks, local flight only (`[render] lod_cell8_m`), m.
+    pub lod_cell8_m: f32,
 }
 
 /// Range of the shadow distance, m (the default is the former fixed value).
@@ -125,6 +127,7 @@ impl Default for FlySettings {
             shadow_distance_m: SHADOW_MAX,
             lod_distances_m: crate::curvature::DEFAULT_LOD_DISTANCES_M,
             lod_view_fractions: crate::curvature::DEFAULT_LOD_VIEW_FRACTIONS,
+            lod_cell8_m: crate::curvature::DEFAULT_LOD_CELL8_M,
         }
     }
 }
@@ -298,6 +301,8 @@ struct ColumnResult {
     request: u64,
     /// How it was meshed (foliage, level of detail).
     mode: MeshDetail,
+    /// Meshed from a far column the server sent (its level is the server's).
+    far: bool,
     /// `None`: not meshable yet (network mode: a neighbouring column is missing).
     meshes: Option<Vec<(i32, ChunkMesh)>>,
 }
@@ -310,6 +315,8 @@ enum Slot {
         shown: bool,
         /// How it is meshed (foliage cut out near the camera, coarse cells far away).
         mode: MeshDetail,
+        /// Meshed from a far column: the server decides its level, the viewer does not.
+        far: bool,
         /// A new mesh is on its way (after an edit): replaces this one when it arrives.
         remesh: Option<u64>,
     },
@@ -345,8 +352,8 @@ pub struct Streamer {
     jobs: Arc<Mutex<Jobs>>,
     /// Radius of the cut-out foliage, columns (negative: none).
     cutout: i32,
-    /// Distances of the levels of detail, m (0: level off).
-    lod: [f32; 2],
+    /// Distances of the levels of detail (cells of 2, 4 and 8), m (0: level off).
+    lod: [f32; 3],
 }
 
 impl Streamer {
@@ -369,7 +376,7 @@ impl Streamer {
             urgent: Vec::new(),
             jobs: Arc::default(),
             cutout: 0,
-            lod: [0.0; 2],
+            lod: [0.0; 3],
         }
     }
 
@@ -533,11 +540,15 @@ fn spawn_column(
         Box::new(move || {
             let (terrain, deltas, blocks) = match source {
                 ColumnSource::Remote(remote) => {
-                    let meshes = remote.mesh_column(key, mode);
+                    let (mode, far, meshes) = match remote.mesh_column(key, mode) {
+                        Some(c) => (c.mode, c.far, Some(c.meshes)),
+                        None => (mode, false, None),
+                    };
                     let _ = tx.send(ColumnResult {
                         key,
                         request,
                         mode,
+                        far,
                         meshes,
                     });
                     return;
@@ -548,24 +559,44 @@ fn spawn_column(
             let col = ColumnSet::new(&terrain, key.0, key.1);
             let mut tint = terrain.chunk_tint(key.0, key.1);
             tint.water_depth = col.water_depths();
-            let mut ys: BTreeSet<i32> = col
+            let touched = deltas.touched_ys(key.0, key.1);
+            let ys: BTreeSet<i32> = col
                 .chunk_range(underground)
                 .filter(|&cy| col.may_have_faces(cy))
+                .chain(touched.iter().copied())
                 .collect();
-            ys.extend(deltas.touched_ys(key.0, key.1));
-            let meshes = ys
+            // Coarse cells: the chunks no edit reaches are resampled without filling them,
+            // as the server does (the same cells, so the same meshes).
+            let (edited, plain): (Vec<i32>, Vec<i32>) = if mode.cell > 1 {
+                ys.into_iter().partition(|cy| touched.contains(cy))
+            } else {
+                (ys.into_iter().collect(), Vec::new())
+            };
+            let coarse_tint = (mode.cell > 1).then(|| CoarseTint::new(&tint, mode.cell).tint());
+            let mut meshes: Vec<(i32, ChunkMesh)> = edited
                 .into_iter()
                 .map(|cy| {
                     let mut p = col.padded_chunk(&terrain, cy);
                     deltas.apply_padded(ChunkPos::new(key.0, cy, key.1), &mut p);
                     (cy, mesh_chunk_detail(&p, &blocks, &tint, mode))
                 })
-                .filter(|(_, m)| !m.is_empty())
                 .collect();
+            if let Some(t) = &coarse_tint {
+                let coarse = col.coarse_chunks(&terrain, plain.iter().copied(), mode.cell);
+                meshes.extend(
+                    plain
+                        .into_iter()
+                        .zip(coarse)
+                        .map(|(cy, c)| (cy, c.mesh(&blocks, t))),
+                );
+            }
+            meshes.retain(|(_, m)| !m.is_empty());
+            meshes.sort_unstable_by_key(|m| m.0);
             let _ = tx.send(ColumnResult {
                 key,
                 request,
                 mode,
+                far: false,
                 meshes: Some(meshes),
             });
         }),
@@ -687,11 +718,18 @@ pub fn stream_chunks(
     let s = &mut *streamer;
     s.set_radius((settings.view_distance_m / CHUNK_SIZE as f32).ceil() as i32);
     s.cutout = settings.foliage_cutout_chunks;
-    s.lod = crate::curvature::lod_starts(
+    let [l2, l4] = crate::curvature::lod_starts(
         settings.lod_distances_m,
         settings.lod_view_fractions,
         settings.view_distance_m,
     );
+    // Cells of 8 for the columns generated here; the server's far columns otherwise.
+    let l8 = if remote.is_some() {
+        0.0
+    } else {
+        settings.lod_cell8_m
+    };
+    s.lod = [l2, l4, l8];
     let cam_block = cam.pos.block();
     let center = (
         cam_block.x.div_euclid(CHUNK_SIZE),
@@ -745,6 +783,7 @@ pub fn stream_chunks(
                         quads,
                         shown: false,
                         mode: r.mode,
+                        far: r.far,
                         remesh: None,
                     },
                 );
@@ -754,6 +793,7 @@ pub fn stream_chunks(
                 quads,
                 shown,
                 mode,
+                far,
                 remesh,
             }) if *remesh == Some(r.request) => {
                 for &e in entities.iter() {
@@ -772,6 +812,7 @@ pub fn stream_chunks(
                 *entities = new;
                 *quads = n;
                 *mode = r.mode;
+                *far = r.far;
                 *remesh = None;
             }
             _ => {}
@@ -783,9 +824,9 @@ pub fn stream_chunks(
         .slots
         .iter()
         .filter(|&(&k, slot)| match slot {
-            Slot::Ready { mode, remesh, .. } => {
-                remesh.is_none() && *mode != s.detail(k, Some(*mode))
-            }
+            Slot::Ready {
+                mode, remesh, far, ..
+            } => !*far && remesh.is_none() && *mode != s.detail(k, Some(*mode)),
             Slot::Pending(_) => false,
         })
         .map(|(&k, _)| k)
