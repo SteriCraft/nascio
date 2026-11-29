@@ -155,6 +155,23 @@ impl CoarseChunk {
         self.cells().map_or(0, std::mem::size_of_val)
     }
 
+    /// The value covering local block `(x, y, z)` of the padded chunk (each in `-1..=32`):
+    /// [`Self::expand`]`.get(x, y, z)` without expanding.
+    pub fn get(&self, x: i32, y: i32, z: i32) -> BlockId {
+        let cells = match &self.cells {
+            CoarseCells::Uniform(id) => return *id,
+            CoarseCells::Cells(c) => c,
+        };
+        let s = Self::side(self.cell);
+        let c = i32::from(self.cell);
+        let i = |v: i32| match v {
+            ..0 => 0,
+            v if v >= N as i32 => s - 1,
+            v => 1 + (v / c) as usize,
+        };
+        cells[i(x) + s * (i(z) + s * i(y))]
+    }
+
     /// The padded chunk with every cell filled with its value ([`coarsen`]'s result).
     pub fn expand(&self) -> PaddedChunk {
         let cells = match &self.cells {
@@ -617,6 +634,34 @@ mod tests {
         };
         let (two, four) = (q(2), q(4));
         assert!(two * 3 < full && four * 3 < two, "{full} {two} {four}");
+    }
+
+    #[test]
+    fn coarse_values_are_read_without_expanding() {
+        let b = Blocks::builtin();
+        let (stone, grass) = (b.id("granite").unwrap(), b.id("grass").unwrap());
+        let p = padded(|x, y, z| match y {
+            ..5 => stone,
+            5 if x < 16 => grass,
+            6 if z > 20 => stone,
+            v if v > 30 && x == 32 => grass,
+            _ => AIR,
+        });
+        for cell in COARSE_CELLS {
+            let c = CoarseChunk::from_padded(&p, &b, cell);
+            let e = c.expand();
+            for y in -1..=32 {
+                for z in -1..=32 {
+                    for x in -1..=32 {
+                        assert_eq!(
+                            c.get(x, y, z),
+                            e.get(x, y, z),
+                            "({x}, {y}, {z}) cell {cell}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

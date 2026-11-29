@@ -16,6 +16,11 @@
 //! around every edited one (`touched_ys`), so the player can dig on. Until it comes, the
 //! batches are also kept to be applied to it.
 //!
+//! Beyond the full columns, the server sends far columns ([`FarColumn`], coarse cells and
+//! no block changes). A column is held either full or far: one replaces the other. A full
+//! column next to a far one takes its border from the far one's cells, so the last full
+//! columns are meshed too.
+//!
 //! The player's own edits show at once: they are kept over the columns ([`PendingEdits`])
 //! until the server confirms or refuses them, and every read ([`Mirror::block`], meshing,
 //! the predicted physics) sees them.
@@ -28,6 +33,7 @@ use nascio_chunk::{Chunk, PaddedChunk};
 use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS};
 use nascio_core::coords::{BlockPos, ChunkPos, LocalPos};
 use nascio_protocol::chunk::Column;
+use nascio_protocol::far::FarColumn;
 
 use crate::edits::{PendingEdit, PendingEdits};
 
@@ -43,6 +49,8 @@ struct Batch {
 #[derive(Default)]
 pub struct Mirror {
     columns: BTreeMap<(i32, i32), Column>,
+    /// Far columns, where no full column is held.
+    far: BTreeMap<(i32, i32), FarColumn>,
     waiting: BTreeMap<(i32, i32), Vec<Batch>>,
     /// Columns asked again and not received yet.
     asked: BTreeSet<(i32, i32)>,
@@ -86,6 +94,7 @@ impl Mirror {
             return;
         }
         self.asked.remove(&k);
+        self.far.remove(&k);
         let batches = self.waiting.remove(&k).unwrap_or_default();
         let deeper = batches.iter().any(|b| at_bottom(&c, b));
         let version = c.version;
@@ -206,11 +215,41 @@ impl Mirror {
         &self.pending
     }
 
+    /// A far column arrived: it replaces the column held there, full or far (the server
+    /// sends a column again at another level after a move, or newer after an edit).
+    pub fn far_column(&mut self, f: FarColumn) {
+        let k = key(f.cx, f.cz);
+        self.columns.remove(&k);
+        self.waiting.remove(&k);
+        self.asked.remove(&k);
+        self.far.insert(k, f);
+    }
+
+    /// The far column at `(cx, cz)`, if held.
+    pub fn get_far(&self, cx: i32, cz: i32) -> Option<&FarColumn> {
+        self.far.get(&key(cx, cz))
+    }
+
+    /// Far columns held.
+    pub fn far_len(&self) -> usize {
+        self.far.len()
+    }
+
+    /// Memory of the far columns' cells, bytes (statistics).
+    pub fn far_heap_bytes(&self) -> usize {
+        self.far
+            .values()
+            .flat_map(|f| f.chunks.iter())
+            .map(|(_, c)| c.heap_bytes() + std::mem::size_of_val(c))
+            .sum()
+    }
+
     /// The server dropped these columns from the client's range.
     pub fn forget(&mut self, columns: &[[i32; 2]]) {
         for c in columns {
             let k = key(c[0], c[1]);
             self.columns.remove(&k);
+            self.far.remove(&k);
             self.waiting.remove(&k);
             self.asked.remove(&k);
         }
@@ -261,10 +300,15 @@ impl Mirror {
 }
 
 impl Mirror {
-    /// Whether the column of `pos` and its eight neighbours are held: the chunk can then be
-    /// meshed ([`padded_chunk`](Self::padded_chunk)).
+    /// Whether the full column `(cx, cz)` is held and each of its eight neighbours, full or
+    /// far: its chunks can then be meshed ([`padded_chunk`](Self::padded_chunk)).
     pub fn can_mesh(&self, cx: i32, cz: i32) -> bool {
-        (-1..=1).all(|dz| (-1..=1).all(|dx| self.has(cx + dx, cz + dz)))
+        self.has(cx, cz)
+            && (-1..=1).all(|dz| {
+                (-1..=1).all(|dx| {
+                    self.has(cx + dx, cz + dz) || self.far.contains_key(&key(cx + dx, cz + dz))
+                })
+            })
     }
 
     /// Chunk `pos` with its one-block border, for meshing; `None` until its column and the
@@ -279,7 +323,11 @@ impl Mirror {
         let n = CHUNK_SIZE;
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let col = self.get(pos.cx + dx, pos.cz + dz)?;
+                let Some(col) = self.get(pos.cx + dx, pos.cz + dz) else {
+                    let far = self.get_far(pos.cx + dx, pos.cz + dz)?;
+                    far_border(&mut p, far, pos.cy, dx, dz);
+                    continue;
+                };
                 for dy in -1..=1 {
                     let cy = pos.cy + dy;
                     let (ox, oy, oz) = (dx * n, dy * n, dz * n);
@@ -325,6 +373,44 @@ impl Mirror {
             }
         }
         Some(p)
+    }
+}
+
+/// Writes into `p` (chunk `cy` of a full column) the border it takes from its neighbour
+/// `(dx, dz)`, a far column: the coarse cells covering those blocks. A chunk the server did
+/// not send is uniform: below the lowest one sent, the value under it; above a sent one, the
+/// value of that chunk's top border (resampled over the single layer above it, all of the
+/// same block); above every chunk, air.
+fn far_border(p: &mut PaddedChunk, far: &FarColumn, cy: i32, dx: i32, dz: i32) {
+    let n = CHUNK_SIZE;
+    let r = |d: i32| match d {
+        -1 => (n - 1)..n,
+        0 => 0..n,
+        _ => 0..1,
+    };
+    for dy in -1..=1 {
+        let y = cy + dy;
+        // The chunk holding layer `y`, or the one whose border stands for it (`Some`: the
+        // border layer to read).
+        let below = far.chunks.partition_point(|(c, _)| *c <= y);
+        let (chunk, layer) = match below.checked_sub(1).map(|i| &far.chunks[i]) {
+            Some((c, ch)) if *c == y => (ch, None),
+            // Above every chunk: air.
+            Some(_) if below == far.chunks.len() => continue,
+            Some((_, ch)) => (ch, Some(n)),
+            None => match far.chunks.first() {
+                Some((_, ch)) => (ch, Some(-1)),
+                None => continue,
+            },
+        };
+        for ly in r(dy) {
+            for lz in r(dz) {
+                for lx in r(dx) {
+                    let id = chunk.get(lx, layer.unwrap_or(ly), lz);
+                    p.set(lx + dx * n, ly + dy * n, lz + dz * n, id);
+                }
+            }
+        }
     }
 }
 
@@ -397,6 +483,90 @@ mod tests {
             cz,
             ..col(cx, version)
         }
+    }
+
+    fn far(cx: i32, cz: i32, chunks: Vec<(i32, nascio_chunk::lod::CoarseChunk)>) -> FarColumn {
+        FarColumn {
+            cx,
+            cz,
+            cell: 4,
+            version: 0,
+            chunks,
+            tint: nascio_chunk::lod::CoarseTint::new(&nascio_chunk::ChunkTint::NONE, 4),
+        }
+    }
+
+    #[test]
+    fn a_column_is_held_full_or_far() {
+        let mut m = Mirror::default();
+        m.column(col_at(-1, 0, 1));
+        m.far_column(far(CHUNKS_PER_AXIS - 1, 0, Vec::new()));
+        assert!(
+            !m.has(-1, 0) && m.get_far(-1, 0).is_some(),
+            "far replaces full"
+        );
+        m.column(col_at(CHUNKS_PER_AXIS - 1, 0, 1));
+        assert!(
+            m.has(-1, 0) && m.get_far(-1, 0).is_none(),
+            "full replaces far"
+        );
+        m.far_column(far(4, 4, Vec::new()));
+        assert_eq!((m.len(), m.far_len()), (1, 1));
+        m.forget(&[[4, 4], [-1, 0]]);
+        assert_eq!((m.len(), m.far_len()), (0, 0));
+    }
+
+    /// A full column whose neighbours are far reads its border from their cells: the cell's
+    /// value where a chunk was sent, the value under the lowest chunk below it, the top
+    /// border of the chunk below in a gap, air above every chunk.
+    #[test]
+    fn the_last_full_columns_take_their_border_from_the_far_ones() {
+        use nascio_chunk::lod::CoarseChunk;
+        let mut m = Mirror::default();
+        // Full column (0, 0): one chunk at cy 0.
+        m.column(col_at(0, 0, 1));
+        // Its neighbours far, cells of 4: values 2 at cy 0 (border below 3, above 4), and
+        // a chunk at cy 3 (value 5).
+        let side = CoarseChunk::side(4);
+        let mut v = vec![2; CoarseChunk::volume(4)];
+        for z in 0..side {
+            for x in 0..side {
+                v[x + side * z] = 3;
+                v[x + side * (z + side * (side - 1))] = 4;
+            }
+        }
+        let c0 = CoarseChunk::from_cells(4, v).unwrap();
+        let c3 = CoarseChunk::uniform(4, 5);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if (dx, dz) != (0, 0) {
+                    m.far_column(far(dx, dz, vec![(0, c0.clone()), (3, c3.clone())]));
+                }
+            }
+        }
+        assert!(m.can_mesh(0, 0));
+        assert!(
+            !m.can_mesh(1, 0),
+            "a far column is not meshed from the mirror's chunks"
+        );
+        let at = |cy: i32, x: i32, y: i32, z: i32| {
+            m.padded_chunk(ChunkPos::new(0, cy, 0))
+                .unwrap()
+                .get(x, y, z)
+        };
+        // Sent chunk: its cells; its own column inside.
+        assert_eq!(at(0, -1, 10, 5), 2);
+        assert_eq!(at(0, 32, 10, 32), 2);
+        assert_eq!(at(0, 5, 10, 5), 1);
+        // Below cy 0: the border under the lowest chunk.
+        assert_eq!(at(0, -1, -1, 5), 3);
+        assert_eq!(at(-1, 32, 10, 5), 3);
+        // Gap (cy 1, 2): the top border of chunk 0.
+        assert_eq!(at(0, -1, 32, 5), 4);
+        assert_eq!(at(2, -1, 10, 5), 4);
+        // Above every chunk: air.
+        assert_eq!(at(4, -1, 10, 5), AIR);
+        assert_eq!(at(2, -1, 32, 5), 5);
     }
 
     /// A mirror holding column (0, 0) at version 5, a cell in it and its chunk index.

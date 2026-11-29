@@ -268,9 +268,10 @@ pub async fn connect_with(
     let column_bytes = Arc::new(AtomicU64::new(0));
     let far_bytes = Arc::new(AtomicU64::new(0));
     let (cb, fb) = (column_bytes.clone(), far_bytes.clone());
+    let latest = Arc::new(std::sync::Mutex::new(Latest::default()));
     tokio::spawn(async move {
         while let Ok(mut s) = c2.accept_uni().await {
-            let (ev, cb, fb) = (ev.clone(), cb.clone(), fb.clone());
+            let (ev, cb, fb, latest) = (ev.clone(), cb.clone(), fb.clone(), latest.clone());
             tokio::spawn(async move {
                 let mut kind = [0u8; 1];
                 if s.read_exact(&mut kind).await.is_err() {
@@ -294,6 +295,18 @@ pub async fn connect_with(
                     UniKind::Far => fb.fetch_add(bytes.len() as u64 + 1, Ordering::Relaxed),
                     UniKind::Tile | UniKind::Sky => 0,
                 };
+                // A column's send number, then the column.
+                let (seq, bytes) = match kind {
+                    UniKind::Column | UniKind::Far => {
+                        let mut r = nascio_protocol::varint::Reader::new(&bytes);
+                        let Ok(seq) = r.var() else {
+                            let _ = ev.send(Event::Closed("bad column stream".into()));
+                            return;
+                        };
+                        (seq, r.rest().to_vec())
+                    }
+                    UniKind::Tile | UniKind::Sky => (0, bytes),
+                };
                 let event = match kind {
                     UniKind::Column => Column::decompress(&bytes, max_id)
                         .map(|c| Event::Column(Box::new(c)))
@@ -308,7 +321,23 @@ pub async fn connect_with(
                         .map(|c| Event::Far(Box::new(c)))
                         .map_err(|e| format!("bad far column: {e:#}")),
                 };
-                let _ = ev.send(event.unwrap_or_else(Event::Closed));
+                let column = match &event {
+                    Ok(Event::Column(c)) => Some((c.cx, c.cz)),
+                    Ok(Event::Far(c)) => Some((c.cx, c.cz)),
+                    _ => None,
+                };
+                match column {
+                    // Under the lock: the events of a column leave in their send order.
+                    Some(k) => {
+                        let mut l = latest.lock().unwrap_or_else(|e| e.into_inner());
+                        if l.newer(k, seq) {
+                            let _ = ev.send(event.unwrap_or_else(Event::Closed));
+                        }
+                    }
+                    None => {
+                        let _ = ev.send(event.unwrap_or_else(Event::Closed));
+                    }
+                }
             });
         }
     });
@@ -323,4 +352,53 @@ pub async fn connect_with(
         time,
         _endpoint: endpoint,
     })
+}
+
+/// Send number of the latest column received for each column (full or far).
+#[derive(Default)]
+struct Latest {
+    seqs: std::collections::BTreeMap<(i32, i32), u64>,
+    max: u64,
+}
+
+impl Latest {
+    /// Entries kept at most before the old ones are dropped.
+    const CAP: usize = 200_000;
+
+    /// Whether send `seq` of column `k` is newer than the one received; records it if so.
+    fn newer(&mut self, k: (i32, i32), seq: u64) -> bool {
+        if self.seqs.get(&k).is_some_and(|&s| s >= seq) {
+            return false;
+        }
+        self.seqs.insert(k, seq);
+        self.max = self.max.max(seq);
+        if self.seqs.len() > Self::CAP {
+            // A stream left behind by this many later ones is long gone.
+            let floor = self.max.saturating_sub(Self::CAP as u64 / 2);
+            self.seqs.retain(|_, s| *s >= floor);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_send_of_a_column_is_dropped() {
+        let mut l = Latest::default();
+        assert!(l.newer((1, 2), 5));
+        assert!(
+            !l.newer((1, 2), 3),
+            "the far column sent before the full one"
+        );
+        assert!(!l.newer((1, 2), 5));
+        assert!(l.newer((1, 2), 6));
+        assert!(l.newer((2, 2), 1), "another column");
+        for k in 0..Latest::CAP as i32 + 10 {
+            l.newer((k, 0), 100 + k as u64);
+        }
+        assert!(l.seqs.len() <= Latest::CAP);
+    }
 }

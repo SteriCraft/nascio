@@ -913,6 +913,9 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
     // columns, and set `rescan`.
     let mut cursor = 0usize;
     let mut plan_at: Option<(i32, i32)> = None;
+    // Send number of the last column sent: the client keeps the latest one of each column
+    // (a full column and the far one replacing it travel on different streams).
+    let mut seq = 0u64;
     loop {
         tokio::select! {
             _ = conn.closed() => return,
@@ -1033,11 +1036,12 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             };
             let conn = conn.clone();
             let shared = shared.clone();
+            seq += 1;
             if level == FULL {
                 tokens -= COLUMN_RESERVE;
                 flight.spawn(async move {
                     let bytes = shared.cache.get(cx, cz).await?;
-                    send_uni(&conn, UniKind::Column, &bytes).await?;
+                    send_uni(&conn, UniKind::Column, seq, &bytes).await?;
                     shared.sent_columns.fetch_add(1, Ordering::Relaxed);
                     shared
                         .sent_bytes
@@ -1048,7 +1052,7 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
                 tokens -= FAR_RESERVE;
                 flight.spawn(async move {
                     let bytes = shared.cache.get_far(cx, cz, level).await?;
-                    send_uni(&conn, UniKind::Far, &bytes).await?;
+                    send_uni(&conn, UniKind::Far, seq, &bytes).await?;
                     shared.sent_far.fetch_add(1, Ordering::Relaxed);
                     shared
                         .sent_bytes
@@ -1060,10 +1064,18 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
     }
 }
 
-/// Sends `bytes` on a new unidirectional stream, after its kind.
-async fn send_uni(conn: &quinn::Connection, kind: UniKind, bytes: &[u8]) -> anyhow::Result<()> {
+/// Sends a column or a far column on a new unidirectional stream: its kind, its send number
+/// (varint, growing for each column sent to the client), then `bytes`.
+async fn send_uni(
+    conn: &quinn::Connection,
+    kind: UniKind,
+    seq: u64,
+    bytes: &[u8],
+) -> anyhow::Result<()> {
     let mut s = conn.open_uni().await?;
-    s.write_all(&[kind as u8]).await?;
+    let mut head = vec![kind as u8];
+    nascio_protocol::varint::put(&mut head, seq);
+    s.write_all(&head).await?;
     s.write_all(bytes).await?;
     s.finish()?;
     Ok(())

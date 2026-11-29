@@ -67,23 +67,19 @@ async fn main() -> anyhow::Result<()> {
             let want = levels.len();
             let want_full = levels.iter().filter(|&&l| l == FULL).count();
             let mut m = Mirror::default();
-            // Far columns held, and their chunks and memory (decoded cells).
-            let mut far = std::collections::BTreeMap::new();
-            let mut chunks = 0usize;
+            let (mut chunks, mut far_chunks) = (0usize, 0usize);
             // Arrival time of every column, s.
             let mut arrivals = Vec::with_capacity(want);
-            while m.len() + far.len() < want && start.elapsed().as_secs_f64() < timeout {
+            while m.len() + m.far_len() < want && start.elapsed().as_secs_f64() < timeout {
                 match c.next(Duration::from_millis(500)).await {
                     Some(Event::Column(col)) => {
                         chunks += col.chunks.len();
-                        far.remove(&(col.cx, col.cz));
                         m.column(*col);
                         arrivals.push(start.elapsed().as_secs_f64());
                     }
                     Some(Event::Far(f)) => {
-                        m.forget(&[[f.cx, f.cz]]);
-                        let heap: usize = f.chunks.iter().map(|(_, c)| c.heap_bytes()).sum();
-                        far.insert((f.cx, f.cz), (f.chunks.len(), heap));
+                        far_chunks += f.chunks.len();
+                        m.far_column(*f);
                         arrivals.push(start.elapsed().as_secs_f64());
                     }
                     Some(Event::Msg(ServerMsg::Blocks {
@@ -100,10 +96,7 @@ async fn main() -> anyhow::Result<()> {
             let t = start.elapsed();
             let bytes = c.column_bytes.load(std::sync::atomic::Ordering::Relaxed);
             let far_bytes = c.far_bytes.load(std::sync::atomic::Ordering::Relaxed);
-            let far_held = far.len();
-            let (far_chunks, far_heap) = far
-                .values()
-                .fold((0, 0), |a: (usize, usize), v| (a.0 + v.0, a.1 + v.1));
+            let (far_held, far_heap) = (m.far_len(), m.far_heap_bytes());
             if walk {
                 // One turn in 10 s, alternate directions (a circle of about 7 m at walking
                 // speed, from where the server has the bot).

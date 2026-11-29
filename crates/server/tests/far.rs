@@ -36,9 +36,14 @@ fn cache() -> (Arc<ColumnCache>, Arc<Terrain>, Arc<DeltaStore>) {
 
 /// The full columns around `(cx, cz)`, as a client holds them.
 fn mirror(cache: &ColumnCache, blocks: &Blocks, cx: i32, cz: i32) -> Mirror {
+    mirror_within(cache, blocks, cx, cz, 1)
+}
+
+/// The full columns within `r` columns (a square) of `(cx, cz)`.
+fn mirror_within(cache: &ColumnCache, blocks: &Blocks, cx: i32, cz: i32, r: i32) -> Mirror {
     let mut m = Mirror::default();
-    for dz in -1..=1 {
-        for dx in -1..=1 {
+    for dz in -r..=r {
+        for dx in -r..=r {
             let (x, z) = wrap_column(cx + dx, cz + dz);
             let bytes = cache.build(x, z).unwrap();
             m.column(Column::decompress(&bytes, blocks.len() as BlockId).unwrap());
@@ -178,4 +183,84 @@ async fn an_edit_drops_the_far_columns_whose_border_reads_it() {
     // And the far columns still mesh like the client's coarse meshes, edits included.
     check(&cache, blocks, cx, cz);
     check(&cache, blocks, west, cz);
+}
+
+/// The last full columns: a full column whose neighbours are far reads their cells as its
+/// border, the value the server resampled where a chunk was sent, and the same matter
+/// (solid, fluid, empty) elsewhere; its mesh then hides the faces against solid ground.
+#[test]
+fn a_full_column_borders_its_far_neighbours_with_their_cells() {
+    let (cache, terrain, _) = cache();
+    let blocks = terrain.blocks();
+    let max = blocks.len() as BlockId;
+    let n = CHUNKS_PER_AXIS;
+    let mut sent = 0;
+    for (cx, cz) in [(0, 0), (n - 1, 17), (1_210, 1_820), (2_400, 640)] {
+        let truth = mirror_within(&cache, blocks, cx, cz, 2);
+        let mut m = Mirror::default();
+        let (x, z) = wrap_column(cx, cz);
+        m.column(Column::decompress(&cache.build(x, z).unwrap(), max).unwrap());
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if (dx, dz) != (0, 0) {
+                    let (x, z) = wrap_column(cx + dx, cz + dz);
+                    m.far_column(
+                        FarColumn::decompress(&cache.build_far(x, z, 4).unwrap(), max).unwrap(),
+                    );
+                }
+            }
+        }
+        let full = m.get(cx, cz).unwrap();
+        let top = full.cy_min + full.chunks.len() as i32;
+        for cy in full.cy_min..top {
+            let p = m.padded_chunk(ChunkPos::new(cx, cy, cz)).expect("meshable");
+            for dz in -1..=1i32 {
+                for dx in -1..=1i32 {
+                    if (dx, dz) == (0, 0) {
+                        continue;
+                    }
+                    let far = m.get_far(cx + dx, cz + dz).unwrap();
+                    let xs: Vec<i32> = match dx {
+                        -1 => vec![-1],
+                        0 => (0..32).collect(),
+                        _ => vec![32],
+                    };
+                    let zs: Vec<i32> = match dz {
+                        -1 => vec![-1],
+                        0 => (0..32).collect(),
+                        _ => vec![32],
+                    };
+                    for y in -1..=32i32 {
+                        let ny = cy + y.div_euclid(32);
+                        let ly = y.rem_euclid(32);
+                        let want = CoarseChunk::from_padded(
+                            &truth
+                                .padded_chunk(ChunkPos::new(cx + dx, ny, cz + dz))
+                                .expect("truth"),
+                            blocks,
+                            4,
+                        );
+                        let is_sent = far.chunks.iter().any(|(c, _)| *c == ny);
+                        for &x in &xs {
+                            for &z in &zs {
+                                let (lx, lz) = (x.rem_euclid(32), z.rem_euclid(32));
+                                let (got, w) = (p.get(x, y, z), want.get(lx, ly, lz));
+                                if is_sent {
+                                    assert_eq!(got, w, "({cx}, {cz}) cy {cy} at ({x}, {y}, {z})");
+                                    sent += 1;
+                                } else {
+                                    assert_eq!(
+                                        blocks.matter(got),
+                                        blocks.matter(w),
+                                        "({cx}, {cz}) cy {cy} at ({x}, {y}, {z}): {got} for {w}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(sent > 1_000, "{sent} border cells from sent chunks");
 }

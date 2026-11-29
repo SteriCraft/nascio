@@ -36,13 +36,17 @@ pub mod varint;
 /// (`PlayerParams.terminal_speed`, `drag_pressure_hpa`, `atmosphere`). v18: the game time
 /// set by the server (`ServerHello.time`, `ServerMsg::Time`). v19: the far view sent by the
 /// server: coarse far columns ([`UniKind::Far`], [`far::FarColumn`]) by rings
-/// (`ServerHello.rings`).
+/// (`ServerHello.rings`); a send number (varint) after the kind of a column or far column
+/// stream.
 ///
 /// [`ClientMsg::Tiles`]: messages::ClientMsg::Tiles
 /// [`ClientMsg::Sky`]: messages::ClientMsg::Sky
 pub const PROTOCOL_VERSION: u32 = 19;
 
-/// First byte of a unidirectional stream from the server: what follows.
+/// First byte of a unidirectional stream from the server: what follows. A column or a far
+/// column is then preceded by its send number (varint), growing over the connection: the
+/// client keeps the latest of each column, whatever the order the streams arrive in (a far
+/// column replacing a full one, or the reverse after a move).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum UniKind {
