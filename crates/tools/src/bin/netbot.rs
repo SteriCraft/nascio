@@ -61,16 +61,15 @@ async fn main() -> anyhow::Result<()> {
                 .filter(|&(dx, dz)| dx * dx + dz * dz <= r * r)
                 .count();
             let mut m = Mirror::default();
-            let mut bytes = 0usize;
-            let mut half = None;
+            let mut chunks = 0usize;
+            // Arrival time of every column, s.
+            let mut arrivals = Vec::with_capacity(want);
             while m.len() < want && start.elapsed().as_secs_f64() < timeout {
                 match c.next(Duration::from_millis(500)).await {
                     Some(Event::Column(col)) => {
-                        bytes += col.chunks.len();
+                        chunks += col.chunks.len();
                         m.column(*col);
-                        if half.is_none() && m.len() * 2 >= want {
-                            half = Some(start.elapsed());
-                        }
+                        arrivals.push(start.elapsed().as_secs_f64());
                     }
                     Some(Event::Msg(ServerMsg::Blocks {
                         chunk,
@@ -84,6 +83,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             let t = start.elapsed();
+            let bytes = c.column_bytes.load(std::sync::atomic::Ordering::Relaxed);
             if walk {
                 // One turn in 10 s, alternate directions (a circle of about 7 m at walking
                 // speed, from where the server has the bot).
@@ -121,16 +121,39 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             c.close();
-            Ok::<_, anyhow::Error>((k, m.len(), want, half.unwrap_or(t), t, bytes))
+            Ok::<_, anyhow::Error>((k, m.len(), want, arrivals, t, chunks, bytes))
         }));
     }
     for t in tasks {
-        let (k, got, want, half, all, chunks) = t.await??;
+        let (k, got, want, arrivals, all, chunks, bytes) = t.await??;
+        // Time by which a share of the wanted columns had arrived.
+        let at = |q: f64| {
+            let i = ((want as f64 * q).ceil() as usize).max(1) - 1;
+            arrivals
+                .get(i)
+                .map_or("-".to_owned(), |s| format!("{s:.1}"))
+        };
+        let all = all.as_secs_f64();
         println!(
-            "bot{k}: {got}/{want} columns ({chunks} chunks), half in {:.1} s, all in {:.1} s",
-            half.as_secs_f64(),
-            all.as_secs_f64()
+            "bot{k}: {got}/{want} columns ({chunks} chunks, {:.1} MB, {:.0} B per column) in {all:.1} s, {:.2} MB/s; 10 % at {} s, 50 % at {}, 90 % at {}, 100 % at {}",
+            bytes as f64 / 1e6,
+            bytes as f64 / got.max(1) as f64,
+            bytes as f64 / 1e6 / all.max(1e-3),
+            at(0.1),
+            at(0.5),
+            at(0.9),
+            at(1.0)
         );
+    }
+    // Linux only: the peak, reached while every bot held its decoded mirror.
+    let rss = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("VmHWM:").map(|v| v.trim().to_owned()))
+        });
+    if let Some(rss) = rss {
+        println!("peak resident memory of netbot: {rss}");
     }
     Ok(())
 }

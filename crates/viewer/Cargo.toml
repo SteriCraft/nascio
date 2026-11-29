@@ -10,6 +10,8 @@ repository.workspace = true
 [features]
 # Development only: faster incremental builds. Use `cargo viewer-dev`.
 dev = ["bevy/dynamic_linking"]
+# Development only: a Chrome trace of every system and render pass (`trace-*.json`).
+trace = ["bevy/trace_chrome"]
 
 [dependencies]
 nascio-core.workspace = true

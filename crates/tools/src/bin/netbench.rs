@@ -70,6 +70,23 @@ enum Cmd {
         #[arg(long, default_value_t = 1)]
         seed: u64,
     },
+    /// Columns as the server builds them (generation, codec v2, zstd) over the disc it
+    /// streams around a point: bytes and build time per column, by biome and by distance.
+    Columns {
+        world: PathBuf,
+        /// Centre `x,z` in m (default: the start of `bench/forest.toml`).
+        #[arg(long, default_value = "58200,38600")]
+        at: String,
+        /// Radius of the disc, m (default: what the server streams at a 2 048 m view).
+        #[arg(long, default_value_t = 2_112)]
+        radius: u32,
+        /// Building threads (0: the server's default, all cores but two).
+        #[arg(long, default_value_t = 0)]
+        threads: usize,
+        /// One line per column, written here.
+        #[arg(long)]
+        csv: Option<PathBuf>,
+    },
     /// Cost of `fsync` for one record and for groups of records, in `dir`.
     Fsync {
         dir: PathBuf,
@@ -726,6 +743,188 @@ fn horizon(dir: PathBuf, sites: u64, seed: u64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One column built by [`columns`].
+struct ColumnRow {
+    cx: i32,
+    cz: i32,
+    /// Distance of its centre from the disc's centre, m.
+    dist: f64,
+    biome: u8,
+    chunks: usize,
+    /// Compressed (what is sent) and before zstd.
+    bytes: usize,
+    raw: usize,
+    build_us: u64,
+}
+
+fn percentile_of(v: &mut [f64], q: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f64::total_cmp);
+    v[((v.len() - 1) as f64 * q).round() as usize]
+}
+
+/// Count, mean and p50/p95 bytes, mean before zstd, mean chunks and build time of `rows`.
+fn column_line(label: &str, rows: &[&ColumnRow]) -> String {
+    let n = rows.len().max(1) as f64;
+    let mut b: Vec<f64> = rows.iter().map(|r| r.bytes as f64).collect();
+    let mut t: Vec<f64> = rows.iter().map(|r| r.build_us as f64 / 1e3).collect();
+    let sum = |f: &dyn Fn(&ColumnRow) -> f64| rows.iter().map(|r| f(r)).sum::<f64>();
+    format!(
+        "{label:<26} {:>6} {:>8.0} {:>8.0} {:>8.0} {:>9.0} {:>6.1} {:>8.2} {:>8.2} {:>8.1}",
+        rows.len(),
+        sum(&|r| r.bytes as f64) / n,
+        percentile_of(&mut b, 0.5),
+        percentile_of(&mut b, 0.95),
+        sum(&|r| r.raw as f64) / n,
+        sum(&|r| r.chunks as f64) / n,
+        sum(&|r| r.build_us as f64 / 1e3) / n,
+        percentile_of(&mut t, 0.95),
+        sum(&|r| r.bytes as f64) / 1e6,
+    )
+}
+
+fn columns(
+    dir: PathBuf,
+    at: &str,
+    radius: u32,
+    threads: usize,
+    csv: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    use nascio_core::torus::delta_f64;
+    use nascio_server::columns::ColumnCache;
+    use nascio_world::biomes;
+    use std::sync::Arc;
+
+    let (x, z) = at
+        .split_once(',')
+        .ok_or_else(|| anyhow::anyhow!("--at x,z"))?;
+    let (x, z): (f64, f64) = (x.trim().parse()?, z.trim().parse()?);
+    let world = World::load(&dir)?;
+    let gen_cfg = GenConfig::standard();
+    let terrain = Arc::new(Terrain::from_world(&world, gen_cfg.voxel.clone())?);
+    // No edits: an empty store in memory, as on a fresh server.
+    let deltas = Arc::new(nascio_voxel::DeltaStore::new(
+        nascio_world::config::GENERATOR_VERSION,
+        &gen_cfg.fingerprint(&world),
+        terrain.blocks(),
+        nascio_voxel::DeltaConfig::default(),
+    ));
+    let threads = match threads {
+        0 => std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .saturating_sub(2)
+            .max(1),
+        n => n,
+    };
+    let cache = ColumnCache::new(terrain.clone(), deltas, 16, threads);
+    // The disc the server streams (`net.rs`, `offsets`): columns whose offset in chunks is
+    // within the radius in chunks, as netbot counts them.
+    let (pcx, pcz) = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
+    let r = radius.div_ceil(32) as i32;
+    let offsets: Vec<(i32, i32)> = (-r..=r)
+        .flat_map(|dz| (-r..=r).map(move |dx| (dx, dz)))
+        .filter(|&(dx, dz)| dx * dx + dz * dz <= r * r)
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()?;
+    println!(
+        "world {} (generator {}); disc of {} m around ({x}, {z}): {} columns, {threads} threads",
+        dir.display(),
+        world.config.generator_version,
+        radius,
+        offsets.len()
+    );
+    let t = Instant::now();
+    let rows: Vec<ColumnRow> = pool.install(|| {
+        offsets
+            .par_iter()
+            .map(|&(dx, dz)| {
+                let (cx, cz) = nascio_server::columns::wrap_column(pcx + dx, pcz + dz);
+                let start = Instant::now();
+                let bytes = cache.build(cx, cz)?;
+                let build_us = start.elapsed().as_micros() as u64;
+                let raw = zstd::bulk::decompress(&bytes, 256 << 20)?;
+                let col = nascio_protocol::chunk::Column::decompress(&bytes, BlockId::MAX)?;
+                let (mx, mz) = (f64::from(cx) * 32.0 + 16.0, f64::from(cz) * 32.0 + 16.0);
+                let (ddx, ddz) = (delta_f64(x, mx), delta_f64(z, mz));
+                Ok(ColumnRow {
+                    cx,
+                    cz,
+                    dist: ddx.hypot(ddz),
+                    biome: terrain.geology().biome(mx, mz),
+                    chunks: col.chunks.len(),
+                    bytes: bytes.len(),
+                    raw: raw.len(),
+                    build_us,
+                })
+            })
+            .collect::<anyhow::Result<_>>()
+    })?;
+    let wall = t.elapsed().as_secs_f64();
+    let total: usize = rows.iter().map(|r| r.bytes).sum();
+    let cpu: f64 = rows.iter().map(|r| r.build_us as f64 / 1e6).sum();
+    println!(
+        "built in {wall:.1} s wall ({:.0} columns/s, {:.1} MB/s produced), {cpu:.1} s of thread time ({:.2} ms per column on one thread)",
+        rows.len() as f64 / wall,
+        total as f64 / 1e6 / wall,
+        cpu * 1e3 / rows.len().max(1) as f64
+    );
+    println!(
+        "sent: {:.1} MB ({:.0} B per column); at 1 MiB/s, {:.0} s to fill the disc",
+        total as f64 / 1e6,
+        total as f64 / rows.len().max(1) as f64,
+        total as f64 / f64::from(1u32 << 20)
+    );
+    let head = format!(
+        "{:<26} {:>6} {:>8} {:>8} {:>8} {:>9} {:>6} {:>8} {:>8} {:>8}",
+        "", "cols", "mean B", "p50 B", "p95 B", "raw B", "chunks", "ms", "p95 ms", "MB"
+    );
+    println!("\nby biome (at the column's centre)\n{head}");
+    for b in 0..biomes::code::COUNT as u8 {
+        let sel: Vec<&ColumnRow> = rows.iter().filter(|r| r.biome == b).collect();
+        if !sel.is_empty() {
+            println!("{}", column_line(biomes::NAMES[b as usize], &sel));
+        }
+    }
+    println!("\nby distance\n{head}");
+    let mut lo = 0.0;
+    for hi in [256.0, 512.0, 1024.0, 1536.0, 2048.0, f64::INFINITY] {
+        let sel: Vec<&ColumnRow> = rows
+            .iter()
+            .filter(|r| r.dist >= lo && r.dist < hi)
+            .collect();
+        if !sel.is_empty() {
+            let label = if hi.is_finite() {
+                format!("{lo:.0}..{hi:.0} m")
+            } else {
+                format!("{lo:.0} m and beyond")
+            };
+            println!("{}", column_line(&label, &sel));
+        }
+        lo = hi;
+    }
+    let all: Vec<&ColumnRow> = rows.iter().collect();
+    println!("{}", column_line("all", &all));
+    if let Some(path) = csv {
+        let mut out = String::from("cx,cz,dist_m,biome,chunks,bytes,raw,build_us\n");
+        for r in &rows {
+            out.push_str(&format!(
+                "{},{},{:.0},{},{},{},{},{}\n",
+                r.cx, r.cz, r.dist, r.biome, r.chunks, r.bytes, r.raw, r.build_us
+            ));
+        }
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&path, out)?;
+        println!("\n{} written", path.display());
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
         Cmd::Codecs {
@@ -736,6 +935,13 @@ fn main() -> anyhow::Result<()> {
         } => codecs(world, sites, side, seed),
         Cmd::Fsync { dir, rounds } => fsync(dir, rounds),
         Cmd::Horizon { world, sites, seed } => horizon(world, sites, seed),
+        Cmd::Columns {
+            world,
+            at,
+            radius,
+            threads,
+            csv,
+        } => columns(world, &at, radius, threads, csv),
         Cmd::Wal {
             dir,
             seconds,

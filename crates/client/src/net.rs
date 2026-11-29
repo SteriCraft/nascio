@@ -282,7 +282,9 @@ pub async fn connect_with(
                 let Ok(bytes) = s.read_to_end(limit).await else {
                     return;
                 };
-                cb.fetch_add(bytes.len() as u64 + 1, Ordering::Relaxed);
+                if kind == UniKind::Column {
+                    cb.fetch_add(bytes.len() as u64 + 1, Ordering::Relaxed);
+                }
                 let event = match kind {
                     UniKind::Column => Column::decompress(&bytes, max_id)
                         .map(|c| Event::Column(Box::new(c)))

@@ -43,6 +43,7 @@ Le mode benchmark impose :
 | `aurora.toml` | Coût des aurores (L8) : de nuit, dans l'anneau des aurores, en regardant le ciel |
 | `night.toml` | Témoin de `aurora.toml` : même vol de nuit, loin de l'anneau |
 | `forest.toml` | Feuillage ajouré en forêt dense (L17), à lancer avec `--render-config render-cutout-4.toml`, `-3` ou `-off` |
+| `profile-forest.toml` | Profil CPU : 20 s de vol en forêt à 2 048 m, avec un visualiseur compilé avec `--features trace` (trace Chrome `trace-*.json` d'environ 4 Go dans le dossier courant ; `docs/reports/lointain-mesures.md`) |
 
 `run-all.sh` (Linux) enchaîne `chunkbench` et tous ces trajets, deux fois chacun avec une pause d'une minute, et relève chaque seconde la fréquence, la température et la mémoire du GPU (`gpu-*.csv`) : `bench/run-all.sh out/laptop 2`.
 

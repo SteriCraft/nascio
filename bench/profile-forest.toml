@@ -1,0 +1,18 @@
+# Profile (`--features trace`): 20 s of low flight over the forest at 2 048 m (first leg of bench/forest.toml).
+view_distance_m = 2048.0
+hour = 10.0
+day = 80.0
+clouds = 0.0
+
+[[waypoint]]
+x = 58200.0
+z = 38600.0
+agl = 30.0
+pitch = -12.0
+
+[[waypoint]]
+x = 58800.0
+z = 38600.0
+agl = 30.0
+speed = 30.0
+pitch = -12.0

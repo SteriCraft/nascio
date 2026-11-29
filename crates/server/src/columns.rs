@@ -30,6 +30,11 @@ pub struct ColumnCache {
     /// Columns built, bytes built (statistics).
     pub built: AtomicU64,
     pub built_bytes: AtomicU64,
+    /// Requests, and those served by a column already built (statistics).
+    pub requests: AtomicU64,
+    pub hits: AtomicU64,
+    /// Thread time spent building, µs (statistics).
+    pub build_us: AtomicU64,
 }
 
 /// Wraps column coordinates on the torus.
@@ -51,6 +56,9 @@ impl ColumnCache {
             builders: Arc::new(Semaphore::new(threads.max(1))),
             built: AtomicU64::new(0),
             built_bytes: AtomicU64::new(0),
+            requests: AtomicU64::new(0),
+            hits: AtomicU64::new(0),
+            build_us: AtomicU64::new(0),
         }
     }
 
@@ -75,6 +83,10 @@ impl ColumnCache {
             }
             cell
         };
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        if cell.initialized() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
         let bytes = cell
             .get_or_try_init(|| async {
                 let _permit = self.builders.acquire().await?;
@@ -99,6 +111,7 @@ impl ColumnCache {
 
     /// Builds a column: generation, deltas, codec v2, zstd.
     pub fn build(&self, cx: i32, cz: i32) -> anyhow::Result<Vec<u8>> {
+        let start = std::time::Instant::now();
         // The version is read before the chunks: an edit missing from them is numbered above.
         let version = self.deltas.region_lsn(cx, cz);
         let col = ColumnSet::new(&self.terrain, cx, cz);
@@ -130,6 +143,8 @@ impl ColumnCache {
         self.built.fetch_add(1, Ordering::Relaxed);
         self.built_bytes
             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        self.build_us
+            .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
         Ok(bytes)
     }
 }
