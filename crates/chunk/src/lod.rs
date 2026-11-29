@@ -267,6 +267,12 @@ fn groups(cell: usize) -> Vec<(i32, i32)> {
     g
 }
 
+/// Ranges `(lo, hi)` (local, both included) of one axis of a coarse chunk in cells of `cell`
+/// blocks, in the order of its values: the border below, the cells, the border above.
+pub fn cell_ranges(cell: u8) -> Vec<(i32, i32)> {
+    groups(usize::from(cell))
+}
+
 /// The padded chunk resampled in cells of `cell` blocks (each cell filled with its
 /// representative block).
 pub fn coarsen(p: &PaddedChunk, blocks: &Blocks, cell: u8) -> PaddedChunk {
@@ -275,64 +281,114 @@ pub fn coarsen(p: &PaddedChunk, blocks: &Blocks, cell: u8) -> PaddedChunk {
 
 /// The block standing for the box `lo..=hi`.
 fn representative(p: &PaddedChunk, blocks: &Blocks, lo: [i32; 3], hi: [i32; 3]) -> BlockId {
-    let (mut solid, mut water, mut total) = (0usize, 0usize, 0usize);
-    let mut wet = AIR;
-    // Highest solid block of each column of the box, with its height: (block, y, count).
-    // The columns' tops are looked for up to one cell higher: a thin surface (grass over earth)
-    // dropped with a mostly empty cell above still colours the cell below it.
-    let above = (hi[1] + (hi[1] - lo[1] + 1)).min(N as i32);
-    let mut tops: Vec<(BlockId, i32, usize)> = Vec::with_capacity(16);
+    let mut t = CellTally::default();
+    let above = CellTally::above(lo[1], hi[1], N as i32);
     for z in lo[2]..=hi[2] {
         for x in lo[0]..=hi[0] {
-            let mut top = None;
+            let mut c = TallyColumn::default();
             for y in (hi[1] + 1..=above).rev() {
                 let b = p.get(x, y, z);
                 if blocks.matter(b) == Matter::Solid {
-                    top = Some((b, y));
+                    c.top = Some((b, y));
                     break;
                 }
             }
             // From the top down: the first solid block met is the column's highest.
             for y in (lo[1]..=hi[1]).rev() {
                 let b = p.get(x, y, z);
-                total += 1;
                 match blocks.matter(b) {
                     Matter::Solid => {
-                        solid += 1;
-                        top.get_or_insert((b, y));
+                        c.solid += 1;
+                        c.top.get_or_insert((b, y));
                     }
                     Matter::Fluid => {
-                        water += 1;
-                        wet = b;
+                        c.water += 1;
+                        c.wet = Some(b);
                     }
                     Matter::Empty | Matter::Layer => {}
                 }
             }
-            if let Some((b, y)) = top {
-                match tops.iter_mut().find(|t| t.0 == b) {
-                    Some(t) => {
-                        t.1 = t.1.max(y);
-                        t.2 += 1;
-                    }
-                    None => tops.push((b, y, 1)),
+            t.column((hi[1] - lo[1] + 1) as usize, &c);
+        }
+    }
+    t.block((hi[0] - lo[0] + 1) as usize * (hi[2] - lo[2] + 1) as usize)
+}
+
+/// What the representative rule needs of one block column of a cell (`lo..=hi` in height).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TallyColumn {
+    /// Solid blocks and fluid blocks in `lo..=hi`.
+    pub solid: usize,
+    pub water: usize,
+    /// The lowest fluid block in `lo..=hi`.
+    pub wet: Option<BlockId>,
+    /// The highest solid block in `lo..=above` ([`CellTally::above`]), with its height.
+    pub top: Option<(BlockId, i32)>,
+}
+
+/// The representative block of a cell (see the module), fed one block column at a time, `x`
+/// fastest then `z`: [`CoarseChunk::from_padded`] reads the columns from a padded chunk, the
+/// server's direct production from the generator's columns, and both give the same blocks.
+#[derive(Clone, Debug, Default)]
+pub struct CellTally {
+    solid: usize,
+    water: usize,
+    total: usize,
+    wet: BlockId,
+    /// Highest solid block of each column: (block, highest y, count), in order of appearance.
+    tops: Vec<(BlockId, i32, usize)>,
+}
+
+impl CellTally {
+    /// Up to where the columns' tops are looked for, for a cell `lo..=hi` of a chunk whose
+    /// values go up to `limit` (the padded chunk's top layer): one cell higher. A thin surface
+    /// (grass over earth) dropped with a mostly empty cell above still colours the cell below.
+    pub fn above(lo: i32, hi: i32, limit: i32) -> i32 {
+        (hi + (hi - lo + 1)).min(limit)
+    }
+
+    /// Adds a column of `height` blocks.
+    pub fn column(&mut self, height: usize, c: &TallyColumn) {
+        self.total += height;
+        self.solid += c.solid;
+        self.water += c.water;
+        if let Some(w) = c.wet {
+            self.wet = w;
+        }
+        if let Some((b, y)) = c.top {
+            match self.tops.iter_mut().find(|t| t.0 == b) {
+                Some(t) => {
+                    t.1 = t.1.max(y);
+                    t.2 += 1;
                 }
+                None => self.tops.push((b, y, 1)),
             }
         }
     }
-    // Half solid: solid, unless the other half is water (the shores keep their place instead of
-    // spreading over the shallows).
-    if 2 * solid > total || (2 * solid == total && water == 0) {
-        // Most frequent surface block, the highest on a tie.
-        if let Some(&(b, _, _)) = tops.iter().max_by_key(|t| (t.2, t.1)) {
-            return b;
+
+    /// The cell's block; `layer` is its number of columns.
+    pub fn block(&self, layer: usize) -> BlockId {
+        let (solid, water, total) = (self.solid, self.water, self.total);
+        // Half solid: solid, unless the other half is water (the shores keep their place
+        // instead of spreading over the shallows).
+        if 2 * solid > total || (2 * solid == total && water == 0) {
+            // Most frequent surface block, the highest on a tie.
+            if let Some(&(b, _, _)) = self.tops.iter().max_by_key(|t| (t.2, t.1)) {
+                return b;
+            }
+        }
+        // Water from one layer's worth: shallow rivers stay drawn in cells of 4.
+        if water >= layer && water > 0 {
+            self.wet
+        } else {
+            AIR
         }
     }
-    // Water from one layer's worth: shallow rivers stay drawn in cells of 4.
-    let layer = (hi[0] - lo[0] + 1) as usize * (hi[2] - lo[2] + 1) as usize;
-    if water >= layer && water > 0 {
-        wet
-    } else {
-        AIR
+
+    /// Empties the tally for the next cell.
+    pub fn clear(&mut self) {
+        (self.solid, self.water, self.total, self.wet) = (0, 0, 0, AIR);
+        self.tops.clear();
     }
 }
 

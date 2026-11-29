@@ -98,3 +98,27 @@ Lecture :
 - Une colonne lointaine pèse 85 à 330 octets. Sur terre, c'est 6 à 10 fois moins que la colonne complète à 4 m. En mer, la teinte (48 octets de coins, 64 profondeurs) pèse plus que les chunks.
 - Sa construction coûte 4,6 à 5,2 ms, contre 6,7 à 8,9 ms pour la colonne complète. Le gain vient des chunks qu'on ne remplit plus. Une première version, qui prenait une plage continue de chunks, remplissait toute l'eau entre le fond et la surface, et coûtait plus cher que la colonne complète en mer (9,5 ms). Le format envoie donc chaque chunk avec son `cy`. La production sans remplissage des chunks (étape 1c) doit encore réduire ce coût.
 - Test `crates/server/tests/far.rs` : sur 8 colonnes (les deux coutures, un coin du tore, des terres de 104 à 1 523 m, des fonds de −1 097 à −430 m), le maillage de chaque chunk lointain est identique au maillage grossi que ferait un client à partir des colonnes complètes voisines. Un chunk non envoyé n'a aucune face. Le résultat tient aussi après une édition au bord d'une colonne voisine.
+
+## Étape 1c : production sans remplir les chunks (2026-11-29)
+Le serveur calcule désormais les cellules d'un chunk que rien n'édite (bordure comprise) directement à partir des colonnes du générateur (`ColumnSet::coarse_chunks`). Chaque colonne de blocs est lue par tronçons : le sol (toujours solide), l'eau et sa glace, puis chaque bloc de plante et la couche de neige. Seul le bloc solide le plus haut de chaque colonne d'une cellule est évalué. La règle du bloc représentatif est la même des deux côtés (`nascio_chunk::lod::CellTally`). Les chunks qu'une édition atteint passent encore par le remplissage.
+
+Décomposition sur un fil (disque de 600 m en forêt, cellules de 4 m, par colonne) :
+
+| Part | ms |
+|---|---|
+| `ColumnSet::new` | 1,76 |
+| Cellules par remplissage (1b) | 1,43 |
+| Cellules sans remplissage (1c) | 0,77 |
+
+Mêmes disques de 2 112 m qu'en 1b, 10 fils en parallèle. Les tailles sont identiques à celles de 1b, comme les cellules :
+
+| Site | 4 m, ms (1b → 1c) | 8 m, ms (1b → 1c) |
+|---|---|---|
+| Forêt | 4,8 → 4,1 | 4,7 → 3,7 |
+| Steppe | 5,1 → 4,1 | 5,0 → 3,9 |
+| Glacier, couture | 4,6 → 3,8 | 4,6 → 3,5 |
+| Océan | 5,2 → 4,5 | 5,1 → 4,1 |
+
+Lecture :
+- Les cellules coûtent moitié moins. Le temps d'une colonne lointaine est maintenant dominé par `ColumnSet::new` (deux tiers sur un fil). Les hauteurs de 36² colonnes, la géologie, l'eau et la végétation y sont calculées bloc par bloc. Pour aller plus loin au-delà de 2 048 m, il faudra la production à partir d'échantillons espacés, gardée de côté pour une comparaison visuelle.
+- Égalité bit à bit : `coarse_chunks_without_filling_match_the_filled_ones` (crate `voxel`, toutes les tailles de cellule, tous les chunks de la plage et un de part et d'autre, les deux coutures et un coin du tore). `crates/server/tests/far.rs` compare aussi les valeurs des cellules, et plus seulement les maillages.

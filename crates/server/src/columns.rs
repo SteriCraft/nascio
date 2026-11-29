@@ -7,7 +7,9 @@
 //!
 //! A far column ([`FarColumn`]) is the same column in cells of 4 or 8 blocks, built from the
 //! same chunks (edits included) with their one-block border, and only the chunks that may
-//! show a face: the client meshes it without its neighbours. It has its own cache, keyed by
+//! show a face: the client meshes it without its neighbours. The chunks no edit reaches are
+//! resampled straight from the generator's columns ([`ColumnSet::coarse_chunk`]), without
+//! filling them. It has its own cache, keyed by
 //! the column and the cell size. Its border reads the neighbouring columns: an edit drops the
 //! far columns of the edited column and of its eight neighbours.
 
@@ -242,19 +244,26 @@ impl ColumnCache {
             .unwrap_or(0);
         let col = ColumnSet::new(&self.terrain, cx, cz);
         let range = col.chunk_range(self.terrain.config().underground_chunks);
+        let touched = self.deltas.touched_ys(cx, cz);
         let shown: std::collections::BTreeSet<i32> = range
             .filter(|&cy| col.may_have_faces(cy))
-            .chain(self.deltas.touched_ys(cx, cz))
+            .chain(touched.iter().copied())
             .collect();
         let blocks = self.terrain.blocks();
-        let chunks = shown
-            .into_iter()
-            .map(|cy| {
-                let mut p = col.padded_chunk(&self.terrain, cy);
-                self.deltas.apply_padded(ChunkPos::new(cx, cy, cz), &mut p);
-                (cy, CoarseChunk::from_padded(&p, blocks, cell))
-            })
+        // The chunks no edit reaches (their border included) are resampled without filling.
+        let (edited, plain): (Vec<i32>, Vec<i32>) =
+            shown.into_iter().partition(|cy| touched.contains(cy));
+        let mut chunks: Vec<(i32, CoarseChunk)> = plain
+            .iter()
+            .copied()
+            .zip(col.coarse_chunks(&self.terrain, plain.iter().copied(), cell))
             .collect();
+        chunks.extend(edited.into_iter().map(|cy| {
+            let mut p = col.padded_chunk(&self.terrain, cy);
+            self.deltas.apply_padded(ChunkPos::new(cx, cy, cz), &mut p);
+            (cy, CoarseChunk::from_padded(&p, blocks, cell))
+        }));
+        chunks.sort_unstable_by_key(|c| c.0);
         let mut tint = self.terrain.chunk_tint(cx, cz);
         tint.water_depth = col.water_depths();
         FarColumn {

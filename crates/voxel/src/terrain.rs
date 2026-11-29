@@ -681,15 +681,19 @@ impl Terrain {
     /// its top `water_ice_m` blocks where it freezes.
     #[inline]
     pub fn water_block(&self, col: &ColumnGeo, y: i32, water_top: i32) -> BlockId {
-        let ids = &self.blocks.ids;
-        match ids.ice {
-            Some(ice)
-                if y >= water_top - self.cfg.water_ice_m && self.water_frozen(&col.climate) =>
-            {
-                ice
-            }
-            _ => ids.water,
+        match self.water_ice(col, water_top) {
+            Some((from, ice)) if y >= from => ice,
+            _ => self.blocks.ids.water,
         }
+    }
+
+    /// Where the water of a column of surface `water_top` freezes: the first height of its
+    /// ice and the ice block (`None`: no ice).
+    #[inline]
+    pub fn water_ice(&self, col: &ColumnGeo, water_top: i32) -> Option<(i32, BlockId)> {
+        let ice = self.blocks.ids.ice?;
+        self.water_frozen(&col.climate)
+            .then_some((water_top - self.cfg.water_ice_m, ice))
     }
 
     /// Grass colour (linear RGB) at `(x, z)` whose surface is at height `h`.

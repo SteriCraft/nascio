@@ -1,11 +1,12 @@
-//! Far columns (lointain réduit, step 1b): a far column meshes exactly like the coarse mesh a
+//! Far columns (lointain réduit, steps 1b and 1c): a far column holds exactly the cells and
+//! meshes exactly like the coarse mesh a
 //! client would make from the full columns around it, across the seam and after an edit on
 //! the border of a neighbour; an edit drops the far columns whose border reads it.
 
 use std::sync::Arc;
 
 use nascio_chunk::block::{BlockId, Blocks};
-use nascio_chunk::lod::{MeshDetail, mesh_chunk_detail};
+use nascio_chunk::lod::{CoarseChunk, MeshDetail, mesh_chunk_detail};
 use nascio_chunk::mesh::FoliageMode;
 use nascio_client::Mirror;
 use nascio_core::consts::CHUNKS_PER_AXIS;
@@ -70,6 +71,13 @@ fn check(cache: &ColumnCache, blocks: &Blocks, cx: i32, cz: i32) -> usize {
             let want = mesh_chunk_detail(&p, blocks, &full.tint, detail);
             match far.chunks.iter().find(|(y, _)| *y == cy) {
                 Some((_, c)) => {
+                    // Bit for bit: the direct production (no edit near) and the filled chunks
+                    // (edits) give the client's resampled blocks.
+                    assert_eq!(
+                        *c,
+                        CoarseChunk::from_padded(&p, blocks, cell),
+                        "column ({cx}, {cz}), chunk {cy}, cells of {cell}: values"
+                    );
                     assert_eq!(
                         c.mesh(blocks, &tint),
                         want,

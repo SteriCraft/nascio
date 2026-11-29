@@ -9,11 +9,12 @@ use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS};
 use nascio_core::coords::ChunkPos;
 use nascio_core::fmath::DetMath;
 
-use crate::block::{AIR, BlockId};
+use crate::block::{AIR, BlockId, Matter};
 use crate::chunk::{Chunk, ChunkDeltas, NP, PaddedChunk};
 use crate::geology::{ColumnGeo, wrap};
 use crate::terrain::{RockColumn, Terrain};
 use crate::vegetation::{Part, rotate};
+use nascio_chunk::lod::{CellTally, CoarseChunk, TallyColumn, cell_ranges};
 use nascio_world::deposits::Body;
 
 /// Columns stored around a chunk column: local `-2..=33` (one more than the padded border, for
@@ -246,21 +247,7 @@ impl ColumnSet {
         let top = self.top(x, z);
         let ids = &terrain.blocks().ids;
         if y > top {
-            let water_top = self.water_top(x, z);
-            if y < water_top {
-                return terrain.water_block(self.geo(x, z), y, water_top);
-            }
-            if y <= self.plant_top
-                && let Some(&(_, _, b)) = self.plants[Self::k(x, z)].iter().find(|e| e.0 == y)
-            {
-                return b;
-            }
-            if y == top + 1
-                && let Some(l) = terrain.snow_layer(self.geo(x, z), top, self.slope(x, z))
-            {
-                return l;
-            }
-            return AIR;
+            return self.above_ground(terrain, x, y, z);
         }
         let moho = self.moho(x, z);
         if y < moho {
@@ -284,6 +271,161 @@ impl ColumnSet {
         b
     }
 
+    /// Block at local column `(x, z)` and world height `y` above its top: water, plant, snow
+    /// cover or air.
+    #[inline]
+    fn above_ground(&self, terrain: &Terrain, x: i32, y: i32, z: i32) -> BlockId {
+        let top = self.top(x, z);
+        let water_top = self.water_top(x, z);
+        if y < water_top {
+            return terrain.water_block(self.geo(x, z), y, water_top);
+        }
+        if y <= self.plant_top
+            && let Some(&(_, _, b)) = self.plants[Self::k(x, z)].iter().find(|e| e.0 == y)
+        {
+            return b;
+        }
+        if y == top + 1
+            && let Some(l) = terrain.snow_layer(self.geo(x, z), top, self.slope(x, z))
+        {
+            return l;
+        }
+        AIR
+    }
+
+    /// Chunk `cy` resampled in cells of `cell` blocks, without filling it: exactly
+    /// `CoarseChunk::from_padded(&self.padded_chunk(terrain, cy), ..)`. Each block column is
+    /// read as runs (the ground, solid; its water and ice; its plants and snow cover), and
+    /// only the highest solid block of each column of a cell is evaluated.
+    pub fn coarse_chunk(&self, terrain: &Terrain, cy: i32, cell: u8) -> CoarseChunk {
+        self.coarse_chunks(terrain, [cy], cell)
+            .pop()
+            .expect("one chunk")
+    }
+
+    /// [`Self::coarse_chunk`] for each chunk layer of `cys`, sharing the columns' data.
+    pub fn coarse_chunks(
+        &self,
+        terrain: &Terrain,
+        cys: impl IntoIterator<Item = i32>,
+        cell: u8,
+    ) -> Vec<CoarseChunk> {
+        let ranges = cell_ranges(cell);
+        let mut runs: Vec<Option<Runs>> = vec![None; NP * NP];
+        let mut tally = CellTally::default();
+        let mut out = Vec::new();
+        for cy in cys {
+            let oy = cy * CHUNK_SIZE;
+            let mut cells = Vec::with_capacity(CoarseChunk::volume(cell));
+            for &(y0, y1) in &ranges {
+                let above = CellTally::above(y0, y1, CHUNK_SIZE);
+                let height = (y1 - y0 + 1) as usize;
+                for &(z0, z1) in &ranges {
+                    for &(x0, x1) in &ranges {
+                        tally.clear();
+                        for z in z0..=z1 {
+                            for x in x0..=x1 {
+                                let r = runs[Self::k(x, z)]
+                                    .get_or_insert_with(|| self.runs(terrain, x, z));
+                                let c = self.tally_column(
+                                    terrain,
+                                    r,
+                                    x,
+                                    z,
+                                    [oy + y0, oy + y1, oy + above],
+                                );
+                                tally.column(height, &c);
+                            }
+                        }
+                        cells.push(tally.block((x1 - x0 + 1) as usize * (z1 - z0 + 1) as usize));
+                    }
+                }
+            }
+            out.push(CoarseChunk::from_cells(cell, cells).expect("valid cell and volume"));
+        }
+        out
+    }
+
+    /// The runs above the ground of local column `(x, z)`.
+    fn runs(&self, terrain: &Terrain, x: i32, z: i32) -> Runs {
+        let (top, water_top) = (self.top(x, z), self.water_top(x, z));
+        let mut above = Vec::new();
+        if water_top - 1 > top {
+            // Water, then its ice.
+            let ice = terrain.water_ice(self.geo(x, z), water_top);
+            let from = ice.map_or(water_top, |(f, _)| f.max(top + 1));
+            above.push((top + 1, from - 1, terrain.blocks().ids.water));
+            if let Some((_, b)) = ice {
+                above.push((from, water_top - 1, b));
+            }
+        }
+        // Above the water: the plants, and the snow cover where no plant stands on the ground.
+        let mut singles: Vec<(i32, BlockId)> = self.plants[Self::k(x, z)]
+            .iter()
+            .filter(|e| e.0 >= water_top)
+            .map(|e| (e.0, e.2))
+            .collect();
+        let snow_y = top + 1;
+        if snow_y >= water_top
+            && singles.iter().all(|e| e.0 != snow_y)
+            && let Some(l) = terrain.snow_layer(self.geo(x, z), top, self.slope(x, z))
+        {
+            singles.push((snow_y, l));
+        }
+        singles.sort_unstable_by_key(|e| e.0);
+        above.extend(singles.into_iter().map(|(y, b)| (y, y, b)));
+        above.retain(|r| r.0 <= r.1);
+        Runs { above, rock: None }
+    }
+
+    /// The [`TallyColumn`] of local column `(x, z)` (its runs `r`) for a cell from `lo` to
+    /// `hi` whose tops are looked for up to `above` (world heights).
+    fn tally_column(
+        &self,
+        terrain: &Terrain,
+        r: &mut Runs,
+        x: i32,
+        z: i32,
+        [lo, hi, above]: [i32; 3],
+    ) -> TallyColumn {
+        let blocks = terrain.blocks();
+        let top = self.top(x, z);
+        let overlap =
+            |a: i32, b: i32, lo: i32, hi: i32| (b.min(hi) - a.max(lo) + 1).max(0) as usize;
+        let mut c = TallyColumn::default();
+        // Bottom up: the lowest fluid is the first met, the highest solid the last.
+        for &(a, b, id) in &r.above {
+            if a > above {
+                break;
+            }
+            match blocks.matter(id) {
+                Matter::Solid => {
+                    c.solid += overlap(a, b, lo, hi);
+                    if b >= lo {
+                        c.top = Some((id, b.min(above)));
+                    }
+                }
+                Matter::Fluid => {
+                    let n = overlap(a, b, lo, hi);
+                    c.water += n;
+                    if n > 0 && c.wet.is_none() {
+                        c.wet = Some(id);
+                    }
+                }
+                Matter::Empty | Matter::Layer => {}
+            }
+        }
+        // The ground: all solid.
+        if top >= lo {
+            c.solid += overlap(lo, top, lo, hi);
+            if c.top.is_none() {
+                let y = top.min(above);
+                c.top = Some((self.block_with(terrain, x, y, z, &mut r.rock), y));
+            }
+        }
+        c
+    }
+
     /// Chunk `cy` of this column with its one-block border.
     pub fn padded_chunk(&self, terrain: &Terrain, cy: i32) -> PaddedChunk {
         let mut blocks = Box::new([AIR; NP * NP * NP]);
@@ -299,6 +441,15 @@ impl ColumnSet {
         }
         PaddedChunk { blocks }
     }
+}
+
+/// A block column above its ground, for [`ColumnSet::coarse_chunk`]: runs `(from, to, block)`
+/// from the bottom up (water, ice, then each plant block and the snow cover), and the rock
+/// data of the column once computed.
+#[derive(Clone, Debug)]
+struct Runs {
+    above: Vec<(i32, i32, BlockId)>,
+    rock: Option<RockColumn>,
 }
 
 /// Bounded cache of [`ColumnSet`]s (a column with its plants and ore bodies weighs some
@@ -426,6 +577,38 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The direct production of coarse chunks gives exactly the resampled filled chunks:
+    /// land, sea, plants, across the seams, for every cell size.
+    #[test]
+    fn coarse_chunks_without_filling_match_the_filled_ones() {
+        let t = test_terrain();
+        let last = CHUNKS_PER_AXIS - 1;
+        let mut sites: Vec<(i32, i32)> = vec![(0, 0), (last, 40), (40, last), (last, last)];
+        sites.extend(
+            (0..CHUNKS_PER_AXIS)
+                .step_by(211)
+                .map(|k| (k, (k * 7 + 300) % CHUNKS_PER_AXIS)),
+        );
+        let mut mixed = 0;
+        for (cx, cz) in sites {
+            let col = ColumnSet::new(&t, cx, cz);
+            let range = col.chunk_range(1);
+            for cy in *range.start() - 1..=*range.end() + 1 {
+                let p = col.padded_chunk(&t, cy);
+                for cell in nascio_chunk::lod::COARSE_CELLS {
+                    let want = CoarseChunk::from_padded(&p, t.blocks(), cell);
+                    assert_eq!(
+                        col.coarse_chunk(&t, cy, cell),
+                        want,
+                        "({cx}, {cz}) chunk {cy}, cells of {cell}"
+                    );
+                    mixed += usize::from(want.as_uniform().is_none());
+                }
+            }
+        }
+        assert!(mixed > 40, "{mixed} mixed chunks");
     }
 
     #[test]
