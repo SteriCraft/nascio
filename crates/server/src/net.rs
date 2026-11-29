@@ -2,7 +2,7 @@
 //! control stream, writer of the control stream, and the column streamer (closest columns
 //! first, within the radius, under the byte budget of the client).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -16,6 +16,7 @@ use nascio_core::consts::{CHUNK_SIZE, WORLD_SIZE_F64};
 use nascio_core::torus;
 use nascio_protocol::UniKind;
 use nascio_protocol::entity::pitch_radians;
+use nascio_protocol::far::{self, FULL, Ring};
 use nascio_protocol::frame::{Deframer, MAX_CONTROL_FRAME, frame};
 use nascio_protocol::horizon::MAX_TILES_PER_REQUEST;
 use nascio_protocol::messages::{
@@ -47,9 +48,10 @@ pub struct Shared {
     pub inputs: Mutex<Sender<Input>>,
     pub next_id: AtomicU32,
     pub online: AtomicU32,
-    /// Column bytes sent (statistics).
+    /// Column bytes sent (statistics), full and far columns.
     pub sent_bytes: AtomicU64,
     pub sent_columns: AtomicU64,
+    pub sent_far: AtomicU64,
     /// `WorldSky` and horizon tiles sent (statistics; the client cache test reads them).
     pub sent_skies: AtomicU64,
     pub sent_tiles: AtomicU64,
@@ -385,7 +387,7 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
         inventory,
         ip,
         out,
-        subs: Mutex::new(BTreeSet::new()),
+        subs: Mutex::new(BTreeMap::new()),
         view: Mutex::new(View {
             pos: sh.spawn,
             ..View::default()
@@ -702,13 +704,11 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
                 ClientMsg::Resend { column } => {
                     // Sent again under the client's budget, once the streamer sees it missing.
                     // Not held (forgotten meanwhile by the server, or never sent): ignored.
+                    // Only a full column: a far one has no edits below its chunks.
                     let k = wrap_column(column[0], column[1]);
-                    if link
-                        .subs
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&k)
-                    {
+                    let mut subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
+                    if subs.get(&k) == Some(&FULL) {
+                        subs.remove(&k);
                         link.rescan.store(true, Ordering::Relaxed);
                     }
                 }
@@ -849,6 +849,22 @@ fn offsets(radius: i32) -> Vec<(i32, i32)> {
     v
 }
 
+/// The columns to send within `radius` columns and their level, in the order they are
+/// sent: the full columns within `near_first_m` (`ServerConfig`), then the far columns,
+/// then the other full columns, each part closest first.
+fn send_plan(radius: i32, rings: &[Ring], near_first_m: u32) -> Vec<((i32, i32), u8)> {
+    let near = near_first_m.div_ceil(CHUNK_SIZE as u32) as i32;
+    let all: Vec<((i32, i32), u8)> = offsets(radius)
+        .into_iter()
+        .filter_map(|o| far::level_of(rings, o.0, o.1).map(|l| (o, l)))
+        .collect();
+    let is_near = |&((dx, dz), l): &((i32, i32), u8)| l == FULL && dx * dx + dz * dz <= near * near;
+    let mut plan: Vec<_> = all.iter().copied().filter(is_near).collect();
+    plan.extend(all.iter().copied().filter(|e| e.1 != FULL));
+    plan.extend(all.iter().copied().filter(|e| e.1 == FULL && !is_near(e)));
+    plan
+}
+
 /// Smallest radius a client may ask, metres.
 const MIN_VIEW_RADIUS_M: u32 = 64;
 
@@ -858,42 +874,51 @@ const FORGET_BATCH: usize = 4_096;
 /// Bytes reserved for a tile until it is sent (about its compressed size).
 const TILE_RESERVE: f64 = 3_000.0;
 
-/// Sends the columns around the player, closest first, under the byte budget; forgets the
-/// columns that went out of range. Once the columns in range are all sent, sends the horizon
-/// tiles the client asked, out of the same budget.
+/// Bytes reserved for a full column and for a far column until they are sent.
+const COLUMN_RESERVE: f64 = 1_024.0;
+const FAR_RESERVE: f64 = 256.0;
+
+/// Sends the columns around the player under the byte budget, each at the level of its
+/// ring ([`send_plan`]); forgets the columns that went out of range. A column that leaves a
+/// ring for a coarser one keeps its level within `forget_margin_m` ([`far::keeps`]); one
+/// that enters a finer ring is sent again at once. Once the columns in range are all sent,
+/// sends the horizon tiles the client asked, out of the same budget.
 async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: Arc<Shared>) {
     let cfg = &shared.cfg;
-    // Radius in columns, and the ring for it; follows the client's view radius.
-    let ring_of = |radius_m: u32| {
+    let margin = i64::from(cfg.forget_margin_m) / i64::from(CHUNK_SIZE);
+    // Radius in columns, and the plan for it; follows the client's view radius.
+    let plan_of = |radius_m: u32| {
         let radius = (radius_m as i32 + CHUNK_SIZE - 1) / CHUNK_SIZE;
         (
             radius_m,
             radius + cfg.forget_margin_m as i32 / CHUNK_SIZE,
-            offsets(radius),
+            send_plan(radius, &cfg.rings, cfg.near_first_m),
         )
     };
-    let (mut radius_m, mut keep, mut ring) = ring_of(link.radius_m.load(Ordering::Relaxed));
+    let (mut radius_m, mut keep, mut plan) = plan_of(link.radius_m.load(Ordering::Relaxed));
     let budget = f64::from(cfg.client_budget_bytes_per_s);
     // Token bucket: at most one second of budget in advance.
     let mut tokens = budget;
     let mut last = Instant::now();
-    let mut flight: JoinSet<anyhow::Result<usize>> = JoinSet::new();
-    // Column of the player when its ring was last found complete: nothing to scan until it
+    // Each task gives back the bytes sent minus those reserved.
+    let mut flight: JoinSet<anyhow::Result<f64>> = JoinSet::new();
+    // Column of the player when its plan was last found complete: nothing to scan until it
     // moves to another column.
     let mut complete: Option<(i32, i32)> = None;
     // Column of the player and radius when the columns out of range were last forgotten.
     let mut pruned: Option<((i32, i32), u32)> = None;
-    // Index in the ring below which every column is subscribed, around `ring_at`: the scan
-    // resumes there instead of walking the whole ring for each column. Only this task removes
-    // columns from `subs` (beyond the ring, or for a resend, which sets `rescan`).
+    // Index in the plan below which every column is held at a level it keeps, around
+    // `plan_at`: the scan resumes there instead of walking the whole plan for each column.
+    // Only this task adds to `subs` or changes a level; the simulation and a resend remove
+    // columns, and set `rescan`.
     let mut cursor = 0usize;
-    let mut ring_at: Option<(i32, i32)> = None;
+    let mut plan_at: Option<(i32, i32)> = None;
     loop {
         tokio::select! {
             _ = conn.closed() => return,
             Some(done) = flight.join_next(), if !flight.is_empty() => {
                 match done {
-                    Ok(Ok(n)) => tokens -= n as f64,
+                    Ok(Ok(n)) => tokens -= n,
                     Ok(Err(e)) => { crate::say_err!("column for player {}: {e:#}", link.id); return; }
                     Err(_) => return,
                 }
@@ -907,10 +932,10 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
         last = now;
         if link.rescan.swap(false, Ordering::Relaxed) {
             complete = None;
-            ring_at = None;
+            plan_at = None;
             let r = link.radius_m.load(Ordering::Relaxed);
             if r != radius_m {
-                (radius_m, keep, ring) = ring_of(r);
+                (radius_m, keep, plan) = plan_of(r);
             }
         }
         let pos = link.view.lock().unwrap_or_else(|e| e.into_inner()).pos;
@@ -920,7 +945,7 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             (pos[2].rem_euclid(WORLD_SIZE_F64) / cs).floor() as i32,
         );
         if complete == Some((pcx, pcz)) {
-            // The near columns are all sent: the horizon tiles asked, oldest first.
+            // The columns are all sent: the horizon tiles asked, oldest first.
             while tokens > 0.0 && flight.len() < cfg.columns_in_flight {
                 let Some(key) = link
                     .tiles
@@ -945,13 +970,13 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
                         .sent_bytes
                         .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                     shared.sent_tiles.fetch_add(1, Ordering::Relaxed);
-                    Ok((bytes.len() as f64 - TILE_RESERVE).max(0.0) as usize)
+                    Ok(bytes.len() as f64 - TILE_RESERVE)
                 });
             }
             continue;
         }
-        if ring_at != Some((pcx, pcz)) {
-            ring_at = Some((pcx, pcz));
+        if plan_at != Some((pcx, pcz)) {
+            plan_at = Some((pcx, pcz));
             cursor = 0;
         }
         // Forget what went out of range (only after a move or a new radius).
@@ -961,7 +986,7 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             pruned = Some(((pcx, pcz), radius_m));
             let mut subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
             let out: Vec<(i32, i32)> = subs
-                .iter()
+                .keys()
                 .filter(|&&(cx, cz)| {
                     let (dx, dz) = (torus::delta_chunks(pcx, cx), torus::delta_chunks(pcz, cz));
                     dx * dx + dz * dz > keep * keep
@@ -979,45 +1004,69 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
                 columns: columns.to_vec(),
             });
         }
-        // Next columns, closest first.
+        // Next columns, in the plan's order.
         while tokens > 0.0 && flight.len() < cfg.columns_in_flight {
             let next = {
                 let mut subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
-                let found = ring[cursor..]
+                let found = plan[cursor..]
                     .iter()
-                    .map(|&(dx, dz)| wrap_column(pcx + dx, pcz + dz))
                     .enumerate()
-                    .find(|(_, k)| !subs.contains(k));
-                cursor = found.map_or(ring.len(), |(i, _)| cursor + i + 1);
-                let k = found.map(|(_, k)| k);
-                // Subscribed before it is read: no block change of it can be missed.
-                if let Some(k) = k {
-                    subs.insert(k);
-                }
-                k
+                    .map(|(i, &((dx, dz), level))| {
+                        (i, wrap_column(pcx + dx, pcz + dz), level, (dx, dz))
+                    })
+                    .find(|&(_, k, _, (dx, dz))| {
+                        !subs
+                            .get(&k)
+                            .is_some_and(|&held| far::keeps(&cfg.rings, held, dx, dz, margin))
+                    });
+                cursor = found.map_or(plan.len(), |(i, ..)| cursor + i + 1);
+                // Subscribed before it is read: no block change of a full column can be
+                // missed. A full column replaced by a far one gets no more changes.
+                found.map(|(_, k, level, _)| {
+                    subs.insert(k, level);
+                    (k, level)
+                })
             };
-            let Some((cx, cz)) = next else {
+            let Some(((cx, cz), level)) = next else {
                 complete = Some((pcx, pcz));
                 break;
             };
-            // Reserve an average column; corrected when the column is sent.
-            tokens -= 1_024.0;
             let conn = conn.clone();
             let shared = shared.clone();
-            flight.spawn(async move {
-                let bytes = shared.cache.get(cx, cz).await?;
-                let mut s = conn.open_uni().await?;
-                s.write_all(&[UniKind::Column as u8]).await?;
-                s.write_all(&bytes).await?;
-                s.finish()?;
-                shared.sent_columns.fetch_add(1, Ordering::Relaxed);
-                shared
-                    .sent_bytes
-                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                Ok(bytes.len().saturating_sub(1_024))
-            });
+            if level == FULL {
+                tokens -= COLUMN_RESERVE;
+                flight.spawn(async move {
+                    let bytes = shared.cache.get(cx, cz).await?;
+                    send_uni(&conn, UniKind::Column, &bytes).await?;
+                    shared.sent_columns.fetch_add(1, Ordering::Relaxed);
+                    shared
+                        .sent_bytes
+                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    Ok(bytes.len() as f64 - COLUMN_RESERVE)
+                });
+            } else {
+                tokens -= FAR_RESERVE;
+                flight.spawn(async move {
+                    let bytes = shared.cache.get_far(cx, cz, level).await?;
+                    send_uni(&conn, UniKind::Far, &bytes).await?;
+                    shared.sent_far.fetch_add(1, Ordering::Relaxed);
+                    shared
+                        .sent_bytes
+                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                    Ok(bytes.len() as f64 - FAR_RESERVE)
+                });
+            }
         }
     }
+}
+
+/// Sends `bytes` on a new unidirectional stream, after its kind.
+async fn send_uni(conn: &quinn::Connection, kind: UniKind, bytes: &[u8]) -> anyhow::Result<()> {
+    let mut s = conn.open_uni().await?;
+    s.write_all(&[kind as u8]).await?;
+    s.write_all(bytes).await?;
+    s.finish()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1034,5 +1083,38 @@ mod tests {
         }));
         // About π·16² columns.
         assert!((780..830).contains(&o.len()), "{}", o.len());
+    }
+
+    #[test]
+    fn the_plan_sends_the_ground_then_the_far_view_then_the_rest() {
+        let rings = [
+            Ring {
+                until_m: 256,
+                cell: FULL,
+            },
+            Ring {
+                until_m: 512,
+                cell: 4,
+            },
+        ];
+        let plan = send_plan(20, &rings, 128);
+        assert_eq!(
+            plan.len(),
+            offsets(16).len(),
+            "nothing beyond the last ring"
+        );
+        let d2 = |o: (i32, i32)| o.0 * o.0 + o.1 * o.1;
+        let near = plan.iter().take_while(|e| e.1 == FULL).count();
+        assert_eq!(near, offsets(4).len());
+        let far = plan[near..].iter().take_while(|e| e.1 == 4).count();
+        assert_eq!(far, offsets(16).len() - offsets(8).len());
+        assert!(
+            plan[near + far..]
+                .iter()
+                .all(|e| e.1 == FULL && d2(e.0) > 16)
+        );
+        for part in [&plan[..near], &plan[near..near + far], &plan[near + far..]] {
+            assert!(part.windows(2).all(|w| d2(w[0].0) <= d2(w[1].0)));
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Headless bots against a running server: each connects, receives the columns around the
-//! spawn and reports when it holds all of them. The seed of the load test (S6).
+//! spawn (full and far, at the level of their ring) and reports when it holds all of them.
+//! The seed of the load test (S6).
 //!
 //! With `--walk`, the bots then walk in circles from their spawn for `--hold` seconds
 //! (commands sent at 20 Hz, moved by the server), to be seen in the viewer (`--connect`).
@@ -16,6 +17,7 @@ use clap::Parser;
 use nascio_client::{Event, Mirror, connect};
 use nascio_physics::{Input, keys};
 use nascio_protocol::entity::quantize_pitch;
+use nascio_protocol::far::{FULL, level_of};
 use nascio_protocol::messages::ServerMsg;
 use nascio_protocol::player::Commands;
 
@@ -56,19 +58,32 @@ async fn main() -> anyhow::Result<()> {
             let start = Instant::now();
             let mut c = connect(cli.addr, &cert, &format!("bot{k}"), "netbot-dev-secret").await?;
             let r = c.hello.chunk_radius_m.div_ceil(32) as i32;
-            let want = (-r..=r)
+            let rings = c.hello.rings.clone();
+            let levels: Vec<u8> = (-r..=r)
                 .flat_map(|dz| (-r..=r).map(move |dx| (dx, dz)))
                 .filter(|&(dx, dz)| dx * dx + dz * dz <= r * r)
-                .count();
+                .filter_map(|(dx, dz)| level_of(&rings, dx, dz))
+                .collect();
+            let want = levels.len();
+            let want_full = levels.iter().filter(|&&l| l == FULL).count();
             let mut m = Mirror::default();
+            // Far columns held, and their chunks and memory (decoded cells).
+            let mut far = std::collections::BTreeMap::new();
             let mut chunks = 0usize;
             // Arrival time of every column, s.
             let mut arrivals = Vec::with_capacity(want);
-            while m.len() < want && start.elapsed().as_secs_f64() < timeout {
+            while m.len() + far.len() < want && start.elapsed().as_secs_f64() < timeout {
                 match c.next(Duration::from_millis(500)).await {
                     Some(Event::Column(col)) => {
                         chunks += col.chunks.len();
+                        far.remove(&(col.cx, col.cz));
                         m.column(*col);
+                        arrivals.push(start.elapsed().as_secs_f64());
+                    }
+                    Some(Event::Far(f)) => {
+                        m.forget(&[[f.cx, f.cz]]);
+                        let heap: usize = f.chunks.iter().map(|(_, c)| c.heap_bytes()).sum();
+                        far.insert((f.cx, f.cz), (f.chunks.len(), heap));
                         arrivals.push(start.elapsed().as_secs_f64());
                     }
                     Some(Event::Msg(ServerMsg::Blocks {
@@ -84,6 +99,11 @@ async fn main() -> anyhow::Result<()> {
             }
             let t = start.elapsed();
             let bytes = c.column_bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let far_bytes = c.far_bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let far_held = far.len();
+            let (far_chunks, far_heap) = far
+                .values()
+                .fold((0, 0), |a: (usize, usize), v| (a.0 + v.0, a.1 + v.1));
             if walk {
                 // One turn in 10 s, alternate directions (a circle of about 7 m at walking
                 // speed, from where the server has the bot).
@@ -121,11 +141,20 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             c.close();
-            Ok::<_, anyhow::Error>((k, m.len(), want, arrivals, t, chunks, bytes))
+            let full = (m.len(), want_full, chunks, bytes);
+            let far = (far_held, want - want_full, far_chunks, far_bytes, far_heap);
+            Ok::<_, anyhow::Error>((k, full, far, want, arrivals, t))
         }));
     }
     for t in tasks {
-        let (k, got, want, arrivals, all, chunks, bytes) = t.await??;
+        let (
+            k,
+            (got, want_full, chunks, bytes),
+            (got_far, want_far, far_chunks, far_bytes, far_heap),
+            want,
+            arrivals,
+            all,
+        ) = t.await??;
         // Time by which a share of the wanted columns had arrived.
         let at = |q: f64| {
             let i = ((want as f64 * q).ceil() as usize).max(1) - 1;
@@ -134,11 +163,15 @@ async fn main() -> anyhow::Result<()> {
                 .map_or("-".to_owned(), |s| format!("{s:.1}"))
         };
         let all = all.as_secs_f64();
+        let total = (bytes + far_bytes) as f64;
         println!(
-            "bot{k}: {got}/{want} columns ({chunks} chunks, {:.1} MB, {:.0} B per column) in {all:.1} s, {:.2} MB/s; 10 % at {} s, 50 % at {}, 90 % at {}, 100 % at {}",
+            "bot{k}: full {got}/{want_full} ({chunks} chunks, {:.1} MB, {:.0} B per column), far {got_far}/{want_far} ({far_chunks} chunks, {:.1} MB, {:.0} B per column, {:.1} MB of cells decoded) in {all:.1} s, {:.2} MB/s; 10 % at {} s, 50 % at {}, 90 % at {}, 100 % at {}",
             bytes as f64 / 1e6,
             bytes as f64 / got.max(1) as f64,
-            bytes as f64 / 1e6 / all.max(1e-3),
+            far_bytes as f64 / 1e6,
+            far_bytes as f64 / got_far.max(1) as f64,
+            far_heap as f64 / 1e6,
+            total / 1e6 / all.max(1e-3),
             at(0.1),
             at(0.5),
             at(0.9),

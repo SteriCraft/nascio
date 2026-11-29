@@ -364,7 +364,7 @@ async fn bot(
                     c.refused.fetch_add(1, Ordering::Relaxed);
                 }
                 Some(Event::Closed(r)) => anyhow::bail!("closed: {r}"),
-                Some(Event::Msg(_) | Event::Tile(..) | Event::Sky(..)) => {}
+                Some(Event::Msg(_) | Event::Tile(..) | Event::Sky(..) | Event::Far(..)) => {}
                 None => anyhow::bail!("connection ended"),
             }
         }

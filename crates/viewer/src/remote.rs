@@ -320,6 +320,11 @@ impl Remote {
                                         Err(e) => bevy::log::warn!("entities: {e:#}"),
                                     }
                                 }
+                                // The far view is not drawn yet (step 1f): a far column only
+                                // replaces a full one held there.
+                                Some(Event::Far(far)) => {
+                                    lock(&m).forget(&[[far.cx, far.cz]]);
+                                }
                                 Some(Event::Msg(ServerMsg::Forget { columns })) => {
                                     lock(&m).forget(&columns);
                                 }

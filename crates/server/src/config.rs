@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 
 use nascio_physics::PlayerParams;
+use nascio_protocol::far::{FULL, Ring};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,7 +18,8 @@ pub struct ServerConfig {
     /// Largest radius of the chunk columns sent around each player, metres; a client asks
     /// less with its view distance (`ClientMsg::ViewRadius`).
     pub chunk_radius_m: u32,
-    /// Columns are dropped by a client beyond the radius plus this margin, metres.
+    /// Columns are dropped by a client beyond the radius plus this margin, metres; a column
+    /// leaving a ring for a coarser one keeps its level within this margin too.
     pub forget_margin_m: u32,
     /// Bytes per second a client may receive: entities first, then edits, then columns.
     pub client_budget_bytes_per_s: u32,
@@ -112,6 +114,13 @@ pub struct ServerConfig {
     pub position_save_s: u32,
     /// Journal size above which the modified regions are written to their files, bytes.
     pub checkpoint_bytes: u64,
+    /// Levels of the columns sent, by distance (`[[rings]]`, `until_m` and `cell`): full
+    /// columns (cell 1) near the player, then far columns in cells of 4 or 8 blocks; none
+    /// beyond the last ring (and beyond `chunk_radius_m`).
+    pub rings: Vec<Ring>,
+    /// Full columns within this distance are sent before the far ones, metres: the ground
+    /// around the player first, then the far view, then the other full columns.
+    pub near_first_m: u32,
     /// The physics of the players (`[player]`), sent to the clients at the handshake.
     pub player: PlayerParams,
 }
@@ -165,6 +174,21 @@ impl Default for ServerConfig {
             edit_reach_m: 5.0,
             sim_columns: 2_048,
             position_save_s: 60,
+            rings: vec![
+                Ring {
+                    until_m: 1_024,
+                    cell: FULL,
+                },
+                Ring {
+                    until_m: 2_048,
+                    cell: 4,
+                },
+                Ring {
+                    until_m: 4_096,
+                    cell: 8,
+                },
+            ],
+            near_first_m: 128,
             player: PlayerParams::default(),
         }
     }
@@ -206,6 +230,7 @@ impl ServerConfig {
             self.spawn_radius_m >= 0.0 && self.spawn_radius_m <= 10_000.0,
             "spawn_radius_m is between 0 and 10000"
         );
+        nascio_protocol::far::check_rings(&self.rings)?;
         self.player
             .validate(self.tick_hz)
             .map_err(anyhow::Error::msg)?;
@@ -231,6 +256,12 @@ mod tests {
             10
         );
         assert!(toml::from_str::<ServerConfig>("tick = 10").is_err());
+        let r = toml::from_str::<ServerConfig>(
+            "[[rings]]\nuntil_m = 512\ncell = 1\n[[rings]]\nuntil_m = 1024\ncell = 8\n",
+        )
+        .unwrap();
+        assert_eq!(r.rings.len(), 2);
+        assert!(r.validate().is_ok());
         assert_eq!(
             toml::from_str::<ServerConfig>("secret_login = \"none\"")
                 .unwrap()

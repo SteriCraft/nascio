@@ -13,13 +13,87 @@
 //! Only the chunks that may show a face are sent, upwards; the other chunks of the column
 //! have no mesh (rock, open water or air). Each chunk carries its own border: the client
 //! meshes a far column without its neighbours.
+//!
+//! The server sends the columns around a player by rings ([`Ring`], in `ServerHello`): full
+//! columns near it, then far columns of coarser and coarser cells.
 
 use anyhow::{Context, bail, ensure};
 use nascio_chunk::block::BlockId;
 use nascio_chunk::lod::{COARSE_CELLS, CoarseChunk, CoarseTint};
+use nascio_core::consts::CHUNK_SIZE;
+use serde::{Deserialize, Serialize};
 
 use crate::chunk::{MAX_COLUMN_CHUNKS, compress_batch, put_values, read_palette, read_runs};
 use crate::varint::{Reader, put, put_i};
+
+/// Cell size of the full columns in a [`Ring`].
+pub const FULL: u8 = 1;
+
+/// A ring of the columns sent around a player: the columns up to `until_m` from it (and
+/// beyond the previous ring), in cells of `cell` blocks ([`FULL`]: full columns, with their
+/// block changes). A column is in a ring when its offset `(dx, dz)` in columns from the
+/// player's column has `dx² + dz² ≤ r²`, `r = ⌈until_m / 32⌉`, as for the server's radius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ring {
+    pub until_m: u32,
+    pub cell: u8,
+}
+
+impl Ring {
+    /// Radius in columns.
+    pub fn radius(&self) -> i64 {
+        i64::from(self.until_m.div_ceil(CHUNK_SIZE as u32))
+    }
+}
+
+/// Checks a set of rings: at least one, full columns first, then cells of
+/// [`COARSE_CELLS`] growing outwards, each ring reaching farther than the previous one.
+pub fn check_rings(rings: &[Ring]) -> anyhow::Result<()> {
+    ensure!(
+        rings.first().is_some_and(|r| r.cell == FULL),
+        "the first ring is of full columns (cell 1)"
+    );
+    for w in rings.windows(2) {
+        ensure!(
+            COARSE_CELLS.contains(&w[1].cell),
+            "cell of {} in a far ring",
+            w[1].cell
+        );
+        ensure!(
+            w[1].cell > w[0].cell && w[1].until_m > w[0].until_m,
+            "rings grow outwards, in reach and in cell size"
+        );
+    }
+    Ok(())
+}
+
+/// The level (cell size) of a column at offset `(dx, dz)` columns: that of the first ring
+/// reaching it; `None` beyond the last one.
+pub fn level_of(rings: &[Ring], dx: i32, dz: i32) -> Option<u8> {
+    let d2 = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+    rings
+        .iter()
+        .find(|r| d2 <= r.radius() * r.radius())
+        .map(|r| r.cell)
+}
+
+/// Whether a column at offset `(dx, dz)` held at level `held` is kept as it is: at its own
+/// level, or at a finer one whose ring it left by `margin` columns at most (a player going
+/// back and forth across a ring does not get it again each time). A coarser level than its
+/// own is not kept: the finer one is sent.
+pub fn keeps(rings: &[Ring], held: u8, dx: i32, dz: i32, margin: i64) -> bool {
+    let Some(want) = level_of(rings, dx, dz) else {
+        return false;
+    };
+    if held >= want {
+        return held == want;
+    }
+    let d2 = i64::from(dx) * i64::from(dx) + i64::from(dz) * i64::from(dz);
+    rings
+        .iter()
+        .find(|r| r.cell == held)
+        .is_some_and(|r| d2 <= (r.radius() + margin).pow(2))
+}
 
 /// Most bytes a far batch may expand to (decompression bomb guard). A chunk of cells of 2
 /// takes at most about 3 bytes per value (18³ values); far beyond any real column.
@@ -154,6 +228,71 @@ impl FarColumn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rings() -> Vec<Ring> {
+        vec![
+            Ring {
+                until_m: 1_024,
+                cell: FULL,
+            },
+            Ring {
+                until_m: 2_048,
+                cell: 4,
+            },
+            Ring {
+                until_m: 4_096,
+                cell: 8,
+            },
+        ]
+    }
+
+    #[test]
+    fn rings_give_each_column_its_level() {
+        let r = rings();
+        check_rings(&r).unwrap();
+        assert_eq!(level_of(&r, 0, 0), Some(FULL));
+        assert_eq!(level_of(&r, 32, 0), Some(FULL));
+        assert_eq!(level_of(&r, 33, 0), Some(4));
+        assert_eq!(level_of(&r, -23, 22), Some(FULL));
+        assert_eq!(level_of(&r, -23, 23), Some(4));
+        assert_eq!(level_of(&r, 0, -64), Some(4));
+        assert_eq!(level_of(&r, 0, -65), Some(8));
+        assert_eq!(level_of(&r, 128, 0), Some(8));
+        assert_eq!(level_of(&r, 129, 0), None);
+        // Hysteresis: a full column is kept two columns past its ring, not a coarse one
+        // inside the full ring.
+        assert!(keeps(&r, FULL, 34, 0, 2));
+        assert!(!keeps(&r, FULL, 35, 0, 2));
+        assert!(keeps(&r, 4, 34, 0, 2));
+        assert!(!keeps(&r, 4, 30, 0, 2));
+        assert!(!keeps(&r, 8, 40, 0, 2));
+        assert!(keeps(&r, 4, 66, 0, 2));
+        assert!(!keeps(&r, 4, 200, 0, 2));
+        for bad in [
+            vec![],
+            vec![Ring {
+                until_m: 512,
+                cell: 4,
+            }],
+            vec![
+                r[0],
+                Ring {
+                    until_m: 512,
+                    cell: 4,
+                },
+            ],
+            vec![
+                r[0],
+                Ring {
+                    until_m: 2_048,
+                    cell: 3,
+                },
+            ],
+            vec![r[0], r[2], r[1]],
+        ] {
+            assert!(check_rings(&bad).is_err(), "{bad:?}");
+        }
+    }
     use nascio_chunk::block::{AIR, Blocks};
     use nascio_chunk::lod::{MeshDetail, mesh_chunk_detail};
     use nascio_chunk::mesh::FoliageMode;

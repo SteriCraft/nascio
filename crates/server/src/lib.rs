@@ -164,6 +164,7 @@ impl RunningServer {
             player: 0,
             spawn: spawn_pos,
             chunk_radius_m: cfg.chunk_radius_m,
+            rings: cfg.rings.clone(),
             physics: cfg.player.clone(),
             mode: nascio_physics::Mode::Walk,
             admin: false,
@@ -304,6 +305,7 @@ impl RunningServer {
             online: AtomicU32::new(0),
             sent_bytes: AtomicU64::new(0),
             sent_columns: AtomicU64::new(0),
+            sent_far: AtomicU64::new(0),
             sent_skies: AtomicU64::new(0),
             sent_tiles: AtomicU64::new(0),
         });

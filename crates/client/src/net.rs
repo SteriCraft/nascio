@@ -1,6 +1,6 @@
 //! Connection to a server over QUIC: a control stream (framed `postcard` messages) and one
-//! unidirectional stream per column, horizon tile or `WorldSky` sent by the server (a
-//! [`UniKind`] byte first).
+//! unidirectional stream per column, far column, horizon tile or `WorldSky` sent by the
+//! server (a [`UniKind`] byte first).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use nascio_chunk::horizon::HorizonTile;
 use nascio_chunk::{BlockRegistry, Blocks};
 use nascio_protocol::chunk::{Column, MAX_COLUMN_BYTES};
 use nascio_protocol::clock::Probe;
+use nascio_protocol::far::{FarColumn, MAX_FAR_BYTES};
 use nascio_protocol::frame::{Deframer, MAX_CONTROL_FRAME, frame};
 use nascio_protocol::horizon::{MAX_TILE_BYTES, decode_tile};
 use nascio_protocol::messages::{
@@ -36,6 +37,9 @@ const PROBE_EVERY: Duration = Duration::from_secs(30);
 pub enum Event {
     Msg(ServerMsg),
     Column(Box<Column>),
+    /// A coarse far column (`ServerHello::rings`): it replaces the full column held there,
+    /// if any.
+    Far(Box<FarColumn>),
     /// A horizon tile asked with `ClientMsg::Tiles`, with its compressed bytes (for the disk
     /// cache).
     Tile(Box<HorizonTile>, Vec<u8>),
@@ -59,8 +63,9 @@ pub struct Connection {
     conn: quinn::Connection,
     out: mpsc::UnboundedSender<ClientMsg>,
     pub events: mpsc::UnboundedReceiver<Event>,
-    /// Compressed column bytes received (statistics).
+    /// Compressed column bytes received (statistics), full and far columns.
     pub column_bytes: Arc<AtomicU64>,
+    pub far_bytes: Arc<AtomicU64>,
     /// The game time as the server runs it (kept up to date by the connection: `Time`
     /// messages, clock probes).
     pub time: Arc<ServerTime>,
@@ -261,10 +266,11 @@ pub async fn connect_with(
     // Columns, tiles and the sky, one unidirectional stream each.
     let c2 = conn.clone();
     let column_bytes = Arc::new(AtomicU64::new(0));
-    let cb = column_bytes.clone();
+    let far_bytes = Arc::new(AtomicU64::new(0));
+    let (cb, fb) = (column_bytes.clone(), far_bytes.clone());
     tokio::spawn(async move {
         while let Ok(mut s) = c2.accept_uni().await {
-            let (ev, cb) = (ev.clone(), cb.clone());
+            let (ev, cb, fb) = (ev.clone(), cb.clone(), fb.clone());
             tokio::spawn(async move {
                 let mut kind = [0u8; 1];
                 if s.read_exact(&mut kind).await.is_err() {
@@ -278,13 +284,16 @@ pub async fn connect_with(
                     UniKind::Column => MAX_COLUMN_BYTES,
                     UniKind::Tile => MAX_TILE_BYTES,
                     UniKind::Sky => MAX_SKY_BYTES,
+                    UniKind::Far => MAX_FAR_BYTES,
                 };
                 let Ok(bytes) = s.read_to_end(limit).await else {
                     return;
                 };
-                if kind == UniKind::Column {
-                    cb.fetch_add(bytes.len() as u64 + 1, Ordering::Relaxed);
-                }
+                match kind {
+                    UniKind::Column => cb.fetch_add(bytes.len() as u64 + 1, Ordering::Relaxed),
+                    UniKind::Far => fb.fetch_add(bytes.len() as u64 + 1, Ordering::Relaxed),
+                    UniKind::Tile | UniKind::Sky => 0,
+                };
                 let event = match kind {
                     UniKind::Column => Column::decompress(&bytes, max_id)
                         .map(|c| Event::Column(Box::new(c)))
@@ -295,6 +304,9 @@ pub async fn connect_with(
                     UniKind::Sky => WorldSky::decompress(&bytes)
                         .map(|s| Event::Sky(Box::new(s), bytes))
                         .map_err(|e| format!("bad sky: {e:#}")),
+                    UniKind::Far => FarColumn::decompress(&bytes, max_id)
+                        .map(|c| Event::Far(Box::new(c)))
+                        .map_err(|e| format!("bad far column: {e:#}")),
                 };
                 let _ = ev.send(event.unwrap_or_else(Event::Closed));
             });
@@ -307,6 +319,7 @@ pub async fn connect_with(
         out,
         events,
         column_bytes,
+        far_bytes,
         time,
         _endpoint: endpoint,
     })

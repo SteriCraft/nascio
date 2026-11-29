@@ -34,11 +34,13 @@ pub mod varint;
 /// the world's block table, not deduced from block names). v16: teleportation
 /// (`ServerMsg::Teleported`, `Chat::Teleported`, `Chat::Command`). v17: the air's drag on a fall
 /// (`PlayerParams.terminal_speed`, `drag_pressure_hpa`, `atmosphere`). v18: the game time
-/// set by the server (`ServerHello.time`, `ServerMsg::Time`).
+/// set by the server (`ServerHello.time`, `ServerMsg::Time`). v19: the far view sent by the
+/// server: coarse far columns ([`UniKind::Far`], [`far::FarColumn`]) by rings
+/// (`ServerHello.rings`).
 ///
 /// [`ClientMsg::Tiles`]: messages::ClientMsg::Tiles
 /// [`ClientMsg::Sky`]: messages::ClientMsg::Sky
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// First byte of a unidirectional stream from the server: what follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +52,8 @@ pub enum UniKind {
     Tile = 1,
     /// The sky and far ground ([`sky::WorldSky`]).
     Sky = 2,
+    /// A coarse far column ([`far::FarColumn`]).
+    Far = 3,
 }
 
 impl UniKind {
@@ -58,6 +62,7 @@ impl UniKind {
             0 => Some(Self::Column),
             1 => Some(Self::Tile),
             2 => Some(Self::Sky),
+            3 => Some(Self::Far),
             _ => None,
         }
     }

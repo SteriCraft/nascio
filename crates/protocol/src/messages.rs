@@ -49,6 +49,10 @@ pub struct ServerHello {
     pub spawn: [f64; 3],
     /// Radius of the chunk columns the server sends, metres.
     pub chunk_radius_m: u32,
+    /// The levels of the columns sent, by distance (`crate::far::check_rings`): full columns
+    /// near the player, then far columns. Within `chunk_radius_m` and the client's
+    /// `ViewRadius`.
+    pub rings: Vec<crate::far::Ring>,
     /// The physics of the players: the client predicts its own with these values.
     pub physics: PlayerParams,
     /// How the player moves at first.
@@ -254,6 +258,16 @@ mod tests {
             player: 7,
             spawn: [99_999.5, 64.0, 0.25],
             chunk_radius_m: 512,
+            rings: vec![
+                crate::far::Ring {
+                    until_m: 256,
+                    cell: crate::far::FULL,
+                },
+                crate::far::Ring {
+                    until_m: 512,
+                    cell: 4,
+                },
+            ],
             physics: PlayerParams::default(),
             mode: Mode::Walk,
             admin: true,

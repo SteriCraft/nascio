@@ -15,6 +15,7 @@ use nascio_core::coords::BlockPos;
 use nascio_physics::{Mode, PlayerParams, Shapes};
 use nascio_protocol::ServerDatagram;
 use nascio_protocol::entity::QState;
+use nascio_protocol::far::FULL;
 use nascio_protocol::inventory::{Inventory, SLOTS};
 use nascio_protocol::messages::{Chat, ClientMsg, CommandError, DeathCause, ServerMsg};
 use nascio_protocol::player::{InputQueue, PlayerState};
@@ -56,8 +57,9 @@ pub struct PlayerLink {
     pub ip: std::net::IpAddr,
     /// Control messages to the player.
     pub out: UnboundedSender<ServerMsg>,
-    /// Columns sent to the player or on their way (it gets their block changes).
-    pub subs: Mutex<BTreeSet<(i32, i32)>>,
+    /// Columns sent to the player or on their way, with their level (`far::FULL`: a full
+    /// column, whose block changes it gets; else the cell size of a far column).
+    pub subs: Mutex<BTreeMap<(i32, i32), u8>>,
     /// Position from the simulation; heading and pitch from the newest commands.
     pub view: Mutex<View>,
     /// Datagrams (state, entities), handed to the connection by a network task: the
@@ -500,7 +502,8 @@ impl Sim {
                 .subs
                 .lock()
                 .unwrap_or_else(|er| er.into_inner())
-                .contains(&wrap_column(c.cx, c.cz));
+                .get(&wrap_column(c.cx, c.cz))
+                == Some(&FULL);
             let top = solid_top(&self.shapes, e.block);
             // The block there now (edits of this tick included: `world` has them only at the
             // end, so an earlier edit of the tick on the same cell is looked up first).
@@ -587,6 +590,30 @@ impl Sim {
                 }
             }
         }
+        // The far columns whose border reads an edited column, held by a player: sent again
+        // (the streamer finds them missing, after the closer columns it lacks).
+        let edited: BTreeSet<(i32, i32)> = changes
+            .keys()
+            .map(|&(cx, _, cz)| wrap_column(cx, cz))
+            .collect();
+        for p in players.values() {
+            let mut subs = p.link.subs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stale = false;
+            for &(cx, cz) in &edited {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        let k = wrap_column(cx + dx, cz + dz);
+                        if subs.get(&k).is_some_and(|&l| l != FULL) {
+                            subs.remove(&k);
+                            stale = true;
+                        }
+                    }
+                }
+            }
+            if stale {
+                p.link.rescan.store(true, Ordering::Relaxed);
+            }
+        }
         // Broadcast the changes, and apply them to the simulation's blocks.
         for ((cx, cy, cz), (lsn, list)) in changes {
             world.blocks([cx, cy, cz], lsn, &list);
@@ -596,7 +623,8 @@ impl Sim {
                     .subs
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .contains(&col)
+                    .get(&col)
+                    == Some(&FULL)
                 {
                     let _ = p.link.out.send(ServerMsg::Blocks {
                         chunk: [cx, cy, cz],
