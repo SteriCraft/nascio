@@ -152,7 +152,7 @@ Lecture :
 - Les quads ne baissent que de 10 % : la vue grossissait déjà localement les chunks au-delà de 1 365 m, et les cellules de 4 commencent maintenant à 1 024 m. Le coût CPU des entités (section 4) ne change donc presque pas : c'est l'objet de l'étape 3 (regroupement par région).
 - Vérification visuelle (`out/far/`, forêt (6000, 15000), en plein jour, depuis 357 m) : en vue connectée comme en vol libre, la forêt est continue jusqu'à l'horizon, sans trou ni marche entre colonnes complètes et cellules de 4. Une côte vue de près (profondeur d'eau par cellule) et la traversée d'un anneau en vol restent à regarder à l'écran.
 
-## Proposition de modification de la spec (à valider par l'auteur)
+## Modification de la spec (validée par l'auteur le 2026-11-29, appliquée)
 **§8.1**, 2ᵉ point : « `PROTOCOL_VERSION` vaut **19** (…) ». 3ᵉ point : « des flux unidirectionnels pour les colonnes, les colonnes lointaines, les tuiles d'horizon et `WorldSky` (un octet de type en tête : 0 colonne, 1 tuile, 2 ciel, 3 colonne lointaine ; pour une colonne ou une colonne lointaine, suivi d'un numéro d'envoi en varint, croissant sur la connexion : le client garde le plus récent de chaque colonne) ».
 
 **§8.3**, remplacer le 4ᵉ point par :
