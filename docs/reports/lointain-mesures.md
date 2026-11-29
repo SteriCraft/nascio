@@ -262,3 +262,27 @@ Lecture :
 - **§7**, distance de vue : « réglable de 128 à **4 096** m, 512 m au premier lancement ».
 - **§7**, horizon, 1ᵉʳ sous-point : « le niveau L échantillonne la grille fixe de pas 16·2^(L + p) m, où le premier niveau p vaut 0 jusqu'à 2 048 m de vue et 1 au-delà (le niveau 0 couvre la distance de vue ; le niveau le plus grossier reste de 256 m) ».
 - **§8.3** : « borné par `chunk_radius_m` (**4 160** m par défaut) ».
+
+## Étape 5 : dictionnaire zstd et niveau de compression (2026-11-29)
+Mesure : `netbench dict <monde>`. 1 500 colonnes tirées sur tout le monde (graine fixe) pour l'entraînement, 1 600 autres pour la mesure (moitié sur le monde, moitié à moins de 2 048 m de la forêt de départ), chacune en colonne complète et en colonnes lointaines de 4 et de 8 m. Octets compressés par colonne, et écart au réglage d'alors (niveau 3, sans dictionnaire) ; temps de compression et de décompression moyens d'un lot, sur un fil :
+
+| Réglage | Niveau | Complète | Lointaine 4 m | Lointaine 8 m | Compression | Décompression |
+|---|---|---|---|---|---|---|
+| Sans dictionnaire | 3 | 1 869 o | 230 o | 140 o | 13 µs | 4 µs |
+| Sans dictionnaire | 9 | −5 % | −1 % | 0 % | 45 µs | 4 µs |
+| Sans dictionnaire | 19 | −12 % | −4 % | −3 % | 316 µs | 5 µs |
+| Un dictionnaire de 64 Kio | 3 | −2 % | −8 % | −9 % | 12 µs | 3 µs |
+| Un dictionnaire de 64 Kio | 19 | −13 % | −13 % | −13 % | 264 µs | 4 µs |
+| Deux dictionnaires (complètes, lointaines) | 3 | −2 % | −11 % | −14 % | 12 µs | 3 µs |
+| Deux dictionnaires (complètes, lointaines) | 19 | −14 % | −18 % | −18 % | 274 µs | 4 µs |
+
+(Lots avant zstd : 5 802 o pour une colonne complète, 428 et 183 o pour les lointaines. Un dictionnaire de 32 ou 110 Kio fait à 1 % près comme 64 Kio.)
+
+Lecture :
+- **Le dictionnaire gagne bien moins que prévu** (30 à 50 % attendus) : le codec v2 (palette et plages en varints) laisse déjà peu de redondance. Il gagne 2 % sur les colonnes complètes, qui font les trois quarts des octets, et 8 à 14 % sur les lointaines.
+- **Le niveau 19 donne l'essentiel sans rien changer au protocole** : −12 % sur les colonnes complètes, le même décodeur, la même mémoire ; la compression coûte environ 0,5 ms de plus par colonne complète (5,8 → 6,3 ms de construction sur un fil, +9 %), payée une fois grâce au cache du serveur.
+- Retenu : **niveau 19, sans dictionnaire**. En forêt à 2 048 m (netbot, budget de 1 Mio/s) : 13,2 → 11,8 Mo (colonnes complètes 3 194 → 2 796 o, lointaines 282 → 270 o), remplissage 13,1 → 12,0 s.
+- Les deux dictionnaires ajouteraient environ 0,4 Mo de gain sur ces 11,8 Mo, pour deux dictionnaires à envoyer, à versionner par `generator_version` et à garder dans le cache du client : laissés de côté, à reprendre si les colonnes lointaines deviennent la plus grosse part des octets (vue de 4 096 m : 7 Mo de lointaines sur 22).
+
+### Proposition de modification de la spec (à valider par l'auteur)
+- **§8.3**, 3ᵉ point : « Les chunks voyagent par lots compressés en zstd (**niveau 19**) ».

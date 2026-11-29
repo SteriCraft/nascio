@@ -94,6 +94,19 @@ enum Cmd {
         #[arg(long)]
         far: bool,
     },
+    /// zstd dictionaries and levels for the column batches (full and far): trained on columns
+    /// drawn over the whole world, measured on other columns (some around `--at`).
+    Dict {
+        world: PathBuf,
+        /// Columns drawn for the training, over the whole world.
+        #[arg(long, default_value_t = 1_500)]
+        train: usize,
+        /// Columns drawn for the measure: half over the world, half within 2 048 m of `--at`.
+        #[arg(long, default_value_t = 1_600)]
+        test: usize,
+        #[arg(long, default_value = "58200,38600")]
+        at: String,
+    },
     /// Cost of `fsync` for one record and for groups of records, in `dir`.
     Fsync {
         dir: PathBuf,
@@ -991,6 +1004,172 @@ fn columns(
     Ok(())
 }
 
+/// Raw batches of a column: full, far in cells of 4, far in cells of 8.
+type Raws = [Vec<u8>; 3];
+
+/// A zstd dictionary, or none.
+type Dict = Option<std::sync::Arc<Vec<u8>>>;
+
+/// Measures zstd dictionaries and levels on column batches (see `Cmd::Dict`).
+fn dict(dir: PathBuf, train: usize, test: usize, at: &str) -> anyhow::Result<()> {
+    use nascio_server::columns::ColumnCache;
+    use rand::{RngExt, SeedableRng};
+    use std::sync::Arc;
+
+    let (x, z) = at
+        .split_once(',')
+        .ok_or_else(|| anyhow::anyhow!("--at x,z"))?;
+    let (ax, az): (f64, f64) = (x.trim().parse()?, z.trim().parse()?);
+    let world = World::load(&dir)?;
+    let gen_cfg = GenConfig::standard();
+    let terrain = Arc::new(Terrain::from_world(&world, gen_cfg.voxel.clone())?);
+    let deltas = Arc::new(nascio_voxel::DeltaStore::new(
+        nascio_world::config::GENERATOR_VERSION,
+        &gen_cfg.fingerprint(&world),
+        terrain.blocks(),
+        nascio_voxel::DeltaConfig::default(),
+    ));
+    let cache = ColumnCache::new(terrain, deltas, 16, 16, 1);
+    let n = nascio_core::consts::CHUNKS_PER_AXIS;
+    // Deterministic draws: training over the world; measure over the world and the disc.
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(0xD1C7);
+    let mut world_draw = |k: usize| -> Vec<(i32, i32)> {
+        (0..k)
+            .map(|_| (rng.random_range(0..n), rng.random_range(0..n)))
+            .collect()
+    };
+    let train_at = world_draw(train);
+    let mut test_at = world_draw(test / 2);
+    let mut rng2 = rand_chacha::ChaCha8Rng::seed_from_u64(0x7E57);
+    let (pcx, pcz) = ((ax / 32.0).floor() as i32, (az / 32.0).floor() as i32);
+    while test_at.len() < test {
+        let (dx, dz) = (rng2.random_range(-64..=64), rng2.random_range(-64..=64));
+        if dx * dx + dz * dz <= 64 * 64 {
+            test_at.push(nascio_server::columns::wrap_column(pcx + dx, pcz + dz));
+        }
+    }
+    let build = |set: &[(i32, i32)]| -> anyhow::Result<Vec<Raws>> {
+        set.par_iter()
+            .map(|&(cx, cz)| {
+                Ok([
+                    cache.column(cx, cz).raw(),
+                    cache.far_column(cx, cz, 4).raw()?,
+                    cache.far_column(cx, cz, 8).raw()?,
+                ])
+            })
+            .collect()
+    };
+    let t = Instant::now();
+    let train_raw = build(&train_at)?;
+    let test_raw = build(&test_at)?;
+    println!(
+        "world {}: {} training columns, {} measured ({} within 2 048 m of {at}), built in {:.1} s",
+        dir.display(),
+        train_raw.len(),
+        test_raw.len(),
+        test - test / 2,
+        t.elapsed().as_secs_f64()
+    );
+    let kinds = ["full", "far 4 m", "far 8 m"];
+    let samples = |pick: &[usize]| -> Vec<Vec<u8>> {
+        train_raw
+            .iter()
+            .flat_map(|r| pick.iter().map(|&k| r[k].clone()))
+            .collect()
+    };
+    let train_dict = |pick: &[usize], size: usize| -> anyhow::Result<Vec<u8>> {
+        let t = Instant::now();
+        let d = zstd::dict::from_samples(&samples(pick), size)?;
+        println!(
+            "  dictionary of {} KB on {:?} trained in {:.1} s",
+            d.len() / 1024,
+            pick.iter().map(|&k| kinds[k]).collect::<Vec<_>>(),
+            t.elapsed().as_secs_f64()
+        );
+        Ok(d)
+    };
+    // (label, dictionary for full columns, dictionary for far columns).
+    let mut setups: Vec<(String, Dict, Dict)> = vec![("no dictionary".into(), None, None)];
+    for size in [32 << 10, 64 << 10, 110 << 10] {
+        let d = Arc::new(train_dict(&[0, 1, 2], size)?);
+        setups.push((
+            format!("one dictionary, {} KB", size >> 10),
+            Some(d.clone()),
+            Some(d),
+        ));
+    }
+    let full = Arc::new(train_dict(&[0], 64 << 10)?);
+    let far = Arc::new(train_dict(&[1, 2], 64 << 10)?);
+    setups.push((
+        "two dictionaries (full, far), 64 KB each".into(),
+        Some(full),
+        Some(far),
+    ));
+
+    println!(
+        "\n{:<42} {:>5} {:>10} {:>10} {:>10} {:>9} {:>9}",
+        "setup", "level", "full B", "far 4 B", "far 8 B", "comp us", "dec us"
+    );
+    let base = std::cell::Cell::new([0f64; 3]);
+    for (label, dfull, dfar) in &setups {
+        for level in [3, 9, 19] {
+            let mut bytes = [0usize; 3];
+            let (mut cus, mut dus) = (0f64, 0f64);
+            for (k, total) in bytes.iter_mut().enumerate() {
+                let dict = if k == 0 { dfull } else { dfar };
+                let mut comp = match dict {
+                    Some(d) => zstd::bulk::Compressor::with_dictionary(level, d)?,
+                    None => zstd::bulk::Compressor::new(level)?,
+                };
+                let mut dec = match dict {
+                    Some(d) => zstd::bulk::Decompressor::with_dictionary(d)?,
+                    None => zstd::bulk::Decompressor::new()?,
+                };
+                for r in &test_raw {
+                    let t = Instant::now();
+                    let c = comp.compress(&r[k])?;
+                    cus += t.elapsed().as_secs_f64() * 1e6;
+                    *total += c.len();
+                    let t = Instant::now();
+                    let d = dec.decompress(&c, r[k].len())?;
+                    dus += t.elapsed().as_secs_f64() * 1e6;
+                    anyhow::ensure!(d == r[k], "round trip");
+                }
+            }
+            let per = |b: usize| b as f64 / test_raw.len() as f64;
+            if label == "no dictionary" && level == 3 {
+                base.set([per(bytes[0]), per(bytes[1]), per(bytes[2])]);
+            }
+            let b = base.get();
+            let rel = |k: usize| {
+                format!(
+                    "{:.0} ({:+.0}%)",
+                    per(bytes[k]),
+                    (per(bytes[k]) / b[k] - 1.0) * 100.0
+                )
+            };
+            println!(
+                "{label:<42} {level:>5} {:>10} {:>10} {:>10} {:>9.1} {:>9.1}",
+                rel(0),
+                rel(1),
+                rel(2),
+                cus / (3 * test_raw.len()) as f64,
+                dus / (3 * test_raw.len()) as f64
+            );
+        }
+    }
+    let raw = |k: usize| {
+        test_raw.iter().map(|r| r[k].len()).sum::<usize>() as f64 / test_raw.len() as f64
+    };
+    println!(
+        "\nraw (codec v2, before zstd): full {:.0} B, far 4 m {:.0} B, far 8 m {:.0} B per column",
+        raw(0),
+        raw(1),
+        raw(2)
+    );
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
         Cmd::Codecs {
@@ -1000,6 +1179,12 @@ fn main() -> anyhow::Result<()> {
             seed,
         } => codecs(world, sites, side, seed),
         Cmd::Fsync { dir, rounds } => fsync(dir, rounds),
+        Cmd::Dict {
+            world,
+            train,
+            test,
+            at,
+        } => dict(world, train, test, &at),
         Cmd::Horizon { world, sites, seed } => horizon(world, sites, seed),
         Cmd::Columns {
             world,

@@ -4521,6 +4521,8 @@ dependencies = [
  "nascio-world",
  "nascio-worldgen",
  "postcard",
+ "rand",
+ "rand_chacha",
  "rayon",
  "tokio",
  "zstd",

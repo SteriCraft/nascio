@@ -17,8 +17,10 @@ use crate::varint::{Reader, put, put_i};
 
 /// Version byte of a chunk encoding.
 pub const CHUNK_CODEC: u8 = 2;
-/// zstd level of the column batches.
-pub const ZSTD_LEVEL: i32 = 3;
+/// zstd level of the column batches (full and far). 19: 12 % smaller full columns than 3 for
+/// about 0.5 ms more per column, paid once (the server caches them); the same decoder
+/// (`reports/lointain-mesures.md`, step 5).
+pub const ZSTD_LEVEL: i32 = 19;
 /// Most bytes a column batch may expand to (decompression bomb guard). A chunk takes at most
 /// about 3 bytes per block; 128 chunks of that is far beyond any real column.
 pub const MAX_COLUMN_BYTES: usize = 16 << 20;
@@ -174,6 +176,11 @@ impl std::fmt::Debug for Column {
 impl Column {
     /// Batch: header and length-prefixed chunks, compressed with zstd.
     pub fn compress(&self) -> anyhow::Result<Vec<u8>> {
+        compress_batch(&self.raw())
+    }
+
+    /// The batch before compression (dictionary training, measurements).
+    pub fn raw(&self) -> Vec<u8> {
         let mut raw = Vec::with_capacity(1024);
         put(&mut raw, u64::from(self.cx as u32));
         put(&mut raw, u64::from(self.cz as u32));
@@ -192,7 +199,7 @@ impl Column {
             put(&mut raw, one.len() as u64);
             raw.extend_from_slice(&one);
         }
-        compress_batch(&raw)
+        raw
     }
 
     /// Inverse of [`compress`](Self::compress); refuses malformed input, ids above `max_id`

@@ -198,6 +198,11 @@ impl ColumnCache {
 
     /// Builds a column: generation, deltas, codec v2, zstd.
     pub fn build(&self, cx: i32, cz: i32) -> anyhow::Result<Vec<u8>> {
+        self.column(cx, cz).compress()
+    }
+
+    /// Column `(cx, cz)` as sent, before encoding: generation and deltas.
+    pub fn column(&self, cx: i32, cz: i32) -> Column {
         // The version is read before the chunks: an edit missing from them is numbered above.
         let version = self.deltas.region_lsn(cx, cz);
         let col = ColumnSet::new(&self.terrain, cx, cz);
@@ -225,7 +230,6 @@ impl ColumnCache {
                 t
             },
         }
-        .compress()
     }
 
     /// The far column `(cx, cz)` in cells of `cell` blocks: the chunks that may show a face

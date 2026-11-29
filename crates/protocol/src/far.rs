@@ -118,6 +118,11 @@ pub struct FarColumn {
 impl FarColumn {
     /// Batch: header, tint and chunks, compressed with zstd.
     pub fn compress(&self) -> anyhow::Result<Vec<u8>> {
+        compress_batch(&self.raw()?)
+    }
+
+    /// The batch before compression (dictionary training, measurements).
+    pub fn raw(&self) -> anyhow::Result<Vec<u8>> {
         ensure!(COARSE_CELLS.contains(&self.cell), "cell of {}", self.cell);
         ensure!(
             self.tint.cell == self.cell,
@@ -158,7 +163,7 @@ impl FarColumn {
                 (None, None) => unreachable!("a coarse chunk is uniform or has cells"),
             }
         }
-        compress_batch(&raw)
+        Ok(raw)
     }
 
     /// Inverse of [`compress`](Self::compress); refuses malformed input, ids above `max_id`
