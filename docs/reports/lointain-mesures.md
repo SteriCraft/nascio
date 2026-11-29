@@ -122,3 +122,42 @@ Mêmes disques de 2 112 m qu'en 1b, 10 fils en parallèle. Les tailles sont iden
 Lecture :
 - Les cellules coûtent moitié moins. Le temps d'une colonne lointaine est maintenant dominé par `ColumnSet::new` (deux tiers sur un fil). Les hauteurs de 36² colonnes, la géologie, l'eau et la végétation y sont calculées bloc par bloc. Pour aller plus loin au-delà de 2 048 m, il faudra la production à partir d'échantillons espacés, gardée de côté pour une comparaison visuelle.
 - Égalité bit à bit : `coarse_chunks_without_filling_match_the_filled_ones` (crate `voxel`, toutes les tailles de cellule, tous les chunks de la plage et un de part et d'autre, les deux coutures et un coin du tore). `crates/server/tests/far.rs` compare aussi les valeurs des cellules, et plus seulement les maillages.
+
+## Étape 1g : bilan du lointain réduit (2026-11-29)
+Anneaux par défaut : colonnes complètes jusqu'à 1 024 m, cellules de 4 m jusqu'à 2 048 m (puis de 8 m, inutilisées tant que la vue s'arrête à 2 048 m). Même monde, même machine, même point qu'en section 2 (`--spawn-xz 58200,38600`), serveur neuf à chaque mesure.
+
+### Réseau (`netbot`, 1 bot, à froid)
+
+| Cas | Étape 0 | Étape 1 |
+|---|---|---|
+| Octets du disque de 2 112 m | 38,7 Mo | 13,2 Mo (10,3 Mo de colonnes complètes, 2,9 Mo de lointaines) |
+| Colonnes | 13 673 complètes | 3 209 complètes (3 194 o en moyenne), 10 464 lointaines (282 o) |
+| Remplissage, budget 1 Mio/s | 36,0 s (10 % à 3,4 s, 50 % à 19,0 s, 90 % à 32,7 s) | 13,1 s (0,7 s, 3,0 s, 9,0 s) |
+| Remplissage sans budget | 10,1 s | 7,2 s (0,7 s, 3,0 s, 6,0 s) |
+| Mémoire de netbot au pic (miroir décodé) | 2,7 Go | 0,71 Go (dont 38,5 Mo de cellules lointaines) |
+
+### Client connecté (visualiseur, vue de 2 048 m)
+Mesuré au moment de la capture automatique (`--screenshot`, scène complète). La référence est le même code avec un seul anneau de colonnes complètes (`[[rings]] until_m = 4096, cell = 1`), qui reproduit l'envoi d'avant l'étape 1.
+
+| | Tout en colonnes complètes | Anneaux |
+|---|---|---|
+| Mémoire résidente du visualiseur | 3,81 Go | 1,75 Go |
+| Quads des chunks | 8,27 M | 7,42 M |
+| De la connexion à la scène complète | 37 s | 20 s |
+
+Lecture :
+- **Le disque coûte trois fois moins d'octets et arrive presque trois fois plus vite** avec le budget de 1 Mio/s. Les colonnes lointaines arrivent tôt : la moitié du disque est là en 3 s, et le budget ne limite plus que les colonnes complètes de la fin.
+- Sans budget, le remplissage reste limité par la génération côté serveur (7,2 s) : chaque colonne lointaine coûte encore environ 4 ms de génération, dominées par `ColumnSet::new` (étape 1c). C'est la piste de la production par échantillons, et celle du cache disque du serveur.
+- **La mémoire du client est divisée par deux** (visualiseur) à près de quatre (miroir seul). Ce qui reste vient surtout des 3 209 colonnes complètes décodées (environ 13 000 chunks, dont beaucoup denses à 64 Kio) et, pour le visualiseur, des maillages. C'est l'objet de l'étape 2 (mémoire du client).
+- Les quads ne baissent que de 10 % : la vue grossissait déjà localement les chunks au-delà de 1 365 m, et les cellules de 4 commencent maintenant à 1 024 m. Le coût CPU des entités (section 4) ne change donc presque pas : c'est l'objet de l'étape 3 (regroupement par région).
+- Vérification visuelle (`out/far/`, forêt (6000, 15000), en plein jour, depuis 357 m) : en vue connectée comme en vol libre, la forêt est continue jusqu'à l'horizon, sans trou ni marche entre colonnes complètes et cellules de 4. Une côte vue de près (profondeur d'eau par cellule) et la traversée d'un anneau en vol restent à regarder à l'écran.
+
+## Proposition de modification de la spec (à valider par l'auteur)
+**§8.1**, 2ᵉ point : « `PROTOCOL_VERSION` vaut **19** (…) ». 3ᵉ point : « des flux unidirectionnels pour les colonnes, les colonnes lointaines, les tuiles d'horizon et `WorldSky` (un octet de type en tête : 0 colonne, 1 tuile, 2 ciel, 3 colonne lointaine ; pour une colonne ou une colonne lointaine, suivi d'un numéro d'envoi en varint, croissant sur la connexion : le client garde le plus récent de chaque colonne) ».
+
+**§8.3**, remplacer le 4ᵉ point par :
+- Le serveur choisit les colonnes envoyées : rayon demandé par le client (sa distance de vue + 64 m, `ClientMsg::ViewRadius`), borné par `chunk_radius_m` (2 112 m par défaut). Il les envoie par **anneaux** (`[[rings]]`, annoncés dans `ServerHello.rings`) : colonnes complètes jusqu'à 1 024 m, puis **colonnes lointaines** en cellules de 4 m jusqu'à 2 048 m et de 8 m jusqu'à 4 096 m. Ordre d'envoi : les colonnes complètes à moins de `near_first_m` (128 m), puis toutes les lointaines, puis les autres colonnes complètes, chaque groupe de la plus proche à la plus lointaine. Une colonne qui entre dans un anneau plus fin est renvoyée aussitôt ; une colonne qui passe à un anneau plus grossier garde son niveau dans `forget_margin_m` (64 m). Le client ne génère jamais de terrain.
+- **Colonne lointaine** (`FarColumn`) : la valeur représentative (règle de `nascio_chunk::lod`) de chaque cellule et de chaque cellule de la bordure d'un bloc, pour les seuls chunks qui peuvent montrer une face, chacun avec son `cy` ; teinte grossie (profondeur d'eau d'une cellule : la plus grande de ses colonnes) ; codage palette et plages du codec v2, zstd. Sa version est le plus grand LSN des régions de ses 3 × 3 colonnes. Le serveur la produit sans remplir les chunks qu'aucune édition n'atteint, avec un résultat identique au grossissement des chunks remplis. Cache à part (`cache_far_columns`). Les éditions (`Blocks`) ne vont qu'aux détenteurs de la colonne complète ; une édition renvoie les colonnes lointaines de ses 3 × 3 colonnes à leurs détenteurs, après les colonnes plus proches qui leur manquent.
+- Le client tient chaque colonne complète ou lointaine. Une colonne lointaine se maille seule ; une colonne complète voisine d'une lointaine prend sa bordure dans les cellules de celle-ci.
+
+Le reste du §8.3 ne change pas (codec v2, tuiles, `WorldSky`, cache disque, éditions et prédiction).

@@ -815,6 +815,20 @@ fn auto_screenshot(
     shot.settled = if loaded { shot.settled + 1 } else { 0 };
     match shot.shot_at {
         None if shot.settled >= SETTLE_FRAMES || shot.frame >= MAX_SCREENSHOT_FRAMES => {
+            // What the capture shows, for comparisons (resident memory: Linux only).
+            let rss = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| {
+                    s.lines()
+                        .find_map(|l| l.strip_prefix("VmRSS:").map(|v| v.trim().to_owned()))
+                })
+                .unwrap_or_else(|| "?".to_owned());
+            bevy::log::info!(
+                "screenshot: {} columns ready, {} missing, {} k quads, resident memory {rss}",
+                streamer.ready_columns,
+                streamer.missing,
+                streamer.quads / 1000
+            );
             commands
                 .spawn(Screenshot::primary_window())
                 .observe(save_to_disk(shot.path.clone()));
