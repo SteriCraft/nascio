@@ -96,6 +96,11 @@ async fn main() -> anyhow::Result<()> {
             let t = start.elapsed();
             let bytes = c.column_bytes.load(std::sync::atomic::Ordering::Relaxed);
             let far_bytes = c.far_bytes.load(std::sync::atomic::Ordering::Relaxed);
+            let (full_heap, arrays) = m.heap_bytes();
+            println!(
+                "bot{k} mirror: full columns' chunks {:.0} MB ({arrays} chunks with blocks of their own)",
+                full_heap as f64 / 1e6
+            );
             let (far_held, far_heap) = (m.far_len(), m.far_heap_bytes());
             if walk {
                 // One turn in 10 s, alternate directions (a circle of about 7 m at walking

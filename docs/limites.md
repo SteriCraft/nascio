@@ -47,5 +47,6 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 ## À savoir pour lire les mesures et déployer
 
 - Les p50 et p99 des lignes du serveur portent sur les **60 dernières secondes** (1 200 ticks), pas sur 10 s : une mesure doit laisser au moins 60 s de régime établi après l'arrivée des joueurs (`swarm --ramp 10 --duration 90`).
+- La mémoire résidente du visualiseur varie de plusieurs centaines de Mo d'un essai à l'autre selon l'ordre d'arrivée des colonnes (serveur neuf ou cache chaud) et ce que l'allocateur garde : comparer dans les mêmes conditions (serveur neuf à chaque essai), et répéter.
 - `swarm` et le serveur sur la même machine se gênent : les bots manquent de CPU, et le serveur fabrique lui-même la plupart des pas. Mesurer avec les bots sur une autre machine.
 - Le serveur écoute par défaut sur `127.0.0.1:7777` et refuse `server_id = "dev"` (ou vide) hors adresse locale : un serveur public doit passer `--bind 0.0.0.0:7777 --server-id <nom>`.

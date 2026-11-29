@@ -148,6 +148,17 @@ impl LocalPos {
         let n = CHUNK_SIZE as usize;
         usize::from(self.x) + n * (usize::from(self.z) + n * usize::from(self.y))
     }
+
+    /// Inverse of [`Self::index`] (`i` below `CHUNK_SIZE³`).
+    #[inline]
+    pub fn from_index(i: usize) -> Self {
+        let n = CHUNK_SIZE as usize;
+        Self {
+            x: (i % n) as u8,
+            z: (i / n % n) as u8,
+            y: (i / (n * n)) as u8,
+        }
+    }
 }
 
 /// Continuous world position in metres. `x` and `z` are wrapped on construction.
@@ -209,6 +220,17 @@ impl WorldPos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_indices_round_trip() {
+        for i in [0, 1, 31, 32, 1_023, 1_024, 32_767] {
+            assert_eq!(LocalPos::from_index(i).index(), i);
+        }
+        assert_eq!(
+            LocalPos::from_index(32 + 1_024 * 2),
+            LocalPos { x: 0, y: 2, z: 1 }
+        );
+    }
     use crate::consts::WORLD_SIZE;
     use proptest::prelude::*;
 

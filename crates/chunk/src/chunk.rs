@@ -16,7 +16,10 @@ pub const NP: usize = N + 2;
 ///
 /// A chunk of one block (air, deep rock, open sea: most of the world) is stored as that block
 /// alone; the 64 KiB array exists only once the chunk holds two kinds of block (audit F5).
-/// [`Chunk::encode`] gives the compact form for the network and the disk (palette + runs).
+/// [`Chunk::pack`] stores it instead as a palette and indices of 1, 2, 4 or 8 bits (4 to
+/// 32 KiB; a chunk of the world holds at most about 15 kinds of block): what a client keeps
+/// of the columns it received, still read block by block. [`Chunk::encode`] gives the compact
+/// form for the network and the disk (palette + runs).
 #[derive(Clone)]
 pub struct Chunk {
     storage: Storage,
@@ -25,7 +28,127 @@ pub struct Chunk {
 #[derive(Clone)]
 enum Storage {
     Uniform(BlockId),
+    Packed(Packed),
     Dense(Box<[BlockId; VOLUME]>),
+}
+
+/// Indices of `bits` bits (1, 2, 4 or 8) into `palette`, in index order, packed in `u64`
+/// words (a block never straddles two words).
+#[derive(Clone)]
+struct Packed {
+    palette: Vec<BlockId>,
+    bits: u32,
+    words: Box<[u64]>,
+}
+
+impl Packed {
+    /// Packs `blocks` with the fewest bits their palette allows; `None` beyond 256 kinds.
+    fn new(blocks: &[BlockId; VOLUME]) -> Option<Self> {
+        let mut palette: Vec<BlockId> = Vec::new();
+        let mut last = (BlockId::MAX, 0usize);
+        let mut idx = vec![0u8; VOLUME];
+        for (i, &b) in blocks.iter().enumerate() {
+            let k = if b == last.0 {
+                last.1
+            } else {
+                let k = match palette.iter().position(|&q| q == b) {
+                    Some(k) => k,
+                    None => {
+                        if palette.len() == 256 {
+                            return None;
+                        }
+                        palette.push(b);
+                        palette.len() - 1
+                    }
+                };
+                last = (b, k);
+                k
+            };
+            idx[i] = k as u8;
+        }
+        let bits = Self::bits_for(palette.len());
+        let mut p = Self {
+            palette,
+            bits,
+            words: vec![0; VOLUME * bits as usize / 64].into_boxed_slice(),
+        };
+        for (i, &k) in idx.iter().enumerate() {
+            p.put(i, u64::from(k));
+        }
+        Some(p)
+    }
+
+    /// Bits for a palette of `n` entries: 1, 2, 4 or 8.
+    fn bits_for(n: usize) -> u32 {
+        match n {
+            ..=2 => 1,
+            3..=4 => 2,
+            5..=16 => 4,
+            _ => 8,
+        }
+    }
+
+    #[inline]
+    fn index(&self, i: usize) -> usize {
+        let at = i * self.bits as usize;
+        ((self.words[at / 64] >> (at % 64)) & ((1u64 << self.bits) - 1)) as usize
+    }
+
+    #[inline]
+    fn put(&mut self, i: usize, k: u64) {
+        let at = i * self.bits as usize;
+        let mask = ((1u64 << self.bits) - 1) << (at % 64);
+        let w = &mut self.words[at / 64];
+        *w = (*w & !mask) | (k << (at % 64));
+    }
+
+    #[inline]
+    fn get(&self, i: usize) -> BlockId {
+        self.palette[self.index(i)]
+    }
+
+    /// Sets block `i`; `false` when the palette is full at 8 bits (the caller goes dense).
+    fn set(&mut self, i: usize, id: BlockId) -> bool {
+        let k = match self.palette.iter().position(|&q| q == id) {
+            Some(k) => k,
+            None => {
+                if self.palette.len() == 256 {
+                    return false;
+                }
+                self.palette.push(id);
+                if self.palette.len() > 1 << self.bits {
+                    self.widen();
+                }
+                self.palette.len() - 1
+            }
+        };
+        self.put(i, k as u64);
+        true
+    }
+
+    /// Doubles the bits of every index.
+    fn widen(&mut self) {
+        let old = std::mem::replace(
+            self,
+            Self {
+                palette: Vec::new(),
+                bits: self.bits * 2,
+                words: vec![0; VOLUME * self.bits as usize * 2 / 64].into_boxed_slice(),
+            },
+        );
+        self.palette = old.palette.clone();
+        for i in 0..VOLUME {
+            self.put(i, old.index(i) as u64);
+        }
+    }
+
+    fn to_dense(&self) -> Box<[BlockId; VOLUME]> {
+        let mut b = Box::new([AIR; VOLUME]);
+        for (i, v) in b.iter_mut().enumerate() {
+            *v = self.get(i);
+        }
+        b
+    }
 }
 
 /// Version byte of [`Chunk::encode`].
@@ -50,25 +173,43 @@ impl Chunk {
 
     #[inline]
     pub fn get(&self, p: LocalPos) -> BlockId {
+        self.get_index(p.index())
+    }
+
+    #[inline]
+    fn get_index(&self, i: usize) -> BlockId {
         match &self.storage {
             Storage::Uniform(id) => *id,
-            Storage::Dense(b) => b[p.index()],
+            Storage::Packed(p) => p.get(i),
+            Storage::Dense(b) => b[i],
         }
     }
 
-    /// Sets a block; a uniform chunk allocates its array only when the block changes.
+    /// Sets a block; a uniform chunk allocates its array only when the block changes, a
+    /// packed one stays packed (its indices widen as its palette grows).
     #[inline]
     pub fn set(&mut self, p: LocalPos, id: BlockId) {
-        if matches!(self.storage, Storage::Uniform(u) if u == id) {
-            return;
+        match &mut self.storage {
+            Storage::Uniform(u) if *u == id => {}
+            Storage::Packed(k) => {
+                if !k.set(p.index(), id) {
+                    self.blocks_mut()[p.index()] = id;
+                }
+            }
+            _ => self.blocks_mut()[p.index()] = id,
         }
-        self.blocks_mut()[p.index()] = id;
     }
 
     /// The block filling the whole chunk, if there is one.
     pub fn uniform(&self) -> Option<BlockId> {
         match &self.storage {
             Storage::Uniform(id) => Some(*id),
+            Storage::Packed(p) => {
+                let first = p.index(0);
+                (0..VOLUME)
+                    .all(|i| p.index(i) == first)
+                    .then(|| p.palette[first])
+            }
             Storage::Dense(b) => b.iter().all(|&x| x == b[0]).then_some(b[0]),
         }
     }
@@ -78,10 +219,11 @@ impl Chunk {
         self.uniform() == Some(id)
     }
 
-    /// The blocks in index order, when the chunk holds an array (not uniform).
+    /// The blocks in index order, when the chunk holds a plain array (neither uniform nor
+    /// packed).
     pub fn as_dense(&self) -> Option<&[BlockId; VOLUME]> {
         match &self.storage {
-            Storage::Uniform(_) => None,
+            Storage::Uniform(_) | Storage::Packed(_) => None,
             Storage::Dense(b) => Some(b),
         }
     }
@@ -90,32 +232,52 @@ impl Chunk {
     pub fn to_dense(&self) -> Box<[BlockId; VOLUME]> {
         match &self.storage {
             Storage::Uniform(id) => Box::new([*id; VOLUME]),
+            Storage::Packed(p) => p.to_dense(),
             Storage::Dense(b) => b.clone(),
         }
     }
 
-    /// All the blocks (the array is allocated if the chunk was uniform).
+    /// All the blocks (a plain array is made if the chunk was uniform or packed; [`Self::pack`]
+    /// packs it again).
     pub fn blocks_mut(&mut self) -> &mut [BlockId; VOLUME] {
-        if let Storage::Uniform(id) = self.storage {
-            self.storage = Storage::Dense(Box::new([id; VOLUME]));
+        match &self.storage {
+            Storage::Uniform(id) => self.storage = Storage::Dense(Box::new([*id; VOLUME])),
+            Storage::Packed(p) => self.storage = Storage::Dense(p.to_dense()),
+            Storage::Dense(_) => {}
         }
         match &mut self.storage {
             Storage::Dense(b) => b,
-            Storage::Uniform(_) => unreachable!("made dense above"),
+            _ => unreachable!("made dense above"),
         }
     }
 
     /// Frees the array if every block is the same.
     pub fn compact(&mut self) {
-        if let (Storage::Dense(_), Some(id)) = (&self.storage, self.uniform()) {
+        if let (Storage::Dense(_) | Storage::Packed(_), Some(id)) = (&self.storage, self.uniform())
+        {
             self.storage = Storage::Uniform(id);
         }
     }
 
-    /// Bytes on the heap: 0 for a uniform chunk, 64 KiB otherwise.
+    /// Stores the chunk in the least memory that still reads block by block: uniform, or a
+    /// palette with indices of 1 to 8 bits (a plain array beyond 256 kinds of block).
+    pub fn pack(&mut self) {
+        self.compact();
+        let packed = match &self.storage {
+            Storage::Dense(b) => Packed::new(b),
+            Storage::Packed(p) => Packed::new(&p.to_dense()),
+            Storage::Uniform(_) => None,
+        };
+        if let Some(p) = packed {
+            self.storage = Storage::Packed(p);
+        }
+    }
+
+    /// Bytes on the heap: 0 for a uniform chunk, 4 to 32 KiB packed, 64 KiB as a plain array.
     pub fn heap_bytes(&self) -> usize {
-        match self.storage {
+        match &self.storage {
             Storage::Uniform(_) => 0,
+            Storage::Packed(p) => p.words.len() * 8 + p.palette.capacity() * 2,
             Storage::Dense(_) => VOLUME * std::mem::size_of::<BlockId>(),
         }
     }
@@ -133,8 +295,17 @@ impl Chunk {
             });
             runs.push((k as u16, len as u16));
         };
-        match &self.storage {
+        let unpacked;
+        let storage = match &self.storage {
+            Storage::Packed(p) => {
+                unpacked = Storage::Dense(p.to_dense());
+                &unpacked
+            }
+            s => s,
+        };
+        match storage {
             Storage::Uniform(id) => push(*id, VOLUME),
+            Storage::Packed(_) => unreachable!("unpacked above"),
             Storage::Dense(b) => {
                 let mut start = 0;
                 for i in 1..=VOLUME {
@@ -207,9 +378,7 @@ impl PartialEq for Chunk {
         match (&self.storage, &o.storage) {
             (Storage::Uniform(a), Storage::Uniform(b)) => a == b,
             (Storage::Dense(a), Storage::Dense(b)) => a == b,
-            (Storage::Uniform(a), Storage::Dense(b)) | (Storage::Dense(b), Storage::Uniform(a)) => {
-                b.iter().all(|x| x == a)
-            }
+            _ => (0..VOLUME).all(|i| self.get_index(i) == o.get_index(i)),
         }
     }
 }
@@ -226,6 +395,12 @@ impl std::fmt::Debug for Chunk {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.storage {
             Storage::Uniform(id) => write!(f, "Chunk(uniform {id})"),
+            Storage::Packed(p) => write!(
+                f,
+                "Chunk(packed, {} kinds in {} bits)",
+                p.palette.len(),
+                p.bits
+            ),
             Storage::Dense(b) => write!(
                 f,
                 "Chunk({} non-air blocks)",
@@ -326,7 +501,87 @@ mod tests {
         assert!(Chunk::decode(&v).is_err(), "block count");
     }
 
+    #[test]
+    fn packed_chunks_read_and_write_like_arrays() {
+        // Kinds from 2 to 300: 1, 2, 4, 8 bits, then a plain array.
+        for kinds in [2u16, 3, 4, 5, 16, 17, 200, 256, 300] {
+            let mut blocks = Box::new([AIR; VOLUME]);
+            for (i, b) in blocks.iter_mut().enumerate() {
+                *b = ((i * 7 + i / 1000) % usize::from(kinds)) as u16;
+            }
+            let dense = Chunk::from_blocks(blocks.clone());
+            let mut c = dense.clone();
+            c.pack();
+            assert_eq!(c, dense, "{kinds} kinds");
+            let want = match kinds {
+                2 => VOLUME / 8,
+                3..=4 => VOLUME / 4,
+                5..=16 => VOLUME / 2,
+                17..=256 => VOLUME,
+                _ => VOLUME * 2,
+            };
+            assert!(
+                (want..want + 600).contains(&c.heap_bytes()),
+                "{kinds} kinds: {} bytes",
+                c.heap_bytes()
+            );
+            assert_eq!(c.to_dense(), blocks);
+            assert!(c.as_dense().is_none() || kinds > 256);
+            assert_eq!(Chunk::decode(&c.encode()).unwrap(), dense);
+        }
+        // Writing new kinds widens the indices, then turns to an array past 256.
+        let mut c = Chunk::from_blocks({
+            let mut b = Box::new([1; VOLUME]);
+            b[5] = 2;
+            b
+        });
+        c.pack();
+        let mut d = c.to_dense();
+        for (n, k) in (3u16..400).enumerate() {
+            let p = LocalPos::from_index((n * 97) % VOLUME);
+            c.set(p, k);
+            d[p.index()] = k;
+            assert_eq!(c.get(p), k);
+        }
+        assert_eq!(c.to_dense(), d);
+        assert_eq!(c.heap_bytes(), VOLUME * 2, "an array past 256 kinds");
+        // Back to one kind: compact frees it.
+        let mut c = Chunk::from_blocks(Box::new([4; VOLUME]));
+        c.blocks_mut()[0] = 5;
+        c.pack();
+        c.set(LocalPos::from_index(0), 4);
+        assert_eq!(c.uniform(), Some(4));
+        c.compact();
+        assert_eq!(c.heap_bytes(), 0);
+    }
+
     proptest! {
+        /// Packing keeps every block, and setting blocks of a packed chunk matches the same
+        /// sets on an array.
+        #[test]
+        fn packing_keeps_the_blocks(
+            runs in proptest::collection::vec((0u16..40, 1usize..3000), 1..30),
+            sets in proptest::collection::vec((0usize..VOLUME, 0u16..60), 0..200),
+        ) {
+            let mut blocks = Box::new([AIR; VOLUME]);
+            let mut at = 0;
+            for &(id, len) in runs.iter().cycle() {
+                if at == VOLUME {
+                    break;
+                }
+                let end = (at + len).min(VOLUME);
+                blocks[at..end].fill(id);
+                at = end;
+            }
+            let mut c = Chunk::from_blocks(blocks.clone());
+            c.pack();
+            for &(i, id) in &sets {
+                c.set(LocalPos::from_index(i), id);
+                blocks[i] = id;
+            }
+            prop_assert!(c.to_dense() == blocks);
+        }
+
         /// Random chunks of a few blocks in runs: decode(encode(c)) == c, and the encoding is
         /// smaller than the raw 64 KiB whenever the runs are long.
         #[test]

@@ -28,13 +28,15 @@ pub const MAX_COLUMN_CHUNKS: usize = 512;
 /// Encodes a chunk (codec v2).
 pub fn encode(c: &Chunk, out: &mut Vec<u8>) {
     out.push(CHUNK_CODEC);
-    match c.as_dense() {
-        Some(blocks) => put_values(&blocks[..], out),
-        None => {
+    match (c.as_dense(), c.heap_bytes()) {
+        (Some(blocks), _) => put_values(&blocks[..], out),
+        (None, 0) => {
             let id = c.uniform().expect("a chunk without array is uniform");
             put(out, 1);
             put(out, u64::from(id));
         }
+        // Packed.
+        (None, _) => put_values(&c.to_dense()[..], out),
     }
 }
 
@@ -116,7 +118,10 @@ pub fn decode(r: &mut Reader, max_id: BlockId) -> anyhow::Result<Chunk> {
     }
     let mut blocks = Box::new([0 as BlockId; VOLUME]);
     read_runs(r, &palette, &mut blocks[..])?;
-    Ok(Chunk::from_blocks(blocks))
+    // Kept packed: what a client holds of its columns (`Chunk::pack`).
+    let mut c = Chunk::from_blocks(blocks);
+    c.pack();
+    Ok(c)
 }
 
 /// zstd at [`ZSTD_LEVEL`], one compressor per thread: creating a zstd context costs more than

@@ -235,6 +235,18 @@ impl Mirror {
         self.far.len()
     }
 
+    /// Heap bytes of the full columns' chunks, and the number of chunks that are not
+    /// uniform (statistics).
+    pub fn heap_bytes(&self) -> (usize, usize) {
+        self.columns
+            .values()
+            .flat_map(|c| c.chunks.iter())
+            .fold((0, 0), |(b, n), c| {
+                let h = c.heap_bytes();
+                (b + h, n + usize::from(h > 0))
+            })
+    }
+
     /// Memory of the far columns' cells, bytes (statistics).
     pub fn far_heap_bytes(&self) -> usize {
         self.far
@@ -437,12 +449,7 @@ pub fn columns_for_cell(p: BlockPos) -> Vec<(i32, i32)> {
 
 /// Local position of index `i` of a chunk (`x`, then `z`, then `y`).
 fn local_of(i: u16) -> LocalPos {
-    let (i, n) = (i32::from(i), CHUNK_SIZE);
-    LocalPos {
-        x: (i % n) as u8,
-        z: ((i / n) % n) as u8,
-        y: (i / (n * n)) as u8,
-    }
+    LocalPos::from_index(usize::from(i))
 }
 
 /// Applies a batch to a column of lower version; chunks above the column are added as air

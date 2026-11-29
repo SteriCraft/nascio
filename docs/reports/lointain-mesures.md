@@ -161,3 +161,30 @@ Lecture :
 - Le client tient chaque colonne complète ou lointaine. Une colonne lointaine se maille seule ; une colonne complète voisine d'une lointaine prend sa bordure dans les cellules de celle-ci.
 
 Le reste du §8.3 ne change pas (codec v2, tuiles, `WorldSky`, cache disque, éditions et prédiction).
+
+## Étape 2 : mémoire du client (2026-11-29)
+Mesures en forêt (58200, 38600), vue de 2 048 m, serveur neuf à chaque mesure (la mémoire résidente varie de plusieurs centaines de Mo selon l'ordre d'arrivée des colonnes et ce que l'allocateur garde : seules des mesures faites dans les mêmes conditions se comparent).
+
+D'où vient la mémoire du visualiseur connecté avant l'étape (1,75 Go) :
+
+| Part | Mo |
+|---|---|
+| Visualiseur au menu, sans monde (Bevy, wgpu, pilote ; les textures de blocs pèsent 0,3 Mo) | 710 |
+| Vue de 128 m (horizon, ciel, 49 colonnes) | 820 en tout |
+| Chunks décodés des colonnes complètes (10 159 chunks à 64 Kio ; mesuré par netbot) | 666 |
+| Cellules des colonnes lointaines | 39 |
+| Maillages remis à Bevy (sommets et indices ; surtout en mémoire vidéo) | 460 |
+
+Aucun chunk du monde ne compte plus de 15 sortes de blocs (5 en médiane, 11 au 9ᵉ décile). Le client garde donc ses chunks **emballés** : une palette et des indices de 1, 2, 4 ou 8 bits, lus bloc par bloc comme avant (`Chunk::pack`, appelé au décodage d'une colonne ; une édition élargit les indices si la palette grandit, et passe à un tableau au-delà de 256 sortes). Le serveur génère et encode toujours en tableau.
+
+| | Avant | Après |
+|---|---|---|
+| Chunks des colonnes complètes (netbot) | 666 Mo | 122 Mo |
+| netbot au pic | 707 Mo | 182 Mo |
+| Visualiseur, vue de 2 048 m (deux mesures chacun) | 1 759 et 1 746 Mo | 1 221 et 1 235 Mo |
+| Construction d'un chunk bordé pour le maillage (`padded_chunk`, 1 633 chunks) | 81 à 83 µs | 96 à 100 µs |
+
+Lecture :
+- **La mémoire du visualiseur baisse de 30 %** (−0,52 Go), celle du miroir de 82 %. Il reste 0,7 Go de socle (Bevy, wgpu, pilote), que le jeu ne contrôle guère, et les maillages.
+- La lecture d'un bloc emballé coûte un décalage et un masque : le chunk bordé se construit 15 à 20 µs plus lentement, environ 5 % du maillage d'un chunk. Si besoin, une lecture par rangées de 32 blocs regagnerait ce temps.
+- Ne garder décodées que les colonnes proches (piste de `roadmap.md`) ne gagnerait plus qu'une centaine de Mo, au prix d'un décodage à chaque remaillage : écarté pour l'instant.

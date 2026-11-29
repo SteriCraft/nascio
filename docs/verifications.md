@@ -17,5 +17,10 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Arrivée** : à la connexion, le sol autour du joueur puis tout le lointain apparaissent en quelques secondes, et les colonnes complètes s'affinent ensuite du plus proche au plus loin (13 s au budget de 1 Mio/s en forêt).
 - [ ] **Vol libre local** (`cargo run -p nascio-viewer --release -- out/m2/world-42 --fly`) : même image qu'avant l'étape (les chunks grossis sont produits sans remplissage, au résultat identique).
 
+## Mémoire du client (étape 2, 2026-11-29)
+- [ ] **Éditions variées dans un même chunk** : en mode dieu, poser à la suite une dizaine de sortes de blocs différentes (la barre en compte 10) dans un petit volume, en casser, en reposer. Attendu : chaque bloc s'affiche tel que posé, rien ne change ailleurs dans le chunk (les chunks sont maintenant gardés emballés, et une nouvelle sorte de bloc élargit leurs indices).
+- [ ] **Creuser et marcher** : creuser un puits de quelques chunks de profondeur et marcher dans les galeries. Attendu : collisions et affichage comme avant.
+- [ ] **Mémoire** : F3 n'affiche pas la mémoire ; avec le moniteur système, le client à 2 048 m en forêt doit tenir vers 1,2 Go (1,75 Go avant).
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.
