@@ -16,6 +16,12 @@
 //!
 //! Skirts hide the cracks between levels: on each side of the chunk, every coarse column whose
 //! surface cell reaches the side gets an outward face from its top down to 4 m below.
+//!
+//! The far ring travels in this form ([`CoarseChunk`], [`CoarseTint`]): the representative
+//! block of every cell and of the border's cells, and the water depth of every cell. The
+//! client expands it and meshes it with the same code, so a chunk meshed from what the server
+//! sent is exactly the chunk meshed from its blocks. A coarse cell's water depth is the
+//! deepest of its columns (0 on land).
 
 use crate::block::{AIR, BlockId, Blocks, Matter};
 use crate::chunk::{N, PaddedChunk};
@@ -47,30 +53,210 @@ pub fn mesh_chunk_detail(
     tint: &ChunkTint,
     detail: MeshDetail,
 ) -> ChunkMesh {
-    let cell = usize::from(detail.cell);
-    if cell <= 1 {
+    if detail.cell <= 1 {
         return mesh_chunk_with(p, blocks, tint, detail.foliage);
     }
-    let c = coarsen(p, blocks, cell);
-    let mut out = ChunkMesh::default();
-    let first = c.blocks[0];
-    if c.blocks.iter().all(|&b| b == first) {
-        return out;
+    CoarseChunk::from_padded(p, blocks, detail.cell)
+        .mesh(blocks, &CoarseTint::new(tint, detail.cell).tint())
+}
+
+/// Cell sizes of a coarse chunk, blocks.
+pub const COARSE_CELLS: [u8; 4] = [2, 4, 8, 16];
+
+/// A chunk resampled in cells of `cell` blocks: the representative block of each cell and of
+/// each cell of the one-block border, `side³` values (`side = 32 / cell + 2`), `x` fastest
+/// then `z` then `y`, the border first and last along each axis. Uniform when every value,
+/// border included, is the same (its mesh is then empty).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoarseChunk {
+    cell: u8,
+    cells: CoarseCells,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CoarseCells {
+    Uniform(BlockId),
+    Cells(Box<[BlockId]>),
+}
+
+impl CoarseChunk {
+    /// Values per side for cells of `cell` blocks, border included.
+    pub const fn side(cell: u8) -> usize {
+        N / cell as usize + 2
     }
-    SCRATCH.with(|s| {
-        mesh_into(
-            &mut out,
-            &mut s.borrow_mut(),
-            &c,
-            blocks,
-            tint,
-            FoliageMode::Opaque,
-            true,
-        );
-    });
-    skirts(&mut out, &c, blocks, tint, cell);
-    out.finish();
-    out
+
+    /// Values of a chunk with cells of `cell` blocks, border included.
+    pub const fn volume(cell: u8) -> usize {
+        let s = Self::side(cell);
+        s * s * s
+    }
+
+    /// The padded chunk resampled (see the module).
+    pub fn from_padded(p: &PaddedChunk, blocks: &Blocks, cell: u8) -> Self {
+        debug_assert!(COARSE_CELLS.contains(&cell));
+        let g = groups(usize::from(cell));
+        let mut cells = Vec::with_capacity(Self::volume(cell));
+        for &(y0, y1) in &g {
+            for &(z0, z1) in &g {
+                for &(x0, x1) in &g {
+                    cells.push(representative(p, blocks, [x0, y0, z0], [x1, y1, z1]));
+                }
+            }
+        }
+        Self::from_cells(cell, cells).expect("valid cell and volume")
+    }
+
+    /// A chunk whose values are all `id`.
+    pub fn uniform(cell: u8, id: BlockId) -> Self {
+        Self {
+            cell,
+            cells: CoarseCells::Uniform(id),
+        }
+    }
+
+    /// A chunk from its [`Self::volume`] values; `None` for a cell size outside
+    /// [`COARSE_CELLS`] or a wrong count.
+    pub fn from_cells(cell: u8, cells: Vec<BlockId>) -> Option<Self> {
+        if !COARSE_CELLS.contains(&cell) || cells.len() != Self::volume(cell) {
+            return None;
+        }
+        let first = cells[0];
+        let cells = if cells.iter().all(|&b| b == first) {
+            CoarseCells::Uniform(first)
+        } else {
+            CoarseCells::Cells(cells.into_boxed_slice())
+        };
+        Some(Self { cell, cells })
+    }
+
+    /// Size of the cells, blocks.
+    pub fn cell(&self) -> u8 {
+        self.cell
+    }
+
+    /// The single value of a uniform chunk.
+    pub fn as_uniform(&self) -> Option<BlockId> {
+        match self.cells {
+            CoarseCells::Uniform(id) => Some(id),
+            CoarseCells::Cells(_) => None,
+        }
+    }
+
+    /// The values of a chunk that is not uniform.
+    pub fn cells(&self) -> Option<&[BlockId]> {
+        match &self.cells {
+            CoarseCells::Uniform(_) => None,
+            CoarseCells::Cells(c) => Some(c),
+        }
+    }
+
+    /// Bytes on the heap.
+    pub fn heap_bytes(&self) -> usize {
+        self.cells().map_or(0, std::mem::size_of_val)
+    }
+
+    /// The padded chunk with every cell filled with its value ([`coarsen`]'s result).
+    pub fn expand(&self) -> PaddedChunk {
+        let cells = match &self.cells {
+            CoarseCells::Uniform(id) => return PaddedChunk::filled(*id),
+            CoarseCells::Cells(c) => c,
+        };
+        let mut out = PaddedChunk::filled(AIR);
+        let g = groups(usize::from(self.cell));
+        let mut k = 0;
+        for &(y0, y1) in &g {
+            for &(z0, z1) in &g {
+                for &(x0, x1) in &g {
+                    let b = cells[k];
+                    k += 1;
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            for x in x0..=x1 {
+                                out.set(x, y, z, b);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Its mesh: opaque foliage, no occlusion, skirts; `tint` as [`CoarseTint::tint`] gives it.
+    pub fn mesh(&self, blocks: &Blocks, tint: &ChunkTint) -> ChunkMesh {
+        let mut out = ChunkMesh::default();
+        if self.as_uniform().is_some() {
+            return out;
+        }
+        let c = self.expand();
+        SCRATCH.with(|s| {
+            mesh_into(
+                &mut out,
+                &mut s.borrow_mut(),
+                &c,
+                blocks,
+                tint,
+                FoliageMode::Opaque,
+                true,
+            );
+        });
+        skirts(&mut out, &c, blocks, tint, usize::from(self.cell));
+        out.finish();
+        out
+    }
+}
+
+/// Render data of a coarse chunk column: the grass tint of its corners, and the water depth
+/// of each cell (the deepest of its columns), `x` fastest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoarseTint {
+    pub cell: u8,
+    pub grass: Option<BlockId>,
+    /// Linear RGB at local `(0, 0)`, `(32, 0)`, `(0, 32)`, `(32, 32)`.
+    pub corners: [[f32; 3]; 4],
+    /// `(32 / cell)²` depths, blocks; 255: deep or unknown.
+    pub water_depth: Vec<u8>,
+}
+
+impl CoarseTint {
+    /// Cells per side.
+    pub const fn side(cell: u8) -> usize {
+        N / cell as usize
+    }
+
+    /// The tint of a column, in cells of `cell` blocks.
+    pub fn new(t: &ChunkTint, cell: u8) -> Self {
+        let (c, n) = (usize::from(cell), Self::side(cell));
+        let water_depth = (0..n * n)
+            .map(|k| {
+                let (i, j) = (k % n, k / n);
+                (0..c * c)
+                    .map(|q| t.water_depth[(i * c + q % c) + N * (j * c + q / c)])
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        Self {
+            cell,
+            grass: t.grass,
+            corners: t.corners,
+            water_depth,
+        }
+    }
+
+    /// The column's tint for meshing: every column takes its cell's depth.
+    pub fn tint(&self) -> ChunkTint {
+        let c = usize::from(self.cell);
+        let n = Self::side(self.cell);
+        ChunkTint {
+            grass: self.grass,
+            corners: self.corners,
+            water_depth: std::array::from_fn(|k| {
+                let (x, z) = (k % N, k / N);
+                self.water_depth[x / c + n * (z / c)]
+            }),
+        }
+    }
 }
 
 /// Ranges of one axis of the padded chunk: the border below, the cells, the border above.
@@ -83,25 +269,8 @@ fn groups(cell: usize) -> Vec<(i32, i32)> {
 
 /// The padded chunk resampled in cells of `cell` blocks (each cell filled with its
 /// representative block).
-pub fn coarsen(p: &PaddedChunk, blocks: &Blocks, cell: usize) -> PaddedChunk {
-    debug_assert!(cell.is_power_of_two() && cell <= N);
-    let mut out = PaddedChunk::filled(AIR);
-    let g = groups(cell);
-    for &(y0, y1) in &g {
-        for &(z0, z1) in &g {
-            for &(x0, x1) in &g {
-                let b = representative(p, blocks, [x0, y0, z0], [x1, y1, z1]);
-                for y in y0..=y1 {
-                    for z in z0..=z1 {
-                        for x in x0..=x1 {
-                            out.set(x, y, z, b);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
+pub fn coarsen(p: &PaddedChunk, blocks: &Blocks, cell: u8) -> PaddedChunk {
+    CoarseChunk::from_padded(p, blocks, cell).expand()
 }
 
 /// The block standing for the box `lo..=hi`.
@@ -392,5 +561,96 @@ mod tests {
         };
         let (two, four) = (q(2), q(4));
         assert!(two * 3 < full && four * 3 < two, "{full} {two} {four}");
+    }
+
+    #[test]
+    fn coarse_tint_keeps_the_deepest_column_of_each_cell() {
+        let mut t = ChunkTint::NONE;
+        t.grass = Some(3);
+        t.water_depth.fill(0);
+        // Cell (1, 0) of 4: one column 7 deep, one 2 deep; cell (0, 1) of 4: land.
+        t.water_depth[5 + N * 2] = 7;
+        t.water_depth[6] = 2;
+        t.water_depth[31 + N * 31] = 255;
+        let c = CoarseTint::new(&t, 4);
+        assert_eq!(c.water_depth.len(), 64);
+        assert_eq!(c.water_depth[1], 7);
+        assert_eq!(c.water_depth[8], 0);
+        assert_eq!(c.water_depth[63], 255);
+        let back = c.tint();
+        assert_eq!((back.grass, back.corners), (t.grass, t.corners));
+        for x in 4..8 {
+            for z in 0..4 {
+                assert_eq!(back.water_depth[x + N * z], 7);
+            }
+        }
+        assert_eq!(back.water_depth[N * 4], 0);
+        assert_eq!(CoarseTint::new(&t, 8).water_depth.len(), 16);
+    }
+
+    #[test]
+    fn a_lake_of_uneven_depth_is_one_coarse_surface() {
+        let b = Blocks::builtin();
+        let (stone, water) = (b.id("granite").unwrap(), b.id("water").unwrap());
+        // Water up to y = 11 over a flat bottom; the depths vary from column to column.
+        let p = padded(|_, y, _| match y {
+            ..4 => stone,
+            4..12 => water,
+            _ => AIR,
+        });
+        let mut tint = ChunkTint::NONE;
+        for (k, d) in tint.water_depth.iter_mut().enumerate() {
+            *d = (k % 7) as u8 + 1;
+        }
+        let d = MeshDetail {
+            foliage: FoliageMode::Opaque,
+            cell: 4,
+        };
+        let m = mesh_chunk_detail(&p, &b, &tint, d);
+        let w = m.water.unpack();
+        let tops = (0..w.quad_count())
+            .filter(|&q| w.normals[4 * q] == [0.0, 1.0, 0.0])
+            .count();
+        assert_eq!(tops, 1, "one depth per cell: the cells' tops merge");
+    }
+
+    #[test]
+    fn coarse_chunks_expand_to_their_cells() {
+        let b = Blocks::builtin();
+        let (stone, grass) = (b.id("granite").unwrap(), b.id("grass").unwrap());
+        let p = padded(|x, y, z| match y {
+            ..5 => stone,
+            5 if x < 16 => grass,
+            6 if z > 20 => stone,
+            _ => AIR,
+        });
+        for cell in COARSE_CELLS {
+            let c = CoarseChunk::from_padded(&p, &b, cell);
+            assert_eq!(c.cell(), cell);
+            let cells = c.cells().expect("not uniform");
+            assert_eq!(cells.len(), CoarseChunk::volume(cell));
+            assert_eq!(c.heap_bytes(), 2 * CoarseChunk::volume(cell));
+            let e = c.expand();
+            // Every block of a cell holds the cell's value; the first value is the border
+            // corner (-1, -1, -1).
+            assert_eq!(e.get(-1, -1, -1), cells[0]);
+            let s = CoarseChunk::side(cell);
+            let at = |x: usize, y: usize, z: usize| cells[x + s * (z + s * y)];
+            assert_eq!(e.get(0, 0, 0), at(1, 1, 1));
+            let last = 32 - i32::from(cell);
+            assert_eq!(e.get(31, 31, 31), at(s - 2, s - 2, s - 2));
+            assert_eq!(e.get(last, last, last), at(s - 2, s - 2, s - 2));
+            assert_eq!(e.get(32, 32, 32), at(s - 1, s - 1, s - 1));
+            assert_eq!(
+                CoarseChunk::from_cells(cell, cells.to_vec()).as_ref(),
+                Some(&c)
+            );
+        }
+        let rock = CoarseChunk::from_padded(&PaddedChunk::filled(stone), &b, 4);
+        assert_eq!(rock.as_uniform(), Some(stone));
+        assert_eq!(rock.heap_bytes(), 0);
+        assert!(rock.mesh(&b, &ChunkTint::NONE).is_empty());
+        assert!(CoarseChunk::from_cells(3, vec![0; 1000]).is_none());
+        assert!(CoarseChunk::from_cells(4, vec![0; 999]).is_none());
     }
 }

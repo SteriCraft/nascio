@@ -1,6 +1,7 @@
 //! Nascio network protocol (`docs/world-spec.md` §8).
 //!
-//! Pure data, no networking: the chunk codec v2 and column batches ([`chunk`]), framed
+//! Pure data, no networking: the chunk codec v2 and column batches ([`chunk`]), the far ring's
+//! coarse columns ([`far`]), framed
 //! control messages ([`messages`], [`frame`]), quantized entity states ([`entity`]), horizon
 //! tiles ([`horizon`]), the sky and far ground ([`sky`]), the player's commands and state
 //! ([`player`]) and the clock offset estimate of the client ([`clock`]). The transport (QUIC) lives in the server and the client.
@@ -9,6 +10,7 @@ pub mod chunk;
 pub mod clock;
 pub mod discovery;
 pub mod entity;
+pub mod far;
 pub mod frame;
 pub mod horizon;
 pub mod inventory;

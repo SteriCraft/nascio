@@ -28,20 +28,27 @@ pub const MAX_COLUMN_CHUNKS: usize = 512;
 /// Encodes a chunk (codec v2).
 pub fn encode(c: &Chunk, out: &mut Vec<u8>) {
     out.push(CHUNK_CODEC);
-    let Some(blocks) = c.as_dense() else {
-        let id = c.uniform().expect("a chunk without array is uniform");
-        put(out, 1);
-        put(out, u64::from(id));
-        return;
-    };
+    match c.as_dense() {
+        Some(blocks) => put_values(&blocks[..], out),
+        None => {
+            let id = c.uniform().expect("a chunk without array is uniform");
+            put(out, 1);
+            put(out, u64::from(id));
+        }
+    }
+}
+
+/// Palette (count, then the ids in first-use order), then — unless the palette has one entry
+/// — runs `(palette index, length − 1)`, all varints.
+pub(crate) fn put_values(values: &[BlockId], out: &mut Vec<u8>) {
     // Palette in first-use order; looked up only at run boundaries.
     let mut palette: Vec<BlockId> = Vec::new();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
     let mut last = (BlockId::MAX, 0usize);
-    for i in 1..=VOLUME {
-        if i == VOLUME || blocks[i] != blocks[start] {
-            let b = blocks[start];
+    for i in 1..=values.len() {
+        if i == values.len() || values[i] != values[start] {
+            let b = values[start];
             let k = if last.0 == b {
                 last.1
             } else {
@@ -68,28 +75,64 @@ pub fn encode(c: &Chunk, out: &mut Vec<u8>) {
     }
 }
 
+/// The palette of [`put_values`] for `volume` values; ids bounded by `max_id`.
+pub(crate) fn read_palette(
+    r: &mut Reader,
+    max_id: BlockId,
+    volume: usize,
+) -> anyhow::Result<Vec<BlockId>> {
+    let n = r.var_max(volume as u64)? as usize;
+    ensure!(n > 0, "empty palette");
+    (0..n)
+        .map(|_| Ok(r.var_max(u64::from(max_id))? as BlockId))
+        .collect()
+}
+
+/// The runs of [`put_values`] after a palette of more than one entry, into `out` (all of it).
+pub(crate) fn read_runs(
+    r: &mut Reader,
+    palette: &[BlockId],
+    out: &mut [BlockId],
+) -> anyhow::Result<()> {
+    let volume = out.len();
+    let mut at = 0;
+    while at < volume {
+        let k = r.var()? as usize;
+        let len = r.var_max(volume as u64 - 1)? as usize + 1;
+        let id = *palette.get(k).context("palette index out of range")?;
+        ensure!(at + len <= volume, "too many blocks");
+        out[at..at + len].fill(id);
+        at += len;
+    }
+    Ok(())
+}
+
 /// Decodes a chunk; `max_id` bounds the block ids (size of the session table).
 pub fn decode(r: &mut Reader, max_id: BlockId) -> anyhow::Result<Chunk> {
     ensure!(r.u8()? == CHUNK_CODEC, "unknown chunk codec");
-    let n = r.var_max(VOLUME as u64)? as usize;
-    ensure!(n > 0, "empty palette");
-    let palette: Vec<BlockId> = (0..n)
-        .map(|_| Ok(r.var_max(u64::from(max_id))? as BlockId))
-        .collect::<anyhow::Result<_>>()?;
-    if n == 1 {
+    let palette = read_palette(r, max_id, VOLUME)?;
+    if palette.len() == 1 {
         return Ok(Chunk::filled(palette[0]));
     }
     let mut blocks = Box::new([0 as BlockId; VOLUME]);
-    let mut at = 0;
-    while at < VOLUME {
-        let k = r.var()? as usize;
-        let len = r.var_max(VOLUME as u64 - 1)? as usize + 1;
-        let id = *palette.get(k).context("palette index out of range")?;
-        ensure!(at + len <= VOLUME, "too many blocks");
-        blocks[at..at + len].fill(id);
-        at += len;
-    }
+    read_runs(r, &palette, &mut blocks[..])?;
     Ok(Chunk::from_blocks(blocks))
+}
+
+/// zstd at [`ZSTD_LEVEL`], one compressor per thread: creating a zstd context costs more than
+/// a small column.
+pub(crate) fn compress_batch(raw: &[u8]) -> anyhow::Result<Vec<u8>> {
+    thread_local! {
+        static Z: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    Z.with(|z| {
+        let mut z = z.borrow_mut();
+        if z.is_none() {
+            *z = Some(zstd::bulk::Compressor::new(ZSTD_LEVEL)?);
+        }
+        Ok(z.as_mut().expect("compressor").compress(raw)?)
+    })
 }
 
 /// The chunks of one column, from `cy_min` up, as sent to the clients. Above them there is
@@ -144,18 +187,7 @@ impl Column {
             put(&mut raw, one.len() as u64);
             raw.extend_from_slice(&one);
         }
-        // One compressor per thread: creating a zstd context costs more than a small column.
-        thread_local! {
-            static Z: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> =
-                const { std::cell::RefCell::new(None) };
-        }
-        Z.with(|z| {
-            let mut z = z.borrow_mut();
-            if z.is_none() {
-                *z = Some(zstd::bulk::Compressor::new(ZSTD_LEVEL)?);
-            }
-            Ok(z.as_mut().expect("compressor").compress(&raw)?)
-        })
+        compress_batch(&raw)
     }
 
     /// Inverse of [`compress`](Self::compress); refuses malformed input, ids above `max_id`
