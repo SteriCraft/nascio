@@ -72,6 +72,8 @@ pub struct Options {
     pub server_id: Option<String>,
     pub open_registration: bool,
     pub spawn_xz: Option<[f64; 2]>,
+    /// Column caches and columns built ahead (start dialog), over the TOML file's.
+    pub cache: Option<nascio_server::config::CacheSettings>,
 }
 
 impl Options {
@@ -93,6 +95,9 @@ impl Options {
         }
         if let Some(p) = self.spawn_xz {
             cfg.spawn_xz = Some(p);
+        }
+        if let Some(c) = &self.cache {
+            c.apply(&mut cfg);
         }
         Ok(cfg)
     }
@@ -195,6 +200,7 @@ fn main() -> anyhow::Result<()> {
         server_id: cli.server_id.clone(),
         open_registration: cli.open_registration,
         spawn_xz,
+        cache: None,
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

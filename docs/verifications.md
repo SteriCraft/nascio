@@ -52,6 +52,7 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Redémarrage du serveur** : se connecter (cache du client coupé, `column_cache_mb = 0`), noter le temps de remplissage, arrêter et relancer le serveur, se reconnecter. Attendu : le remplissage est presque immédiat ; dans `stats`, « read from the disk » compte les colonnes et « columns built » reste à 0.
 - [ ] **Construction avant et après un redémarrage** : construire un mur, arrêter et relancer le serveur, revenir. Attendu : le mur est là, de près comme de loin.
 - [ ] **Démarrage d'un monde neuf** : la console écrit « spawn sites ready » après quelques minutes ; un joueur qui arrive ensuite voit son sol proche apparaître sans attente.
+- [ ] **Boîte de démarrage** : section « Caches et génération anticipée », grisée tant que « Régler ici » n'est pas coché ; cocher, changer une valeur (par exemple le disque à 0), démarrer : `stats` affiche « on disk none » ; au démarrage suivant, la boîte a gardé les valeurs.
 - [ ] **Vol rapide** (administrateur, `fly`) : traverser quelques kilomètres à pleine vitesse. Attendu : le sol devant arrive au moins aussi vite qu'avant ; « prefetched » augmente dans `stats`.
 
 ## Vérifications plus anciennes encore ouvertes

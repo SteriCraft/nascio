@@ -48,6 +48,10 @@ struct Form {
     server_id: String,
     open_registration: bool,
     spawn_xz: String,
+    /// The cache settings below replace the configuration file's (else: the file's, or the
+    /// defaults).
+    cache_custom: bool,
+    cache: nascio_server::config::CacheSettings,
 }
 
 fn random_seed() -> String {
@@ -85,6 +89,8 @@ impl Default for Form {
             server_id: String::new(),
             open_registration: false,
             spawn_xz: String::new(),
+            cache_custom: false,
+            cache: Default::default(),
         }
     }
 }
@@ -198,6 +204,7 @@ fn read_form(f: &Form) -> anyhow::Result<(PathBuf, Option<WorldConfig>, crate::O
         server_id: (!f.server_id.trim().is_empty()).then(|| f.server_id.trim().to_owned()),
         open_registration: f.open_registration,
         spawn_xz,
+        cache: f.cache_custom.then_some(f.cache),
     };
     Ok((dir, world_cfg, opts))
 }
@@ -444,12 +451,101 @@ fn form(ui: &mut egui::Ui, f: &mut Form) -> bool {
                     ui.end_row();
                 });
         });
+    ui.add_space(4.0);
+    cache_form(ui, &mut f.cache_custom, &mut f.cache);
     ui.add_space(10.0);
     ui.add(
         egui::Button::new(egui::RichText::new("Démarrer").size(18.0))
             .min_size(egui::vec2(160.0, 34.0)),
     )
     .clicked()
+}
+
+/// The column caches and the columns built ahead.
+fn cache_form(ui: &mut egui::Ui, custom: &mut bool, c: &mut nascio_server::config::CacheSettings) {
+    egui::CollapsingHeader::new("Caches et génération anticipée")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.checkbox(
+                custom,
+                "Régler ici (sinon : le fichier de configuration, ou les valeurs par défaut)",
+            );
+            ui.add_enabled_ui(*custom, |ui| {
+                egui::Grid::new("cache")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        let mb = |ui: &mut egui::Ui, label: &str, v: &mut u64, hint: &str| {
+                            ui.label(label).on_hover_text(hint);
+                            ui.add(
+                                egui::DragValue::new(v)
+                                    .range(0..=1_048_576)
+                                    .speed(16)
+                                    .suffix(" Mo"),
+                            )
+                            .on_hover_text(hint);
+                            ui.end_row();
+                        };
+                        mb(
+                            ui,
+                            "Mémoire par joueur",
+                            &mut c.cache_mb_per_player,
+                            "colonnes gardées en mémoire pour chaque joueur en ligne (une vue de 4 096 m pèse environ 20 Mo)",
+                        );
+                        mb(
+                            ui,
+                            "Mémoire minimale",
+                            &mut c.cache_mb,
+                            "taille du cache en mémoire, même sans joueur",
+                        );
+                        mb(
+                            ui,
+                            "Mémoire maximale",
+                            &mut c.cache_max_mb,
+                            "taille du cache en mémoire, quel que soit le nombre de joueurs",
+                        );
+                        mb(
+                            ui,
+                            "Disque",
+                            &mut c.disk_cache_mb,
+                            "colonnes gardées sur le disque, qui survivent aux redémarrages (0 : aucune)",
+                        );
+                        let hint = "colonnes construites au démarrage autour des sites d'apparition (0 : aucune)";
+                        ui.label("Autour des sites d'apparition").on_hover_text(hint);
+                        ui.add(
+                            egui::DragValue::new(&mut c.prefetch_spawn_m)
+                                .range(0..=4_160)
+                                .speed(32)
+                                .suffix(" m"),
+                        )
+                        .on_hover_text(hint);
+                        ui.end_row();
+                        let hint = "devant un joueur plus rapide que cela, les colonnes sont construites à l'avance (0 : jamais)";
+                        ui.label("Anticipation au-delà de").on_hover_text(hint);
+                        ui.add(
+                            egui::DragValue::new(&mut c.prefetch_speed)
+                                .range(0.0..=200.0)
+                                .speed(0.5)
+                                .suffix(" m/s"),
+                        )
+                        .on_hover_text(hint);
+                        ui.end_row();
+                        let hint = "là où le joueur sera dans ce temps";
+                        ui.label("Anticipation de").on_hover_text(hint);
+                        ui.add(
+                            egui::DragValue::new(&mut c.prefetch_ahead_s)
+                                .range(0.0..=60.0)
+                                .speed(0.5)
+                                .suffix(" s"),
+                        )
+                        .on_hover_text(hint);
+                        ui.end_row();
+                    });
+                if ui.button("Valeurs par défaut").clicked() {
+                    *c = Default::default();
+                }
+            });
+        });
 }
 
 fn scale_label(s: u32) -> &'static str {

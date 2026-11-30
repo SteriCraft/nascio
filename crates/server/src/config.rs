@@ -6,6 +6,52 @@ use nascio_physics::PlayerParams;
 use nascio_protocol::far::{FULL, Ring};
 use serde::{Deserialize, Serialize};
 
+/// The settings of the column caches and of the columns built ahead, as the start dialog
+/// edits them (the same fields of [`ServerConfig`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CacheSettings {
+    pub cache_mb: u64,
+    pub cache_mb_per_player: u64,
+    pub cache_max_mb: u64,
+    pub disk_cache_mb: u64,
+    pub prefetch_spawn_m: u32,
+    pub prefetch_speed: f64,
+    pub prefetch_ahead_s: f64,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self::of(&ServerConfig::default())
+    }
+}
+
+impl CacheSettings {
+    /// The settings of `cfg`.
+    pub fn of(cfg: &ServerConfig) -> Self {
+        Self {
+            cache_mb: cfg.cache_mb,
+            cache_mb_per_player: cfg.cache_mb_per_player,
+            cache_max_mb: cfg.cache_max_mb,
+            disk_cache_mb: cfg.disk_cache_mb,
+            prefetch_spawn_m: cfg.prefetch_spawn_m,
+            prefetch_speed: cfg.prefetch_speed,
+            prefetch_ahead_s: cfg.prefetch_ahead_s,
+        }
+    }
+
+    /// Writes them into `cfg`.
+    pub fn apply(&self, cfg: &mut ServerConfig) {
+        cfg.cache_mb = self.cache_mb;
+        cfg.cache_mb_per_player = self.cache_mb_per_player;
+        cfg.cache_max_mb = self.cache_max_mb;
+        cfg.disk_cache_mb = self.disk_cache_mb;
+        cfg.prefetch_spawn_m = self.prefetch_spawn_m;
+        cfg.prefetch_speed = self.prefetch_speed;
+        cfg.prefetch_ahead_s = self.prefetch_ahead_s;
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
@@ -281,6 +327,16 @@ mod tests {
             10
         );
         assert!(toml::from_str::<ServerConfig>("tick = 10").is_err());
+        // The cache settings go in and out whole.
+        let mut c = ServerConfig::default();
+        let s = CacheSettings {
+            disk_cache_mb: 1,
+            prefetch_ahead_s: 3.5,
+            ..CacheSettings::default()
+        };
+        s.apply(&mut c);
+        assert_eq!(CacheSettings::of(&c), s);
+        assert_eq!((c.disk_cache_mb, c.prefetch_ahead_s), (1, 3.5));
         let r = toml::from_str::<ServerConfig>(
             "[[rings]]\nuntil_m = 512\ncell = 1\n[[rings]]\nuntil_m = 1024\ncell = 8\n",
         )
