@@ -72,6 +72,7 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Demi-tour** en vol avec une vue de 2 048 m, ou un saut par `/tp` : ce qui manque devant arrive d'abord.
 - [ ] **Vol rapide** : aucun trou nouveau sur les côtés ni derrière (ils arrivent un peu après ceux de devant).
 
+- [ ] **Mode dieu gardé** : en vol en mode dieu, quitter puis se reconnecter. Attendu : toujours en mode dieu et en vol.
 - [ ] **Téléportation à 4 096 m** : après un `/tp` lointain, les chunks remplacent les tuiles d'horizon en quelques secondes (22 s avant le 2026-11-30).
 
 ## Vérifications plus anciennes encore ouvertes

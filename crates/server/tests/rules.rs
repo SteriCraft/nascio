@@ -24,6 +24,27 @@ struct Player {
     next: u32,
 }
 
+/// Connects again once the server let the former connection go ("already connected").
+async fn reconnect(server: &RunningServer, name: &str) -> Player {
+    let start = Instant::now();
+    loop {
+        match connect(server.addr, &server.cert_der, name, "test-secret").await {
+            Ok(c) => {
+                return Player {
+                    c,
+                    state: None,
+                    ack: None,
+                    next: 0,
+                };
+            }
+            Err(e) => {
+                assert!(start.elapsed() < Duration::from_secs(20), "{e:#}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+}
+
 impl Player {
     async fn new(server: &RunningServer, name: &str) -> Self {
         let c = connect(server.addr, &server.cert_der, name, "test-secret")
@@ -386,6 +407,25 @@ async fn edits_arrivals_and_flight() {
         (landed.pos[1] - ground[1]).abs() < 1.0 && landed.on_ground,
         "ground {ground:?}, landed {:?}",
         landed.pos
+    );
+
+    // God mode and flight come back with an administrator, not once the status is gone.
+    assert!(server.shared.fly("unlucky", true));
+    c.run(500, Input::default()).await;
+    assert_eq!(c.state.unwrap().mode, Mode::Fly);
+    c.c.close();
+    let mut c = reconnect(&server, "unlucky").await;
+    c.wait(|m| *m == ServerMsg::God(true)).await;
+    c.run(500, Input::default()).await;
+    assert_eq!(c.state.unwrap().mode, Mode::Fly, "flight kept");
+    server.shared.accounts.set_admin("unlucky", false).unwrap();
+    c.c.close();
+    let mut c = reconnect(&server, "unlucky").await;
+    c.run(1_000, Input::default()).await;
+    assert_eq!(
+        c.state.unwrap().mode,
+        Mode::Walk,
+        "no more an administrator"
     );
 
     let stats = server.stats.lock().unwrap().clone();

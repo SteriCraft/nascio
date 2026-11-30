@@ -47,6 +47,9 @@ pub struct Account {
     /// The survival mode inventory, by block name (an unknown name is dropped at login).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inventory: Vec<SavedStack>,
+    /// God mode and flight when the player left (an administrator gets them back).
+    #[serde(default, skip_serializing_if = "Modes::is_off")]
+    pub modes: Modes,
 }
 
 /// One slot of an inventory as stored.
@@ -181,6 +184,24 @@ pub enum Change {
     Spawn(String, AccountSpawn),
     /// The player's inventory.
     Inventory(String, Vec<SavedStack>),
+    /// God mode and flight.
+    Modes(String, Modes),
+}
+
+/// God mode and flight of an account, kept from one connection to the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Modes {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub god: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fly: bool,
+}
+
+impl Modes {
+    fn is_off(&self) -> bool {
+        !self.god && !self.fly
+    }
 }
 
 /// A name: 3 to 16 characters among ASCII letters, digits and `_`.
@@ -296,6 +317,14 @@ impl Accounts {
                         any = true;
                     }
                 }
+                Change::Modes(name, m) => {
+                    if let Some(a) = accounts.get_mut(name)
+                        && a.modes != *m
+                    {
+                        a.modes = *m;
+                        any = true;
+                    }
+                }
                 Change::Inventory(name, inv) => {
                     if let Some(a) = accounts.get_mut(name)
                         && a.inventory != *inv
@@ -320,6 +349,15 @@ impl Accounts {
     /// The last position of `name`, if it left alive.
     pub fn last(&self, name: &str) -> Option<[f64; 3]> {
         self.lock().get(name).and_then(|a| a.last)
+    }
+
+    /// God mode and flight kept for `name`; none for an account that is no longer an
+    /// administrator.
+    pub fn modes(&self, name: &str) -> Modes {
+        self.lock()
+            .get(name)
+            .filter(|a| a.admin)
+            .map_or(Modes::default(), |a| a.modes)
     }
 
     /// Creates an account (refused if the name is taken or invalid, or the secret too
@@ -351,6 +389,7 @@ impl Accounts {
                 spawn: None,
                 last: None,
                 inventory: Vec::new(),
+                modes: Modes::default(),
             },
         );
         drop(accounts);
@@ -403,6 +442,7 @@ impl Accounts {
                 spawn: None,
                 last: None,
                 inventory: Vec::new(),
+                modes: Modes::default(),
             },
         );
         drop(accounts);

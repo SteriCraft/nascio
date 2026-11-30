@@ -23,7 +23,7 @@ use nascio_voxel::DeltaStore;
 use rayon::prelude::*;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::accounts::{Change, save_inventory};
+use crate::accounts::{Change, Modes, save_inventory};
 use crate::columns::{ColumnCache, wrap_column};
 use crate::movement::{Body, FREE_RADIUS_M, Rules, Settle, reach, solid_top};
 use crate::replicate::{Entity, Grid, ReplConfig, Replicator};
@@ -53,6 +53,10 @@ pub struct PlayerLink {
     pub last: Option<[f64; 3]>,
     /// The inventory kept by its account.
     pub inventory: Inventory,
+    /// God mode and flight kept by its account (none if it is no longer an administrator).
+    pub modes: Modes,
+    /// An administrator at the login.
+    pub admin: bool,
     /// Address of the connection (abuse log).
     pub ip: std::net::IpAddr,
     /// Control messages to the player.
@@ -231,8 +235,9 @@ pub const MAX_REDRAWS: u32 = 8;
 
 /// What a player leaves to its account: its position (nothing when dead: it comes back at
 /// its point) and its inventory.
-fn kept_of(p: &Player, names: &[String]) -> [Change; 2] {
+fn kept_of(p: &Player, names: &[String]) -> [Change; 3] {
     [
+        Change::Modes(p.link.name.clone(), modes_of(p)),
         Change::Last(
             p.link.name.clone(),
             (!p.body.dead).then_some(p.body.state.pos),
@@ -253,8 +258,16 @@ fn tell(players: &BTreeMap<u32, Player>, by: Asker, e: CommandError) {
     }
 }
 
+/// God mode and flight of a player.
+fn modes_of(p: &Player) -> Modes {
+    Modes {
+        god: p.god,
+        fly: p.god && p.body.state.mode == Mode::Fly,
+    }
+}
+
 /// What a player left, kept by name until its account has it.
-type Departed = BTreeMap<String, (Option<[f64; 3]>, Inventory)>;
+type Departed = BTreeMap<String, (Option<[f64; 3]>, Inventory, Modes)>;
 
 /// In survival mode, whether the edit fits the inventory: a placed block must be in its slot, a
 /// destroyed one must be known (`was`: the block there, if its column is held).
@@ -377,14 +390,25 @@ impl Sim {
     ) {
         match input {
             Input::Join(link) => {
-                let (last, inventory) = departed
+                // God mode and flight: kept by an administrator's account (`link.modes`).
+                let (last, inventory, mut modes) = departed
                     .remove(&link.name)
-                    .unwrap_or_else(|| (link.last, link.inventory.clone()));
+                    .unwrap_or_else(|| (link.last, link.inventory.clone(), link.modes));
+                if !link.admin {
+                    modes = Modes::default();
+                }
                 let _ = link.out.send(ServerMsg::Inventory(inventory.clone()));
-                let body = match last {
+                let mut body = match last {
                     Some(pos) => Body::arriving(pos, Settle::Last),
                     None => Body::new(link.home.pos),
                 };
+                if modes.god {
+                    link.god.store(true, Ordering::Relaxed);
+                    let _ = link.out.send(ServerMsg::God(true));
+                    if modes.fly {
+                        body.set_mode(Mode::Fly);
+                    }
+                }
                 let pos = body.state.pos;
                 world.want_around(pos[0], pos[2], FREE_RADIUS_M + 1.0);
                 link.view.lock().unwrap_or_else(|e| e.into_inner()).pos = pos;
@@ -395,7 +419,7 @@ impl Sim {
                         home: link.home,
                         link,
                         edits: VecDeque::new(),
-                        god: false,
+                        god: modes.god,
                         inventory,
                         out_of_reach: 0,
                         repl: Replicator::default(),
@@ -407,7 +431,10 @@ impl Sim {
             Input::Leave(id) => {
                 if let Some(p) = players.remove(&id) {
                     let pos = (!p.body.dead).then_some(p.body.state.pos);
-                    departed.insert(p.link.name.clone(), (pos, p.inventory.clone()));
+                    departed.insert(
+                        p.link.name.clone(),
+                        (pos, p.inventory.clone(), modes_of(&p)),
+                    );
                     let _ = self.accounts.send(kept_of(&p, &self.block_names).to_vec());
                 }
             }

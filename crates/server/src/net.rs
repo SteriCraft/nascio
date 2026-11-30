@@ -449,6 +449,8 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
         home,
         last,
         inventory,
+        modes: shared.accounts.modes(&name),
+        admin: sh.admin,
         ip,
         out,
         subs: Mutex::new(BTreeMap::new()),
