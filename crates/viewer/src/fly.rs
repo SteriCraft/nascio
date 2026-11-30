@@ -1892,7 +1892,6 @@ pub fn place_camera(
 pub struct HudState {
     /// The debug panel is shown (F3).
     pub shown: bool,
-    pub teleport: (String, String),
     /// Camera position at the previous frame, and the measured speed (m/s, smoothed).
     pub last_pos: Option<WorldPos>,
     pub speed: f64,
@@ -1925,7 +1924,6 @@ impl Default for HudState {
     fn default() -> Self {
         Self {
             shown: false,
-            teleport: ("50000".into(), "50000".into()),
             last_pos: None,
             speed: 0.0,
         }
@@ -1935,8 +1933,8 @@ impl Default for HudState {
 #[allow(clippy::too_many_arguments)]
 pub fn hud(
     mut contexts: EguiContexts,
-    mut cam: ResMut<FlyCam>,
-    mut settings: ResMut<FlySettings>,
+    cam: Res<FlyCam>,
+    settings: Res<FlySettings>,
     mut hud: ResMut<HudState>,
     mut capture: ResMut<UiCapture>,
     streamer: Res<Streamer>,
@@ -1946,7 +1944,6 @@ pub fn hud(
     terrain: Option<Res<SharedTerrain>>,
     remote: Option<Res<Remote>>,
     info: Res<WorldInfo>,
-    sky: Res<crate::sky::SkyState>,
     climate: Option<Res<crate::sky::ClimateMaps>>,
     time: Res<Time<Real>>,
 ) -> Result {
@@ -1955,12 +1952,10 @@ pub fn hud(
     hud.measure(p, time.delta_secs_f64());
     let speed = hud.speed;
     let avg = stats.average();
-    // Ground under the camera: the local terrain, or the blocks the server sent.
+    // Ground height under the camera: the local terrain, or the blocks the server sent.
     let surface = match (&remote, &terrain) {
-        (Some(r), _) => r
-            .surface(p.x, p.z)
-            .map(|(y, b)| (f64::from(y + 1), r.blocks.def(b).name.clone())),
-        (None, Some(t)) => Some(local_surface(&t.0, p.x, p.z)),
+        (Some(r), _) => r.surface(p.x, p.z).map(|(y, _)| f64::from(y + 1)),
+        (None, Some(t)) => Some(t.0.height(p.x, p.z)),
         _ => None,
     };
     if ctx.input(|i| i.key_pressed(egui::Key::F3)) {
@@ -1974,19 +1969,18 @@ pub fn hud(
         .show(ctx, |ui| {
             ui.monospace(format!("x {:>9.1}  y {:>7.1}  z {:>9.1}", p.x, p.y, p.z));
             ui.monospace(format!(
-                "φ {:+7.2}°  λ {:6.2}°  s {:6.0} m",
+                "lat {:+7.2}°  lon {:6.2}°  seam {:6.0} m",
                 latitude(p.z).to_degrees(),
                 longitude(p.x).to_degrees(),
                 seam_distance(p.z)
             ));
             match &surface {
-                Some((h, block)) => {
+                Some(h) => {
                     ui.monospace(format!(
                         "ground {h:7.1} m   heading {:5.1}°",
                         cam.yaw.to_degrees()
                     ));
                     ui.monospace(format!("speed {speed:7.1} m/s"));
-                    ui.monospace(format!("ground block {block}"));
                 }
                 None => {
                     ui.monospace(format!(
@@ -2028,37 +2022,6 @@ pub fn hud(
                 ));
             }
             ui.separator();
-            ui.checkbox(&mut settings.night_floor, "night floor");
-            if let Some(p) = sky.sun {
-                ui.monospace(format!(
-                    "day {:6.2}  sun e {:+5.1}  e_vis {:+5.1} deg",
-                    sky.day,
-                    p.elevation.to_degrees(),
-                    p.visible_elevation.to_degrees()
-                ));
-            }
-            ui.monospace(format!(
-                "clouds {:3.0} %  moon {:3.0} % lit",
-                100.0 * sky.cloud,
-                100.0 * sky.moon_lit
-            ));
-            // Local flight only: the server refuses a jump (speed check).
-            ui.add_enabled_ui(terrain.is_some(), |ui| ui.horizontal(|ui| {
-                ui.label("x");
-                ui.add(egui::TextEdit::singleline(&mut hud.teleport.0).desired_width(60.0));
-                ui.label("z");
-                ui.add(egui::TextEdit::singleline(&mut hud.teleport.1).desired_width(60.0));
-                if ui.button("Teleport").clicked()
-                    && let (Ok(x), Ok(z)) = (
-                        hud.teleport.0.trim().parse::<f64>(),
-                        hud.teleport.1.trim().parse::<f64>(),
-                    )
-                    && let Some(t) = &terrain
-                {
-                    let ground = t.0.height(x, z).max(0.0);
-                    cam.pos = WorldPos::new(x, ground + 60.0, z);
-                }
-            }));
             ui.small(if remote.is_some() {
                 "ZQSD: walk · Z twice: run · Space: jump · Shift: crouch · Left click: break · right click: place · wheel: slot · G: god mode (administrators) · Space twice: fly (god mode) · F3: this panel · Esc: menu".to_owned()
             } else {
@@ -2069,7 +2032,7 @@ pub fn hud(
             });
         });
     hud.shown = shown;
-    let ground = surface.as_ref().map_or(0.0, |s| s.0.max(0.0));
+    let ground = surface.map_or(0.0, |s| s.max(0.0));
     let under = match (&remote, &terrain) {
         (Some(r), _) => remote_underground(r, p),
         (None, Some(t)) => underground(&t.0, &info, climate.as_deref(), p),
@@ -2117,21 +2080,6 @@ pub fn apply_window(
 fn hhmm(frac: f64) -> String {
     let minutes = (frac.rem_euclid(1.0) * 1_440.0).floor() as u32 % 1_440;
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
-}
-
-/// Ground height under `(x, z)` and its top block, from the local terrain.
-fn local_surface(t: &Terrain, x: f64, z: f64) -> (f64, String) {
-    let top = t.height(x, z).floor() as i32;
-    let slope = (t.height(x + 2.0, z) - t.height(x - 2.0, z))
-        .hypot(t.height(x, z + 2.0) - t.height(x, z - 2.0))
-        / 4.0;
-    let block = t.top_block(
-        nascio_core::torus::wrap(x.floor() as i32),
-        nascio_core::torus::wrap(z.floor() as i32),
-        top,
-        slope,
-    );
-    (t.height(x, z), t.blocks().def(block).name.clone())
 }
 
 /// Below the ground, connected: depth under the highest solid block and the block at the

@@ -118,8 +118,6 @@ pub fn aurora_phases(seconds: f64) -> [f32; 2] {
 /// The instant and the sky at the camera, once per frame.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct SkyState {
-    /// Continuous day of the year.
-    pub day: f64,
     /// Sun hour angle at the camera, rad.
     pub hour_angle: f64,
     /// Declination δ(N), rad (before the seam weight).
@@ -441,7 +439,6 @@ pub fn update_sky_state(
         .clamp(-1.0, 1.0)
         .acos();
     *sky = SkyState {
-        day,
         hour_angle: h,
         declination: nascio_core::astro::declination(day),
         sun: Some(sun),
