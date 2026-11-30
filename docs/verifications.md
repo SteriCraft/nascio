@@ -43,7 +43,10 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Taille** : `client-cache/g…/columns-…/` pèse une douzaine de Mo à 2 048 m, une vingtaine à 4 096 m ; `column_cache_mb = 0` dans `client-settings.toml` coupe le cache.
 
 ## Écran de chargement (2026-11-30)
-- [ ] **Jusqu'au lointain** : le voile reste jusqu'à ce que la distance de vue soit remplie et que l'horizon ait son relief (14 s environ à 2 048 m, cache du client vide), pas seulement les chunks proches ; pendant ce temps, ni les touches ni la souris ne déplacent le joueur ou la caméra, et rien ne se pose ni ne se casse ; Échap reste possible.
+- [x] **Blocage pendant le chargement** (vu par l'auteur le 2026-11-30) : ni les touches ni la souris ne déplacent le joueur ou la caméra.
+- [ ] **Fin du voile à 512 m** (changé le 2026-11-30 à la demande de l'auteur) : le voile part dès que les colonnes à moins de 512 m sont affichées (toutes, avec une vue plus courte) ; le lointain et l'horizon continuent d'arriver ensuite.
+- [ ] **Saisie au clavier** : dans Paramètres, taper 2048 dans la case de « Distance de vue » donne bien 2 048 (la valeur s'applique à la validation ; avant, la frappe donnait 1 920).
+- [ ] **Commandes du chat** : `/help` liste les commandes (`/help` seule pour un joueur ; avec `/teleport (tp) …` pour un administrateur) ; `/tp <x> <z>` téléporte comme `/teleport` ; `tp <nom> <x> <z>` marche dans la console du serveur.
 - [ ] **Première connexion** (cache de colonnes vide, ou `column_cache_mb = 0`) : un voile gris transparent couvre le monde, avec « Chargement » au centre et une icône qui tourne, jusqu'à ce que toutes les colonnes à portée et l'horizon soient là (une douzaine de secondes en forêt à 2 048 m) ; il disparaît d'un coup, sans revenir quand on se déplace ensuite.
 - [ ] **Seconde connexion** au même endroit : le voile ne reste qu'un instant.
 - [ ] **Échap pendant le chargement** : le menu de pause remplace le texte (le voile du menu reste) ; en reprenant, le voile de chargement revient s'il n'est pas fini.

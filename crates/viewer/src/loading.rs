@@ -1,13 +1,12 @@
-//! The first load of a game (connected or local flight): until every column in view is
-//! meshed and the horizon is built, a grey veil covers the world, with "Chargement" and a
-//! spinner in the middle of the screen. It shows once per entry in the game, not when the
+//! The first load of a game (connected or local flight): until the columns within 512 m
+//! (`fly::NEAR_LOADED_M`; all of them with a shorter view) are meshed, a grey veil covers
+//! the world, with "Chargement" and a spinner in the middle of the screen. It shows once per entry in the game, not when the
 //! player moves on later.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
 use crate::fly::Streamer;
-use crate::horizon::HorizonStats;
 
 /// Frames everything must stay loaded before the veil goes (a column count that touches 0
 /// for one frame is not the end of the load).
@@ -31,19 +30,15 @@ pub fn reset_loading(mut loading: ResMut<Loading>) {
     *loading = Loading::default();
 }
 
-/// Follows the load: the columns in view meshed, the horizon built (the bench's test).
-pub fn track_loading(
-    mut loading: ResMut<Loading>,
-    streamer: Res<Streamer>,
-    horizon: Res<HorizonStats>,
-    time: Res<Time<Real>>,
-) {
+/// Follows the load: the columns within 512 m meshed (the far view and the horizon go on
+/// arriving behind the veil's end).
+pub fn track_loading(mut loading: ResMut<Loading>, streamer: Res<Streamer>, time: Res<Time<Real>>) {
     let l = &mut *loading;
     if l.done {
         return;
     }
     l.waited += time.delta_secs_f64();
-    let loaded = streamer.ready_columns > 0 && streamer.missing == 0 && horizon.pending == 0;
+    let loaded = streamer.ready_columns > 0 && streamer.missing_near == 0;
     l.settled = if loaded { l.settled + 1 } else { 0 };
     if l.settled >= SETTLE_FRAMES || l.waited >= MAX_WAIT_S {
         info!("first load done in {:.1} s", l.waited);

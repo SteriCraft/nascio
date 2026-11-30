@@ -40,11 +40,11 @@ pub mod varint;
 /// (`ServerHello.rings`); a send number (varint) after the kind of a column or far column
 /// stream. v20: columns kept by the client's disk cache (`ServerHello.column_cache`,
 /// `ClientMsg::Have`, `ServerMsg::Kept`); a column's version is the last edit of its 3 × 3
-/// columns.
+/// columns. v21: the commands a player may write in the chat (`Chat::Commands`, `/help`).
 ///
 /// [`ClientMsg::Tiles`]: messages::ClientMsg::Tiles
 /// [`ClientMsg::Sky`]: messages::ClientMsg::Sky
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// First byte of a unidirectional stream from the server: what follows. A column or a far
 /// column is then preceded by its send number (varint), growing over the connection: the

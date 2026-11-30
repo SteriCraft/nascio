@@ -196,6 +196,9 @@ fn fixed(ui: &mut egui::Ui) -> egui::Ui {
 }
 
 /// The widgets of the "Paramètres" window, in two columns. True if something changed.
+///
+/// A value typed in a slider's box applies once entered (`update_while_editing(false)`): applied
+/// at each key, it was snapped to the step at once ("204" became 192, then "2048" 1 920).
 pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
     let mut changed = false;
     ui.spacing_mut().slider_width = 110.0;
@@ -210,7 +213,8 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                     .add(
                         egui::Slider::new(&mut saved.view_distance_m, VIEW_MIN..=VIEW_MAX)
                             .suffix(" m")
-                            .step_by(32.0),
+                            .step_by(32.0)
+                        .update_while_editing(false),
                     )
                     .changed();
                 ui.end_row();
@@ -235,7 +239,8 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                             crate::player::FOV_MIN_DEG..=crate::player::FOV_MAX_DEG,
                         )
                         .suffix("°")
-                        .step_by(1.0),
+                        .step_by(1.0)
+                        .update_while_editing(false),
                     )
                     .on_hover_text("Vertical ; 1,3 fois plus large en course et en vol")
                     .changed();
@@ -267,7 +272,8 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                             crate::fly::SHADOW_MIN..=crate::fly::SHADOW_MAX,
                         )
                         .suffix(" m")
-                        .step_by(CHUNK_SIZE as f64),
+                        .step_by(CHUNK_SIZE as f64)
+                        .update_while_editing(false),
                     )
                     .on_hover_text("Au-delà, rien ne projette ni ne reçoit d'ombre (plus rapide)")
                     .changed();
@@ -301,7 +307,8 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                             TRANSPARENCY_MIN..=TRANSPARENCY_MAX,
                         )
                         .suffix(" m")
-                        .step_by(CHUNK_SIZE as f64),
+                        .step_by(CHUNK_SIZE as f64)
+                        .update_while_editing(false),
                     )
                     .changed();
                 ui.end_row();
@@ -313,7 +320,8 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                             &mut saved.star_mag_limit,
                             crate::stars::SLIDER_BRIGHTEST..=crate::stars::FAINTEST,
                         )
-                        .step_by(0.1),
+                        .step_by(0.1)
+                        .update_while_editing(false),
                     )
                     .changed();
                 ui.end_row();

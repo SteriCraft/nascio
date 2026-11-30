@@ -248,6 +248,9 @@ pub enum Chat {
     Teleported { name: String, at: [i32; 3] },
     /// A command of this player (`/…` line) was refused.
     Command(CommandError),
+    /// The commands this player may write in the chat (answer to `/help`): each as written,
+    /// its aliases in parentheses after its name, then its arguments.
+    Commands(Vec<String>),
 }
 
 /// Why a command written in the chat was refused.

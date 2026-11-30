@@ -258,11 +258,24 @@ impl Shared {
     }
 }
 
-/// Runs a command written in the chat by player `id` (`name`), the `/` removed.
-fn chat_command(shared: &Shared, id: u32, name: &str, line: &str) -> Result<(), CommandError> {
+/// Runs a command written in the chat by player `id` (`name`), the `/` removed; some answer
+/// with a chat line for the player alone.
+fn chat_command(
+    shared: &Shared,
+    id: u32,
+    name: &str,
+    line: &str,
+) -> Result<Option<Chat>, CommandError> {
     let words: Vec<&str> = line.split_whitespace().collect();
     match words.first().copied() {
-        Some("teleport") => {
+        Some("help") => {
+            let mut commands = vec!["help".to_owned()];
+            if shared.accounts.is_admin(name) {
+                commands.push(TELEPORT_HELP.to_owned());
+            }
+            Ok(Some(Chat::Commands(commands)))
+        }
+        Some("teleport" | "tp") => {
             if !shared.accounts.is_admin(name) {
                 return Err(CommandError::NotAdmin);
             }
@@ -270,7 +283,7 @@ fn chat_command(shared: &Shared, id: u32, name: &str, line: &str) -> Result<(), 
                 .ok_or_else(|| CommandError::Usage(TELEPORT_USAGE.to_owned()))?;
             let who = who.unwrap_or(name);
             if shared.teleport(who, x, z, y, Asker::Player(id)) {
-                Ok(())
+                Ok(None)
             } else {
                 Err(CommandError::NotOnline(who.to_owned()))
             }
@@ -282,6 +295,8 @@ fn chat_command(shared: &Shared, id: u32, name: &str, line: &str) -> Result<(), 
 
 /// How to write the teleportation in the chat.
 const TELEPORT_USAGE: &str = "teleport [name] <x> <z> [y]";
+/// `/teleport` in the list of `/help`, with its alias.
+const TELEPORT_HELP: &str = "teleport (tp) [name] <x> <z> [y]";
 
 /// A chat line as sent: control characters removed, spaces trimmed, at most
 /// [`MAX_CHAT_CHARS`] characters.
@@ -678,11 +693,20 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
                     // A command: never broadcast; refusals are told to the player only.
                     if let Some(line) = text.strip_prefix('/') {
                         crate::say!("{name} runs /{line}");
-                        if let Err(e) = chat_command(&shared, id, &name, line) {
-                            if e == CommandError::NotAdmin {
-                                abuse("command", "command of a player who is not an administrator");
+                        match chat_command(&shared, id, &name, line) {
+                            Ok(Some(answer)) => {
+                                let _ = link.out.send(ServerMsg::Chat(answer));
                             }
-                            let _ = link.out.send(ServerMsg::Chat(Chat::Command(e)));
+                            Ok(None) => {}
+                            Err(e) => {
+                                if e == CommandError::NotAdmin {
+                                    abuse(
+                                        "command",
+                                        "command of a player who is not an administrator",
+                                    );
+                                }
+                                let _ = link.out.send(ServerMsg::Chat(Chat::Command(e)));
+                            }
                         }
                         continue;
                     }

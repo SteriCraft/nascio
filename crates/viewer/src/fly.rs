@@ -101,6 +101,10 @@ pub struct FlySettings {
     pub region_from_m: f32,
 }
 
+/// The loading veil goes once the columns within this distance are shown (all of them with a
+/// shorter view), m (author's decision, 2026-11-30).
+pub const NEAR_LOADED_M: f32 = 512.0;
+
 /// Range of the shadow distance, m (the default is the largest; at most 1 024 m: author's
 /// decision, 2026-11-30).
 pub const SHADOW_MIN: f32 = 128.0;
@@ -425,6 +429,8 @@ pub struct Streamer {
     pub version: u64,
     /// Desired columns not ready yet (0 when everything in range is meshed).
     pub missing: usize,
+    /// The same within [`NEAR_LOADED_M`] of the camera (the end of the loading veil).
+    pub missing_near: usize,
     pub quads: usize,
     pub ready_columns: usize,
     requests: u64,
@@ -480,6 +486,7 @@ impl Streamer {
             center: (i32::MIN, i32::MIN),
             version: 0,
             missing: usize::MAX,
+            missing_near: usize::MAX,
             quads: 0,
             ready_columns: 0,
             requests: 0,
@@ -1352,18 +1359,25 @@ pub fn stream_chunks(
     // mesh in a fraction of a millisecond (a 4 096 m view holds 50 000 columns).
     let max_in_flight = workers.threads * MESH_JOBS_PER_WORKER;
     let mut missing = 0;
+    let mut missing_near = 0;
+    let near = (NEAR_LOADED_M / CHUNK_SIZE as f32).ceil() as i32;
     let mut ready = 0;
     for i in 0..s.offsets.len() {
         let (dx, dz) = s.offsets[i];
+        let is_near = dx * dx + dz * dz <= near * near;
         let key = (
             (center.0 + dx).rem_euclid(CHUNKS_PER_AXIS),
             (center.1 + dz).rem_euclid(CHUNKS_PER_AXIS),
         );
         match s.slots.get(&key) {
             Some(Slot::Ready { .. }) => ready += 1,
-            Some(Slot::Pending(_)) => missing += 1,
+            Some(Slot::Pending(_)) => {
+                missing += 1;
+                missing_near += usize::from(is_near);
+            }
             None => {
                 missing += 1;
+                missing_near += usize::from(is_near);
                 if remote.as_ref().is_some_and(|r| !r.can_mesh(key)) {
                     continue;
                 }
@@ -1390,6 +1404,7 @@ pub fn stream_chunks(
         }
     }
     s.missing = missing;
+    s.missing_near = missing_near;
     s.ready_columns = ready;
 }
 

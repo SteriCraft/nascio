@@ -257,6 +257,24 @@ async fn edits_arrivals_and_flight() {
         .wait(|m| matches!(m, ServerMsg::Chat(Chat::Command(_))))
         .await;
     assert_eq!(m, ServerMsg::Chat(Chat::Command(CommandError::NotAdmin)));
+    // /help lists what each may write.
+    a.c.send(ClientMsg::Chat {
+        text: "/help".into(),
+    });
+    let m = a
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Commands(_))))
+        .await;
+    assert_eq!(m, ServerMsg::Chat(Chat::Commands(vec!["help".into()])));
+    c.c.send(ClientMsg::Chat {
+        text: "/help".into(),
+    });
+    let m = c
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Commands(_))))
+        .await;
+    assert!(
+        matches!(&m, ServerMsg::Chat(Chat::Commands(l)) if l.len() == 2 && l[1].starts_with("teleport (tp)")),
+        "{m:?}"
+    );
     c.c.send(ClientMsg::Chat {
         text: "/teleport 1".into(),
     });
@@ -267,8 +285,9 @@ async fn edits_arrivals_and_flight() {
         m,
         ServerMsg::Chat(Chat::Command(CommandError::Usage(_)))
     ));
+    // The short name.
     c.c.send(ClientMsg::Chat {
-        text: "/teleport 300 400".into(),
+        text: "/tp 300 400".into(),
     });
     let ServerMsg::Teleported { pos } = c.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await
     else {

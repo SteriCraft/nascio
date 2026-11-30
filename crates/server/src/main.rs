@@ -501,7 +501,13 @@ const COMMANDS: &[(&str, &str, &str, &str)] = &[
         "teleport",
         "<name> <x> <z> [y]",
         "teleports a player online",
-        "x and z in metres (wrapped on the torus). Without y, the player lands on the highest block that is not air (a tree, the surface of the water), once the columns there are generated; then, as at a respawn, at the nearest free place within 10 m. Players keep their mode. Administrators may write /teleport [name] <x> <z> [y] in the chat.",
+        "x and z in metres (wrapped on the torus). Without y, the player lands on the highest block that is not air (a tree, the surface of the water), once the columns there are generated; then, as at a respawn, at the nearest free place within 10 m. Players keep their mode. Administrators may write /teleport [name] <x> <z> [y] (or /tp) in the chat, where /help lists the commands a player may write.",
+    ),
+    (
+        "tp",
+        "<name> <x> <z> [y]",
+        "the same as teleport",
+        "A shorter name of teleport, in the console and in the chat (/tp).",
     ),
     (
         "time",
@@ -670,7 +676,7 @@ fn command(server: &RunningServer, line: &str) -> bool {
             }
             _ => say!("god <name> on|off"),
         },
-        Some("teleport") => {
+        Some("teleport" | "tp") => {
             let args: Vec<&str> = words.collect();
             match nascio_server::teleport::parse(&args) {
                 Some((Some(name), x, z, y)) => {

@@ -99,6 +99,16 @@ fn wording(line: Chat) -> (String, egui::Color32) {
             event,
         ),
         Chat::Command(e) => (refusal(e), admin),
+        Chat::Commands(list) => (
+            format!(
+                "Commandes : {}",
+                list.iter()
+                    .map(|c| format!("/{c}"))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            ),
+            admin,
+        ),
     }
 }
 
