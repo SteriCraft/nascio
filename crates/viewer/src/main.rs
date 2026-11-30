@@ -20,6 +20,7 @@ mod fly;
 mod generating;
 mod god;
 mod horizon;
+mod loading;
 mod menu;
 mod pause;
 mod perf;
@@ -402,6 +403,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         ..default()
     })
     .init_resource::<horizon::HorizonStats>()
+    .init_resource::<loading::Loading>()
     .add_systems(Startup, (setup, sky::setup_sky).chain())
     .add_systems(
         EguiPrimaryContextPass,
@@ -411,6 +413,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             (
                 god::god_ui,
                 fly::hud,
+                loading::loading_ui,
                 chat::chat_ui,
                 player::life_ui,
                 pause::pause_ui,
@@ -433,6 +436,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 remote::ask_view_radius,
                 fly::stream_chunks,
                 horizon::update_horizon,
+                loading::track_loading,
                 fly::column_visibility,
                 fly::place_camera,
                 player::field_of_view,
@@ -457,7 +461,10 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             .run_if(resource_added::<remote::Remote>)
             .before(pause::pause_input),
     )
-    .add_systems(OnEnter(Mode::Fly), fly::reset_visibility)
+    .add_systems(
+        OnEnter(Mode::Fly),
+        (fly::reset_visibility, loading::reset_loading),
+    )
     .add_systems(Last, leave_on_exit.after(bevy::window::ExitSystems))
     .add_systems(
         OnEnter(Mode::Menu),
