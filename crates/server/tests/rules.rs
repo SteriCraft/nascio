@@ -142,6 +142,8 @@ async fn edits_arrivals_and_flight() {
         spawn_xz: Some([0.0, 0.0]),
         open_registration: true,
         secret_login: SecretLogin::All,
+        // The commands follow each other faster than a player writes.
+        chat_burst: 50.0,
         ..ServerConfig::default()
     };
     let server = RunningServer::start(&world, cfg, &dir).unwrap();
@@ -272,9 +274,40 @@ async fn edits_arrivals_and_flight() {
         .wait(|m| matches!(m, ServerMsg::Chat(Chat::Commands(_))))
         .await;
     assert!(
-        matches!(&m, ServerMsg::Chat(Chat::Commands(l)) if l.len() == 2 && l[1].starts_with("teleport (tp)")),
+        matches!(&m, ServerMsg::Chat(Chat::Commands(l)) if l.len() == 3 && l[1] == "god [on|off]" && l[2].starts_with("teleport (tp)")),
         "{m:?}"
     );
+    // /god: refused to a player; toggles, or sets, god mode for an administrator.
+    a.c.send(ClientMsg::Chat {
+        text: "/god".into(),
+    });
+    let m = a
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Command(_))))
+        .await;
+    assert_eq!(m, ServerMsg::Chat(Chat::Command(CommandError::NotAdmin)));
+    // God mode is on here (the console's flight turned it on).
+    for (text, on) in [
+        ("/god off", false),
+        ("/god", true),
+        ("/god", false),
+        ("/god on", true),
+        ("/god on", true),
+        ("/god off", false),
+        ("/god on", true),
+    ] {
+        c.c.send(ClientMsg::Chat { text: text.into() });
+        c.wait(move |m| *m == ServerMsg::God(on)).await;
+    }
+    c.c.send(ClientMsg::Chat {
+        text: "/god maybe".into(),
+    });
+    let m = c
+        .wait(|m| matches!(m, ServerMsg::Chat(Chat::Command(_))))
+        .await;
+    assert!(matches!(
+        m,
+        ServerMsg::Chat(Chat::Command(CommandError::Usage(_)))
+    ));
     c.c.send(ClientMsg::Chat {
         text: "/teleport 1".into(),
     });

@@ -70,6 +70,8 @@ pub struct PlayerLink {
     /// it receives.
     pub announced: AtomicBool,
     pub keeps: AtomicBool,
+    /// God mode, as the simulation last set it (`/god` without argument toggles it).
+    pub god: AtomicBool,
     /// Position from the simulation; heading and pitch from the newest commands.
     pub view: Mutex<View>,
     /// Datagrams (state, entities), handed to the connection by a network task: the
@@ -458,6 +460,7 @@ impl Sim {
                     }
                     ClientMsg::God(on) => {
                         p.god = on;
+                        p.link.god.store(on, Ordering::Relaxed);
                         if !on {
                             p.body.set_mode(Mode::Walk);
                         }

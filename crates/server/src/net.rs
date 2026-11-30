@@ -258,22 +258,39 @@ impl Shared {
     }
 }
 
-/// Runs a command written in the chat by player `id` (`name`), the `/` removed; some answer
-/// with a chat line for the player alone.
+/// Runs a command written in the chat by the player of `link` (`name`), the `/` removed;
+/// some answer with a chat line for the player alone.
 fn chat_command(
     shared: &Shared,
-    id: u32,
+    link: &PlayerLink,
     name: &str,
     line: &str,
 ) -> Result<Option<Chat>, CommandError> {
+    let id = link.id;
     let words: Vec<&str> = line.split_whitespace().collect();
     match words.first().copied() {
         Some("help") => {
             let mut commands = vec!["help".to_owned()];
             if shared.accounts.is_admin(name) {
+                commands.push(GOD_HELP.to_owned());
                 commands.push(TELEPORT_HELP.to_owned());
             }
             Ok(Some(Chat::Commands(commands)))
+        }
+        Some("god") => {
+            // The administrator status is read at each request (`admin <name> on` in the
+            // console counts at once).
+            if !shared.accounts.is_admin(name) {
+                return Err(CommandError::NotAdmin);
+            }
+            let on = match words[1..] {
+                [] => !link.god.load(Ordering::Relaxed),
+                ["on"] => true,
+                ["off"] => false,
+                _ => return Err(CommandError::Usage(GOD_HELP.to_owned())),
+            };
+            shared.input(Input::Msg(id, ClientMsg::God(on)));
+            Ok(None)
         }
         Some("teleport" | "tp") => {
             if !shared.accounts.is_admin(name) {
@@ -295,6 +312,8 @@ fn chat_command(
 
 /// How to write the teleportation in the chat.
 const TELEPORT_USAGE: &str = "teleport [name] <x> <z> [y]";
+/// How to write god mode in the chat (and its line in `/help`): no argument toggles it.
+const GOD_HELP: &str = "god [on|off]";
 /// `/teleport` in the list of `/help`, with its alias.
 const TELEPORT_HELP: &str = "teleport (tp) [name] <x> <z> [y]";
 
@@ -436,6 +455,7 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
         kept: Mutex::new(Vec::new()),
         announced: AtomicBool::new(false),
         keeps: AtomicBool::new(false),
+        god: AtomicBool::new(false),
         view: Mutex::new(View {
             pos: sh.spawn,
             ..View::default()
@@ -693,7 +713,7 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
                     // A command: never broadcast; refusals are told to the player only.
                     if let Some(line) = text.strip_prefix('/') {
                         crate::say!("{name} runs /{line}");
-                        match chat_command(&shared, id, &name, line) {
+                        match chat_command(&shared, &link, &name, line) {
                             Ok(Some(answer)) => {
                                 let _ = link.out.send(ServerMsg::Chat(answer));
                             }

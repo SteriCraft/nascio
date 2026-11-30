@@ -62,8 +62,6 @@ pub struct Remote {
     pub closed: Arc<Mutex<Option<String>>>,
     /// The player's spawn position from the server (world metres).
     pub spawn: [f64; 3],
-    /// The account is an administrator (it may ask god mode, and fly in it).
-    pub admin: bool,
     /// The inventory, as the server last sent it.
     pub inventory: Arc<Mutex<Inventory>>,
     /// God mode, as the server last confirmed it.
@@ -197,7 +195,6 @@ impl Remote {
             Arc<WorldSky>,
             Option<std::path::PathBuf>,
             Arc<Mutex<Player>>,
-            bool,
             Arc<nascio_client::ServerTime>,
         );
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<anyhow::Result<Ready>>();
@@ -227,7 +224,6 @@ impl Remote {
                     let cache =
                         world_cache_dir(&root, c.hello.generator_version, &c.hello.fingerprint);
                     let (radius, blocks) = (c.hello.chunk_radius_m, c.blocks.clone());
-                    let admin = c.hello.admin;
                     let time = c.time.clone();
                     let pl = Arc::new(Mutex::new(Player::new(
                         &c.hello,
@@ -242,7 +238,6 @@ impl Remote {
                             Arc::new(sky),
                             cache.clone(),
                             pl.clone(),
-                            admin,
                             time.clone(),
                         ))
                     };
@@ -380,7 +375,7 @@ impl Remote {
                 });
             })?;
         // The sky may have to come first (about 400 KB once per world).
-        let (radius_m, blocks, spawn, sky, cache, player, admin, time) = ready_rx
+        let (radius_m, blocks, spawn, sky, cache, player, time) = ready_rx
             .recv_timeout(Duration::from_secs(60))
             .context("no answer from the server")??;
         ensure!(radius_m >= 64, "server radius {radius_m} m too small");
@@ -393,7 +388,6 @@ impl Remote {
             chat,
             closed,
             spawn,
-            admin,
             inventory,
             god,
             epoch,

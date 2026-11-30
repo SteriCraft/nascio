@@ -48,6 +48,7 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Saisie au clavier** : dans Paramètres, taper 2048 dans la case de « Distance de vue » donne bien 2 048 (la valeur s'applique à la validation ; avant, la frappe donnait 1 920).
 - [ ] **Commandes du chat** : `/help` liste les commandes (`/help` seule pour un joueur ; avec `/teleport (tp) …` pour un administrateur) ; `/tp <x> <z>` téléporte comme `/teleport` ; `tp <nom> <x> <z>` marche dans la console du serveur.
 - [ ] **Panneau F3** (changé le 2026-11-30) : la deuxième ligne affiche `lat` et `lon` ; plus de bloc de sol ni de section ciel et téléportation sous l'horizon.
+- [ ] **`/god`** : en administrateur, `/god` bascule le mode dieu, `/god on` et `/god off` le forcent ; `/help` le liste ; G ne fait plus rien en jeu connecté. Un `admin <nom> on` en console permet `/god` sans reconnexion.
 - [ ] **Lumière ambiante** : la case des Paramètres (cochée par défaut) éteint et rallume le plancher de lumière la nuit ; le choix reste après un redémarrage du client.
 - [ ] **Première connexion** (cache de colonnes vide, ou `column_cache_mb = 0`) : un voile gris transparent couvre le monde, avec « Chargement » au centre et une icône qui tourne, jusqu'à ce que toutes les colonnes à portée et l'horizon soient là (une douzaine de secondes en forêt à 2 048 m) ; il disparaît d'un coup, sans revenir quand on se déplace ensuite.
 - [ ] **Seconde connexion** au même endroit : le voile ne reste qu'un instant.

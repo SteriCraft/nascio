@@ -235,10 +235,8 @@ pub fn god_input(
         return;
     }
     match &remote {
-        Some(r) => {
-            if keys.just_pressed(KeyCode::KeyG) && r.admin && life.playing() {
-                r.send(ClientMsg::God(!god.on));
-            }
+        // Connected, god mode is asked with `/god` in the chat (no key).
+        Some(_) => {
             if !life.playing() {
                 god.target = None;
                 return;

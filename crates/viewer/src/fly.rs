@@ -2022,7 +2022,7 @@ pub fn hud(
             }
             ui.separator();
             ui.small(if remote.is_some() {
-                "ZQSD: walk · Z twice: run · Space: jump · Shift: crouch · Left click: break · right click: place · wheel: slot · G: god mode (administrators) · Space twice: fly (god mode) · F3: this panel · Esc: menu".to_owned()
+                "ZQSD: walk · Z twice: run · Space: jump · Shift: crouch · Left click: break · right click: place · wheel: slot · /god: god mode (administrators) · Space twice: fly (god mode) · F3: this panel · Esc: menu".to_owned()
             } else {
                 format!(
                     "Right drag: look · WASD/ZQSD: move · Space/Shift: up/down · F3: this panel · Esc: menu{}",

@@ -72,7 +72,7 @@ Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou 
 - [x] **Revoir le budget par client** — fait le 2026-11-30 (`reports/lointain-mesures.md`, étape 9) : gardé à 1 Mo/s par l'auteur. À reprendre avant un serveur public : une sortie totale du serveur partagée entre les clients, une fois la capacité du lien connue.
 
 **Améliorations repérées** :
-- [ ] Statut d'administrateur pris en compte sans reconnexion (L9).
+- [x] Statut d'administrateur pris en compte sans reconnexion (L9) — fait le 2026-11-30 : commande `/god`, statut vérifié à chaque commande.
 - [ ] `swarm` avec la physique des joueurs, pour expliquer les pas manquants (L12, L13).
 - [x] Cache disque des colonnes dans le client (fait le 2026-11-29, étape 6 du lointain ; angles morts : L16).
 - [ ] Libérer plus vite le compte d'un client qui a planté (L10).
