@@ -1049,6 +1049,14 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
     let mut steer = Steer::default();
     let (mut radius_m, mut keep, mut plan) =
         plan_of(link.radius_m.load(Ordering::Relaxed), steer.sector);
+    // Length of the plan's first part, the full columns within `near_first_m` (the same
+    // whatever the direction and the radius beyond it).
+    let near_len = |plan: &[((i32, i32), u8)]| {
+        let near = cfg.near_first_m.div_ceil(CHUNK_SIZE as u32) as i32;
+        plan.iter()
+            .take_while(|&&((dx, dz), l)| l == FULL && dx * dx + dz * dz <= near * near)
+            .count()
+    };
     // Where the player was half a second ago or more (its motion gives the direction).
     let mut moved_from: Option<([f64; 3], Instant)> = None;
     // The direction turned since the plan was made (made again only while columns are due).
@@ -1142,34 +1150,7 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             (pos[2].rem_euclid(WORLD_SIZE_F64) / cs).floor() as i32,
         );
         if complete == Some((pcx, pcz)) {
-            // The columns are all sent: the horizon tiles asked, oldest first.
-            while tokens > 0.0 && flight.len() < cfg.columns_in_flight {
-                let Some(key) = link
-                    .tiles
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front()
-                else {
-                    break;
-                };
-                tokens -= TILE_RESERVE;
-                let conn = conn.clone();
-                let shared = shared.clone();
-                flight.spawn(async move {
-                    let bytes = shared.tiles.get(key).await?;
-                    let mut s = conn.open_uni().await?;
-                    // Below the columns: a column asked later still goes first.
-                    s.set_priority(-1)?;
-                    s.write_all(&[UniKind::Tile as u8]).await?;
-                    s.write_all(&bytes).await?;
-                    s.finish()?;
-                    shared
-                        .sent_bytes
-                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                    shared.sent_tiles.fetch_add(1, Ordering::Relaxed);
-                    Ok(bytes.len() as f64 - TILE_RESERVE)
-                });
-            }
+            send_tiles(&conn, &link, &shared, &mut flight, &mut tokens);
             continue;
         }
         if reorder {
@@ -1223,6 +1204,19 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             let _ = link.out.send(ServerMsg::Forget {
                 columns: columns.to_vec(),
             });
+        }
+        // The horizon tiles asked go once the ground around the player is sent, before the
+        // rest: the client shows its columns only once its horizon, made of them, has a hole
+        // for them (after a teleport, a 4 096 m view would wait for 20 s of columns).
+        let near_held = {
+            let subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
+            plan[..near_len(&plan)].iter().all(|&((dx, dz), _)| {
+                subs.get(&wrap_column(pcx + dx, pcz + dz))
+                    .is_some_and(|&held| far::keeps(&cfg.rings, held, dx, dz, margin))
+            })
+        };
+        if near_held {
+            send_tiles(&conn, &link, &shared, &mut flight, &mut tokens);
         }
         // Next columns, in the plan's order.
         while tokens > 0.0 && flight.len() < cfg.columns_in_flight {
@@ -1343,6 +1337,43 @@ async fn send_uni(
     s.write_all(bytes).await?;
     s.finish()?;
     Ok(())
+}
+
+/// Sends the horizon tiles the client asked, oldest first, while the budget allows.
+fn send_tiles(
+    conn: &quinn::Connection,
+    link: &PlayerLink,
+    shared: &Arc<Shared>,
+    flight: &mut JoinSet<anyhow::Result<f64>>,
+    tokens: &mut f64,
+) {
+    while *tokens > 0.0 && flight.len() < shared.cfg.columns_in_flight {
+        let Some(key) = link
+            .tiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+        else {
+            break;
+        };
+        *tokens -= TILE_RESERVE;
+        let conn = conn.clone();
+        let shared = shared.clone();
+        flight.spawn(async move {
+            let bytes = shared.tiles.get(key).await?;
+            let mut s = conn.open_uni().await?;
+            // Below the columns: a column asked later still goes first.
+            s.set_priority(-1)?;
+            s.write_all(&[UniKind::Tile as u8]).await?;
+            s.write_all(&bytes).await?;
+            s.finish()?;
+            shared
+                .sent_bytes
+                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            shared.sent_tiles.fetch_add(1, Ordering::Relaxed);
+            Ok(bytes.len() as f64 - TILE_RESERVE)
+        });
+    }
 }
 
 #[cfg(test)]

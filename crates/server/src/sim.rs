@@ -86,7 +86,8 @@ pub struct PlayerLink {
     pub send_space: AtomicUsize,
     /// Entity bytes sent since the column streamer last looked (shared budget).
     pub entity_bytes: AtomicU64,
-    /// Horizon tiles asked and not sent yet, oldest first (sent after the near columns).
+    /// Horizon tiles asked and not sent yet, oldest first (sent once the columns within
+    /// `near_first_m` are).
     pub tiles: Mutex<VecDeque<nascio_chunk::horizon::TileKey>>,
     /// Movement commands received and not applied yet.
     pub inputs: Mutex<InputQueue>,
