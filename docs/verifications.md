@@ -73,9 +73,9 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Vol rapide** : aucun trou nouveau sur les côtés ni derrière (ils arrivent un peu après ceux de devant).
 
 - [x] **Mode dieu gardé** : en vol en mode dieu, quitter puis se reconnecter. Attendu : toujours en mode dieu et en vol.
-- [ ] **Sol proche après un `/tp`** (anneaux du 2026-11-30 : complètes jusqu'à 512 m, cellules de 2 jusqu'à 1 024 m) : les chunks proches apparaissent aussitôt, tout le sol à moins de 512 m en quelques secondes, sans anneau vide ; entre 512 et 1 024 m, le relief est le même qu'avant.
+- [x] **Sol proche après un `/tp`** (anneaux du 2026-11-30 : complètes jusqu'à 512 m, cellules de 2 jusqu'à 1 024 m) : les chunks proches apparaissent aussitôt, tout le sol à moins de 512 m en quelques secondes, sans anneau vide ; entre 512 et 1 024 m, le relief est le même qu'avant.
 - [ ] **Construction vue entre 512 et 1 024 m** : avec un second client à 600–900 m d'un mur construit, le mur apparaît chez lui.
-- [ ] **Téléportation à 4 096 m** : après un `/tp` lointain, les chunks remplacent les tuiles d'horizon en quelques secondes (22 s avant le 2026-11-30).
+- [x] **Téléportation à 4 096 m** : après un `/tp` lointain, les chunks remplacent les tuiles d'horizon en quelques secondes (22 s avant le 2026-11-30).
 
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.
