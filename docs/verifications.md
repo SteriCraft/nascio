@@ -10,11 +10,11 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 
 ## Lointain réduit envoyé par le serveur (étape 1, 2026-11-29)
 - [x] **Traversée d'un anneau en vol**, à 1 024 m (colonnes complètes ↔ cellules de 4) puis à 2 048 m : voler en ligne droite quelques kilomètres, à basse altitude (50 à 100 m) puis plus haut. Attendu : pas de trou qui s'ouvre puis se referme, pas de colonne qui clignote ; un changement de niveau visible au plus comme un léger saut de détail, à 64 m près (hystérésis).
-- [ ] **Va-et-vient sur la limite** : faire des allers-retours de 50 m de part et d'autre d'une limite d'anneau. Attendu : rien ne change (la colonne garde son niveau dans la marge).
-- [ ] **Limite des 1 024 m de près** (L22) : se poser sur un relief marqué (falaise, rive, lisière) à environ 1 000 m d'un point, et regarder la jonction entre colonnes complètes et cellules de 4. Attendu : au plus une marche de 4 m, sans fente ni face manquante (les jupes cachent les fentes).
-- [ ] **Côte et lac au loin** : une côte ou un grand lac entre 1 et 2 km. Attendu : l'eau ne recule ni n'avance de façon gênante par rapport aux colonnes complètes, sa teinte reste continue (la profondeur d'une cellule est maintenant la plus grande de ses colonnes).
+- [x] **Va-et-vient sur la limite** : faire des allers-retours de 50 m de part et d'autre d'une limite d'anneau. Attendu : rien ne change (la colonne garde son niveau dans la marge).
+- [x] **Limite des 1 024 m de près** (L22) : se poser sur un relief marqué (falaise, rive, lisière) à environ 1 000 m d'un point, et regarder la jonction entre colonnes complètes et cellules de 4. Attendu : au plus une marche de 4 m, sans fente ni face manquante (les jupes cachent les fentes).
+- [x] **Côte et lac au loin** : une côte ou un grand lac entre 1 et 2 km. Attendu : l'eau ne recule ni n'avance de façon gênante par rapport aux colonnes complètes, sa teinte reste continue (la profondeur d'une cellule est maintenant la plus grande de ses colonnes).
 - [ ] **Édition vue de loin** : avec un second client (ou un bot) à plus de 1 km, construire un mur visible. Attendu : le mur apparaît grossi chez l'observateur, quelques secondes après, sans trou autour de la colonne.
-- [ ] **Arrivée** : à la connexion, le sol autour du joueur puis tout le lointain apparaissent en quelques secondes, et les colonnes complètes s'affinent ensuite du plus proche au plus loin (13 s au budget de 1 Mio/s en forêt).
+- [x] **Arrivée** : à la connexion, le sol autour du joueur puis tout le lointain apparaissent en quelques secondes, et les colonnes complètes s'affinent ensuite du plus proche au plus loin (13 s au budget de 1 Mio/s en forêt).
 - [ ] **Vol libre local** (`cargo run -p nascio-viewer --release -- out/m2/world-42 --fly`) : même image qu'avant l'étape (les chunks grossis sont produits sans remplissage, au résultat identique).
 
 ## Mémoire du client (étape 2, 2026-11-29)
