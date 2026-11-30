@@ -347,3 +347,31 @@ Interne au serveur : le protocole ne change pas.
 ### Modification de la spec (validée par l'auteur le 2026-11-30, appliquée)
 - 3ᵉ point : remplacer « l'unité de cache du serveur est la colonne de chunks encodée et compressée, faite une fois et partagée entre les clients, invalidée par une édition. » par : « l'unité de cache du serveur est la colonne encodée et compressée, complète ou lointaine, faite une fois et partagée entre les clients, invalidée par une édition (la colonne et ses 8 voisines). Cache en mémoire compté en octets (`cache_mb_per_player` par joueur en ligne, entre `cache_mb` et `cache_max_mb`) ; derrière lui, un cache disque (`disk_cache_mb`) des colonnes par version, qui survit aux redémarrages. Les colonnes autour des sites d'apparition (`prefetch_spawn_m`) et devant les joueurs rapides sont construites à l'avance quand aucun joueur n'attend. »
 - « **Colonne lointaine** » : supprimer « Cache à part (`cache_far_columns`). »
+
+## Étape 8 : tracé indirect multiple — mesures avant travail (2026-11-30)
+Vol `bench/profile-forest-4096.toml` (local, forêt, vue de 4 096 m, plein écran 1080p, portable RTX 3050 de 4 Go).
+
+### Le tracé indirect multiple n'apporterait presque rien
+- **Bevy 0.20 dessine déjà en indirect** : le prétraitement GPU est actif (`gpu_preprocess`), et les chunks partagent trois matériaux (opaque, feuillage, eau) et les mêmes blocs de sommets, ce qui permet à Bevy de les regrouper.
+- **Le dessin ne coûte presque rien au CPU** (trace) : environ 1,3 ms par image pour préparer les passes 3D sur le fil de rendu, 0,12 ms d'encodage. Le fil de rendu attend la présentation environ 20 ms par image : l'image est limitée par le GPU.
+
+### Ce qui coûte : les ombres de la géométrie pleine résolution
+Les passes d'ombre ne sont pas chronométrées par Bevy : le « GPU » du banc (15 ms) ne les compte pas.
+
+| Réglage (vue de 4 096 m) | Image, ms (moyenne ; p95) | GPU chronométré, ms | Quads |
+|---|---|---|---|
+| Actuel (ombres jusqu'à 1 200 m, niveaux de détail au tiers et aux deux tiers de la vue : pleine résolution jusqu'à 1 365 m) | 35,1 ; 39,0 | 15,1 | 23,1 M |
+| Ombres réduites à 16 m | 18,2 ; 28,9 | 14,9 | 23,1 M |
+| Pas d'ombre projetée au-delà de 1 456 m (essai) | 33,8 ; 38,1 | 15,2 | 23,1 M |
+| Niveaux de détail de la vue de 2 048 m (cellules de 2 dès 682 m, de 4 dès 1 365 m) | 22,5 ; 27,5 | 11,6 | 9,0 M |
+| Niveaux de détail fixes (256 et 512 m) | 14,3 ; 31,2 | 8,2 | 3,6 M |
+| Niveaux de détail fixes, ombres à 16 m | 13,5 ; 32,3 | 7,5 | 3,6 M |
+
+- **Environ 17 ms par image vont aux ombres**, et presque tout vient de la géométrie à moins de 1 200 m : couper les projeteurs lointains ne gagne qu'environ 1,3 ms.
+- **La cause est la règle des niveaux de détail à grande vue** : au tiers et aux deux tiers de la vue, la pleine résolution va jusqu'à 1 365 m à 4 096 m de vue, au lieu de 682 m à 2 048 m. Les ombres (jusqu'à 1 200 m) et la passe principale dessinent alors 23 M de quads.
+- Avec des niveaux de détail fixes, les ombres ne coûtent plus que 0,8 ms. Le p95 reste haut (31 ms) : ce sont les à-coups du fil principal (passages complets sur 51 000 colonnes, L24).
+- En réseau, le serveur n'envoie des colonnes complètes que jusqu'à 1 024 m : la pleine résolution y est donc déjà bornée, et ces chiffres concernent surtout le vol local. Pas encore mesuré en réseau.
+- Un premier passage de ce vol s'est arrêté sur un manque de mémoire vidéo (`OutOfMemory` à l'allocation d'un tampon de sommets) ; le second a tourné avec un pic de 2,9 Go sur les 4 Go de la carte. La marge est faible à 4 096 m en vol local.
+
+### Choix à faire (auteur)
+L'étape 8 telle que prévue ne servirait à rien. Pistes à la place : borner la règle des niveaux de détail à grande vue (par exemple la pleine résolution jamais au-delà de 682 ou 1 024 m), ou des ombres moins chères (distance des ombres plus courte à grande vue, feuillage sans ombre au loin).
