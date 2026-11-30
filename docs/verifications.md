@@ -4,7 +4,7 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 
 ## Préparer l'essai
 - Serveur sur le monde de référence, à un point fixe : `cargo run -p nascio-server --release -- out/m2/world-42 --data out/server/data --open-registration --spawn-xz 58200,38600` (forêt de l'étape 0 du lointain).
-- De jour : dans la console du serveur, `time 12` (midi à λ = 0, à l'arrêt) ; le midi local se trouve vers x = 0. `time real` revient au temps réel.
+- De jour : dans la console du serveur, `time 22` (l'heure d'origine, à λ = 0 ; à l'arrêt) donne midi à la forêt du point d'apparition (x = 58 200, λ ≈ 210°, environ 14 h d'avance ; `time 12` y donnerait la nuit). `time real` revient au temps réel.
 - Pour voler : `god <nom> on`, puis `fly <nom> on` ; `teleport <nom> <x> <z> [y]` pour se placer.
 - Client : `cargo run -p nascio-viewer --release -- --connect 127.0.0.1:7777`, distance de vue 2 048 m (Paramètres). F3 montre les colonnes, les quads et le temps d'image.
 
