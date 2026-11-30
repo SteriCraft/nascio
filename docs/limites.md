@@ -22,7 +22,7 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 
 **L9. Le statut d'administrateur n'était lu qu'à la connexion** — levée le 2026-11-30 : le mode dieu se demande par `/god`, dont le serveur vérifie le statut à chaque commande ; un `admin` donné en console vaut tout de suite (le client ne lit plus `ServerHello.admin`).
 
-**L10. Un client qui plante garde son compte 30 s.** Sans `Bye`, le serveur attend le délai d'inactivité de QUIC : « already connected » pour une reconnexion immédiate, et le serveur comble ses pas pendant ce temps.
+**L10. Un client qui plantait gardait son compte 30 s** — levée le 2026-11-30 : une connexion avec le bon secret prend la place de la session encore ouverte (l'ancienne reçoit `Kick` « connected elsewhere », son joueur est sauvé, puis la nouvelle entre). Sans reconnexion, le corps reste jusqu'au délai d'inactivité de QUIC (30 s), jugé acceptable par l'auteur.
 
 **L11. Des connexions échouent pendant une arrivée en masse.** À 500 bots, 8 % des connexions dépassent les 10 s d'attente du `ServerHello`, même à 10 arrivées/s avec des comptes existants ; les échecs commencent vers 220 joueurs. Hypothèse non vérifiée : le hachage Argon2id de la connexion (au plus la moitié des cœurs) passe après la génération des colonnes. À mesurer avant un serveur public. Source : `reports/chantier-5.md`, mesure à 500 bots.
 

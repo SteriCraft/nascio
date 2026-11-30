@@ -24,7 +24,7 @@ struct Player {
     next: u32,
 }
 
-/// Connects again once the server let the former connection go ("already connected").
+/// Connects again (a refusal is retried for 20 s).
 async fn reconnect(server: &RunningServer, name: &str) -> Player {
     let start = Instant::now();
     loop {
@@ -418,6 +418,19 @@ async fn edits_arrivals_and_flight() {
     c.wait(|m| *m == ServerMsg::God(true)).await;
     c.run(500, Input::default()).await;
     assert_eq!(c.state.unwrap().mode, Mode::Fly, "flight kept");
+    // A connection that takes the place of one still open (a client that crashed without
+    // `Bye`) comes in at once, where the former was, in the same modes.
+    let was = c.state.unwrap().pos;
+    let mut c = Player::new(&server, "unlucky").await;
+    c.wait(|m| *m == ServerMsg::God(true)).await;
+    c.run(500, Input::default()).await;
+    let now = c.state.unwrap();
+    assert_eq!(now.mode, Mode::Fly, "flight kept over a takeover");
+    assert!(
+        near(now.pos, was[0], was[2]),
+        "{:?} instead of {was:?}",
+        now.pos
+    );
     server.shared.accounts.set_admin("unlucky", false).unwrap();
     c.c.close();
     let mut c = reconnect(&server, "unlucky").await;

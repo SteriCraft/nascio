@@ -74,6 +74,7 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 
 - [x] **Mode dieu gardé** : en vol en mode dieu, quitter puis se reconnecter. Attendu : toujours en mode dieu et en vol.
 - [x] **Sol proche après un `/tp`** (anneaux du 2026-11-30 : complètes jusqu'à 512 m, cellules de 2 jusqu'à 1 024 m) : les chunks proches apparaissent aussitôt, tout le sol à moins de 512 m en quelques secondes, sans anneau vide ; entre 512 et 1 024 m, le relief est le même qu'avant.
+- [ ] **Reprise de session** : fermer le client brutalement (tuer le processus) puis le relancer aussitôt. Attendu : connexion immédiate, à la même place, dans le même mode.
 - [ ] **Construction vue entre 512 et 1 024 m** : avec un second client à 600–900 m d'un mur construit, le mur apparaît chez lui.
 - [x] **Téléportation à 4 096 m** : après un `/tp` lointain, les chunks remplacent les tuiles d'horizon en quelques secondes (22 s avant le 2026-11-30).
 

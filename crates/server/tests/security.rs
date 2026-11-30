@@ -68,7 +68,7 @@ async fn abuses_are_refused_and_logged() {
     let (addr, cert) = (server.addr, server.cert_der.clone());
 
     // Accounts: created on first login; a wrong secret is refused without saying which part
-    // was wrong; a second session is refused.
+    // was wrong; a second session with the right secret takes the place of the first.
     let mut alice = connect(addr, &cert, "alice", "alice-secret").await.unwrap();
     // Logged in before the failures below (they block this address for a minute).
     let mut dave = connect(addr, &cert, "dave", "dave-secret").await.unwrap();
@@ -79,11 +79,21 @@ async fn abuses_are_refused_and_logged() {
         .err()
         .unwrap();
     assert!(format!("{e:#}").contains("wrong name or secret"), "{e:#}");
-    let e = connect(addr, &cert, "alice", "alice-secret")
-        .await
-        .err()
-        .unwrap();
-    assert!(format!("{e:#}").contains("already connected"), "{e:#}");
+    let again = connect(addr, &cert, "alice", "alice-secret").await.unwrap();
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        match alice.next(left).await {
+            Some(Event::Msg(ServerMsg::Kick { reason })) => {
+                assert_eq!(reason, "connected elsewhere");
+                break;
+            }
+            Some(Event::Closed(r)) => panic!("closed without a reason: {r}"),
+            None => panic!("the former session stays open"),
+            _ => {}
+        }
+    }
+    let mut alice = again;
     assert!(
         connect(addr, &cert, "x", "whatever-secret").await.is_err(),
         "bad name"

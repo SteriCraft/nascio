@@ -75,7 +75,7 @@ Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou 
 - [x] Statut d'administrateur pris en compte sans reconnexion (L9) — fait le 2026-11-30 : commande `/god`, statut vérifié à chaque commande.
 - [ ] `swarm` avec la physique des joueurs, pour expliquer les pas manquants (L12, L13).
 - [x] Cache disque des colonnes dans le client (fait le 2026-11-29, étape 6 du lointain ; angles morts : L16).
-- [ ] Libérer plus vite le compte d'un client qui a planté (L10).
+- [x] Libérer plus vite le compte d'un client qui a planté (L10) — fait le 2026-11-30 : reprise de session.
 
 **Optimisations potentielles (pour plus tard)** :
 - [ ] **Dictionnaires zstd** pour les lots de colonnes (décision de l'auteur, 2026-11-29) : un dictionnaire pour les colonnes complètes, un pour les colonnes lointaines (64 Kio chacun), entraînés sur un échantillon déterministe de colonnes du monde (tiré de la graine, tous biomes, couture comprise) et propres à un `generator_version` ; identifiant dans le `ServerHello`, téléchargés une fois et gardés dans `client-cache/` comme le ciel. Gain mesuré avec le niveau 19 : −2 % sur les colonnes complètes, −14 % sur les lointaines (environ 0,4 Mo sur 11,8 en forêt à 2 048 m, environ 1 Mo sur 22 à 4 096 m). Mesure et outil : `netbench dict`, `reports/lointain-mesures.md`, étape 5.

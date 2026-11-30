@@ -926,14 +926,37 @@ async fn login(shared: &Arc<Shared>, ip: IpAddr, name: &str, auth: &Auth) -> Res
                 shared.abuse.log(unix_ms(), ip, name, "login", "banned");
                 return Err(ban.message(unix_ms()));
             }
-            // Only once the secret is right: a stranger does not learn who is online.
-            if shared
+            // Only once the secret is right: a connection with the account's secret takes
+            // the place of the one still open (a client that crashed without `Bye`, kept
+            // until QUIC's idle timeout): the former leaves, its player saved, then this one
+            // comes in.
+            let former = shared
                 .sessions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .contains_key(name)
-            {
-                return Err(format!("{name} is already connected"));
+                .get(name)
+                .map(|s| (s.id, s.conn.clone(), s.link.out.clone()));
+            if let Some((id, conn, out)) = former {
+                crate::say!("{name} connects again ({ip}): the former connection is closed");
+                let _ = out.send(ServerMsg::Kick {
+                    reason: "connected elsewhere".into(),
+                });
+                // Time for the message to leave (a crashed client never reads it).
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                conn.close(2u32.into(), b"connected elsewhere");
+                let start = Instant::now();
+                while shared
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(name)
+                    .is_some_and(|s| s.id == id)
+                {
+                    if start.elapsed() > TAKEOVER_WAIT {
+                        return Err(format!("{name} is already connected"));
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
             }
             Ok(())
         }
@@ -1005,6 +1028,9 @@ fn send_plan(
     plan.extend(all.iter().copied().filter(|e| e.1 == FULL && !is_near(e)));
     plan
 }
+
+/// How long a new connection waits for the former one of its account to be gone.
+const TAKEOVER_WAIT: Duration = Duration::from_secs(5);
 
 /// Smallest radius a client may ask, metres.
 const MIN_VIEW_RADIUS_M: u32 = 64;
