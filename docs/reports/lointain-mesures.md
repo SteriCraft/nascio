@@ -430,3 +430,5 @@ Le budget de 1 Mio/s ne limite donc qu'à l'arrivée sur un lieu nouveau et en v
 2. La même chose avec **2 Mio/s par client** (remplissage de 2 048 m en 4,7 s).
 3. Baisser à 512 Kio/s : remplissage deux fois plus long, sans gain en marche.
 4. Ne rien changer.
+
+Décision de l'auteur (2026-11-30) : garder 1 Mio/s pour le moment.

@@ -69,7 +69,7 @@ Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou 
 - [x] **Lointain réduit** (étape « Prochaine étape » de `roadmap.md`) — fait à 2 048 m (2026-11-29, à valider ; protocole 19 ; `reports/lointain-mesures.md`) : colonnes complètes jusqu'à 1 024 m, colonnes lointaines en cellules de 4 m jusqu'à 2 048 m et de 8 m au-delà, dans un cache à part, produites sans remplir les chunks ; en forêt, 13,2 Mo au lieu de 38,7, remplissage en 13 s au lieu de 36 au budget de 1 Mio/s, 7,2 s au lieu de 10,1 sans budget, miroir du client 0,7 Go au lieu de 2,7 (L22).
 - [x] Cache disque des colonnes compressées sur le serveur, clé (colonne, version), et génération anticipée — fait le 2026-11-30 (à valider ; `reports/lointain-mesures.md`, étape 7) : après un redémarrage, remplissage de 2 048 m en 0,5 s au lieu de 8,2 s, sans génération ; 1 024 m autour des sites d'apparition construits au démarrage (première arrivée 4,7 s au lieu de 8,8), colonnes complètes devant les joueurs rapides (L25).
 - [x] Taille du cache comptée en octets, selon le nombre de joueurs — fait le 2026-11-30 (`cache_mb_per_player`, entre `cache_mb` et `cache_max_mb`).
-- [ ] **Revoir le budget par client** (`client_budget_bytes_per_s`, 1 Mo/s depuis le 2026-11-28) une fois ces gains mesurés : le baisser si le remplissage reste court, ou le rendre adaptatif selon la capacité du lien.
+- [x] **Revoir le budget par client** — fait le 2026-11-30 (`reports/lointain-mesures.md`, étape 9) : gardé à 1 Mo/s par l'auteur. À reprendre avant un serveur public : une sortie totale du serveur partagée entre les clients, une fois la capacité du lien connue.
 
 **Améliorations repérées** :
 - [ ] Statut d'administrateur pris en compte sans reconnexion (L9).
