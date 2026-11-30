@@ -26,7 +26,7 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Vol au-delà de 512 m** : voler quelques kilomètres en vol local (`--fly`) puis connecté, vue de 2 048 m. Attendu : aucun trou, aucun carré de 160 m qui disparaît ou s'affiche en double (le regroupement et le dégroupement doivent être invisibles) ; au plus un changement de détail par carré de 160 m d'un coup, au passage d'un niveau de détail.
 - [ ] **Bord de la vue** : regarder le bord des chunks contre l'horizon en avançant. Attendu : pas de trou ni de superposition plus marqués qu'avant.
 - [ ] **Édition lointaine** : avec un second client à plus de 512 m d'un mur construit, le mur apparaît chez l'observateur (sa région est fusionnée à nouveau), sans trou passager.
-- [ ] **Téléportation** : se téléporter loin, puis revenir. Attendu : le lointain se recharge proprement, rien ne reste en l'air.
+- [x] **Téléportation** : se téléporter loin, puis revenir. Attendu : le lointain se recharge proprement, rien ne reste en l'air.
 - [ ] **Désactivation** : avec un fichier `--render-config` contenant `[render]` et `region_from_m = 0.0`, même image qu'avec les régions.
 
 ## Horizon et vue de 4 096 m (étape 4, 2026-11-29)
