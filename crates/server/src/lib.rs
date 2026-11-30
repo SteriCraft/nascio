@@ -12,6 +12,7 @@ pub mod console;
 pub mod horizon;
 pub mod movement;
 pub mod net;
+pub mod prefetch;
 pub mod replicate;
 pub mod security;
 pub mod sim;
@@ -127,6 +128,37 @@ fn column_cache_id(deltas_dir: &Path, blocks: &[u8]) -> anyhow::Result<String> {
         .collect())
 }
 
+/// The disk cache of the columns: `<root>/<id>/` (`id`: `ServerHello::column_cache`, so a
+/// new generator, protocol, block table or edit history starts a new one); the folders of
+/// other ids are deleted.
+fn open_disk_cache(
+    root: &Path,
+    id: &str,
+    cap: u64,
+) -> anyhow::Result<nascio_protocol::store::ColumnStore> {
+    if let Ok(dirs) = std::fs::read_dir(root) {
+        for e in dirs.flatten() {
+            if e.file_name().to_str() != Some(id) && e.path().is_dir() {
+                crate::say!("removing the old column cache {}", e.path().display());
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let dir = root.join(id);
+    let store = nascio_protocol::store::ColumnStore::open(
+        &dir,
+        cap,
+        nascio_protocol::store::Evict::LeastRecent,
+    )
+    .with_context(|| format!("column cache {}", dir.display()))?;
+    crate::say!(
+        "column cache on disk: {:.0} MB in {} packs",
+        store.bytes() as f64 / 1e6,
+        store.packs()
+    );
+    Ok(store)
+}
+
 impl RunningServer {
     /// Starts a server for `world`; deltas and the certificate live in `data_dir`
     /// (`deltas/`, `server/`). Call from inside a tokio runtime.
@@ -164,11 +196,23 @@ impl RunningServer {
                 .max(1),
             n => n,
         };
+        let disk = match cfg.disk_cache_mb {
+            0 => None,
+            mb => Some(open_disk_cache(
+                &data_dir.join("column-cache"),
+                &column_cache,
+                mb << 20,
+            )?),
+        };
         let cache = Arc::new(columns::ColumnCache::new(
             terrain.clone(),
             deltas.clone(),
-            cfg.cache_columns,
-            cfg.cache_far_columns,
+            columns::MemoryCap {
+                min: cfg.cache_mb << 20,
+                per_player: cfg.cache_mb_per_player << 20,
+                max: cfg.cache_max_mb << 20,
+            },
+            disk,
             threads_n,
         ));
         let tiles = Arc::new(horizon::TileCache::new(
@@ -349,10 +393,12 @@ impl RunningServer {
             sent_columns: AtomicU64::new(0),
             sent_far: AtomicU64::new(0),
             kept_columns: AtomicU64::new(0),
+            prefetched: AtomicU64::new(0),
             sent_skies: AtomicU64::new(0),
             sent_tiles: AtomicU64::new(0),
         });
         tokio::spawn(net::accept_loop(endpoint.clone(), shared.clone()));
+        tokio::spawn(prefetch::run(shared.clone()));
         let discovery = match shared.cfg.discovery_port {
             0 => None,
             port => {
@@ -405,6 +451,7 @@ impl RunningServer {
             let _ = t.join();
         }
         self.deltas.flush()?;
+        self.shared.cache.close_disk();
         Ok(())
     }
 }

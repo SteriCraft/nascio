@@ -35,10 +35,22 @@ pub struct ServerConfig {
     pub replication_threads: usize,
     /// Columns being prepared or sent at once for one client.
     pub columns_in_flight: usize,
-    /// Compressed columns kept in memory.
-    pub cache_columns: usize,
-    /// Compressed far columns kept in memory (a few hundred bytes each).
-    pub cache_far_columns: usize,
+    /// Memory cache of the compressed columns (full and far), MB: `cache_mb_per_player`
+    /// for each player online (about a view of 4 096 m), within `cache_mb` and
+    /// `cache_max_mb`.
+    pub cache_mb: u64,
+    pub cache_mb_per_player: u64,
+    pub cache_max_mb: u64,
+    /// Disk cache of the compressed columns, MB (`<data>/column-cache/`; 0: none). The least
+    /// recently used packs of 800 m go first beyond it.
+    pub disk_cache_mb: u64,
+    /// Columns are built ahead, when no player waits, around the spawn sites (this radius,
+    /// metres; 0: none) and ahead of the players moving fast.
+    pub prefetch_spawn_m: u32,
+    /// Players moving faster than this get the columns ahead of them built in advance
+    /// (where they will be in `prefetch_ahead_s`), m/s (0: none).
+    pub prefetch_speed: f64,
+    pub prefetch_ahead_s: f64,
     /// Compressed horizon tiles kept in memory (about 3 KB each).
     pub cache_tiles: usize,
     /// Horizon tiles a client may have waiting; more requests are dropped.
@@ -140,8 +152,13 @@ impl Default for ServerConfig {
             max_datagram_bytes: 1_200,
             replication_threads: 4,
             columns_in_flight: 16,
-            cache_columns: 65_536,
-            cache_far_columns: 262_144,
+            cache_mb: 256,
+            cache_mb_per_player: 32,
+            cache_max_mb: 4_096,
+            disk_cache_mb: 8_192,
+            prefetch_spawn_m: 1_024,
+            prefetch_speed: 8.0,
+            prefetch_ahead_s: 8.0,
             cache_tiles: 8_192,
             max_queued_tiles: 1_024,
             generation_threads: 0,
@@ -231,6 +248,14 @@ impl ServerConfig {
             "spawn_radius_m is between 0 and 10000"
         );
         nascio_protocol::far::check_rings(&self.rings)?;
+        anyhow::ensure!(
+            self.cache_mb <= self.cache_max_mb,
+            "cache_mb is at most cache_max_mb"
+        );
+        anyhow::ensure!(
+            self.prefetch_speed >= 0.0 && (0.0..=60.0).contains(&self.prefetch_ahead_s),
+            "prefetch_speed is positive and prefetch_ahead_s between 0 and 60"
+        );
         self.player
             .validate(self.tick_hz)
             .map_err(anyhow::Error::msg)?;

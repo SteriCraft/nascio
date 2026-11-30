@@ -56,6 +56,8 @@ pub struct Shared {
     pub sent_far: AtomicU64,
     /// Columns the clients took from their disk cache (`Kept`), full and far.
     pub kept_columns: AtomicU64,
+    /// Columns built in advance ([`crate::prefetch`]).
+    pub prefetched: AtomicU64,
     /// `WorldSky` and horizon tiles sent (statistics; the client cache test reads them).
     pub sent_skies: AtomicU64,
     pub sent_tiles: AtomicU64,
@@ -449,7 +451,8 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
     // Again now that the session is listed: a change between the hello and here was not
     // broadcast to it.
     let _ = link.out.send(ServerMsg::Time(shared.time()));
-    shared.online.fetch_add(1, Ordering::Relaxed);
+    let n = shared.online.fetch_add(1, Ordering::Relaxed) + 1;
+    shared.cache.set_players(n);
     crate::say!("{name} joined ({ip})");
     shared.broadcast(&ServerMsg::Chat(Chat::Joined(name.clone())));
     shared.input(Input::Join(link.clone()));
@@ -803,7 +806,11 @@ async fn connection(incoming: quinn::Incoming, shared: Arc<Shared>) -> anyhow::R
     if !quiet {
         shared.broadcast(&ServerMsg::Chat(Chat::Left(name.clone())));
     }
-    shared.online.fetch_sub(1, Ordering::Relaxed);
+    let n = shared
+        .online
+        .fetch_sub(1, Ordering::Relaxed)
+        .saturating_sub(1);
+    shared.cache.set_players(n);
     streamer.abort();
     writer.abort();
     datagrams.abort();

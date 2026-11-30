@@ -320,3 +320,30 @@ Protocole 20. Choix validés par l'auteur avant le travail : une version par col
 - Remplacer « Une colonne porte une version : le LSN de sa région (§5) lu avant ses chunks. » par : « Une colonne, complète ou lointaine, porte une version : le plus grand, sur ses 3 × 3 colonnes, du numéro de la dernière édition de chaque colonne (0 si jamais éditée ; après un redémarrage, le numéro du fichier de sa région pour une colonne éditée), lu avant ses chunks. »
 - Dans « **Colonne lointaine** », supprimer « Sa version est le plus grand LSN des régions de ses 3 × 3 colonnes. »
 - Remplacer « Le client pourra garder aussi les colonnes reçues dans ce cache disque, indexées par la position et la version (à venir). » par : « **Colonnes en cache** (protocole 20) : `ServerHello.column_cache` nomme le cache (empreinte de l'identifiant aléatoire de l'historique des éditions, de la version du protocole et de la table des blocs). Le client garde les colonnes reçues, complètes et lointaines, dans `columns-<nom>/`, par paquets de 25 × 25 colonnes, au plus `column_cache_mb` (2 048 Mo), les paquets les plus éloignés supprimés d'abord. Il annonce celles qu'il tient (`Have`) à la connexion, puis en avançant ; le serveur commence à envoyer après l'annonce (3 s au plus). Une colonne que le client tient au niveau et à la version où elle serait envoyée ne l'est pas : le serveur la cite (`Kept`, avec son numéro d'envoi), et le client la lit sur son disque, ou la redemande (`Resend`) s'il ne l'a plus. »
+
+## Étape 7 : cache disque du serveur, cache compté en octets, génération anticipée (2026-11-30)
+Interne au serveur : le protocole ne change pas.
+
+### Ce qui change
+- **Cache disque** (`disk_cache_mb`, 8 192 Mo par défaut, 0 pour s'en passer) : chaque colonne construite, complète ou lointaine, est gardée sur le disque avec sa version, dans `<data>/column-cache/<identifiant>/`, en paquets de 25 × 25 colonnes. L'identifiant est celui du cache des clients (générateur, protocole, table des blocs, historique des éditions) : un autre générateur repart d'un cache vide, et le serveur supprime les anciens dossiers. Une colonne demandée et absente de la mémoire est lue sur le disque si sa version n'a pas changé, sinon construite. Une colonne construite n'est écrite que si sa version n'a pas bougé pendant sa lecture. Au-delà du plafond, les paquets les moins récemment utilisés sont supprimés. Le stockage est celui du client, déplacé dans `nascio_protocol::store`.
+- **Cache mémoire en octets** : un seul cache pour les colonnes complètes et lointaines, `cache_mb_per_player` (32 Mo, environ une vue de 4 096 m) par joueur en ligne, entre `cache_mb` (256 Mo) et `cache_max_mb` (4 096 Mo) ; les moins récemment utilisées partent d'abord. Il remplace `cache_columns` et `cache_far_columns`, comptés en colonnes. Une édition retire maintenant de la mémoire ses 3 × 3 colonnes complètes aussi, comme leur version change.
+- **Génération anticipée** (`prefetch.rs`), seulement quand aucun joueur n'attend une colonne, sur la moitié des fils au plus : au démarrage, les colonnes à moins de `prefetch_spawn_m` (1 024 m) des sites d'apparition, vers le disque ; chaque seconde, pour un joueur plus rapide que `prefetch_speed` (8 m/s), les colonnes complètes autour de sa position dans `prefetch_ahead_s` (8 s) qui ne sont pas encore dans son anneau complet, vers la mémoire.
+
+### Mesures (`netbot`, serveur local, forêt de l'étape 0, 2 048 m, sans budget : la génération limite)
+
+| Cas | Remplissage | Colonnes générées | Temps de fil |
+|---|---|---|---|
+| Avant l'étape, démarrage à froid | 8,2 s | 13 673 | 80 s |
+| Avant l'étape, après un redémarrage | 8,2 s | 13 673 | 80 s |
+| Avec le cache disque, à froid | 8,8 s | 13 673 | 86 s |
+| Avec le cache disque, après un redémarrage | **0,5 s** | **0** | 1,2 s (lectures) |
+| Génération anticipée finie (20 s après le démarrage), première arrivée | 4,7 s | 10 464 (lointaines) | 80 s |
+
+- Le cache disque pèse 12 Mo pour ce disque de 2 048 m (33 paquets). Les écritures coûtent environ 7 % au premier passage (un seul verrou pour le disque).
+- Le cache mémoire tient 12 Mo des 268 Mo permis pour un joueur. La mémoire du serveur reste à 0,66 Go (la plus grosse part est le terrain).
+- La génération anticipée ne couvre que les colonnes complètes (1 024 m) autour du point fixe de la mesure ; avec les 10 sites d'un vrai monde, environ 32 000 colonnes et quelques minutes en arrière-plan, une seule fois grâce au disque. L'anticipation devant les joueurs rapides n'est pas mesurée (aucun bot ne vole).
+- Tests : `crates/server/tests/server_cache.rs` (après un redémarrage, seules les 9 colonnes autour d'une édition sont reconstruites ; autour d'un site, aucune colonne n'est construite pour le premier joueur), tests unitaires du cache en octets et du stockage.
+
+### Modification de la spec proposée (§8.3, à valider)
+- 3ᵉ point : remplacer « l'unité de cache du serveur est la colonne de chunks encodée et compressée, faite une fois et partagée entre les clients, invalidée par une édition. » par : « l'unité de cache du serveur est la colonne encodée et compressée, complète ou lointaine, faite une fois et partagée entre les clients, invalidée par une édition (la colonne et ses 8 voisines). Cache en mémoire compté en octets (`cache_mb_per_player` par joueur en ligne, entre `cache_mb` et `cache_max_mb`) ; derrière lui, un cache disque (`disk_cache_mb`) des colonnes par version, qui survit aux redémarrages. Les colonnes autour des sites d'apparition (`prefetch_spawn_m`) et devant les joueurs rapides sont construites à l'avance quand aucun joueur n'attend. »
+- « **Colonne lointaine** » : supprimer « Cache à part (`cache_far_columns`). »

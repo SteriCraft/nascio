@@ -9,9 +9,15 @@
 //! same chunks (edits included) with their one-block border, and only the chunks that may
 //! show a face: the client meshes it without its neighbours. The chunks no edit reaches are
 //! resampled straight from the generator's columns ([`ColumnSet::coarse_chunk`]), without
-//! filling them. It has its own cache, keyed by
-//! the column and the cell size. Its border reads the neighbouring columns: an edit drops the
-//! far columns of the edited column and of its eight neighbours.
+//! filling them. Its border reads the neighbouring columns: an edit drops the columns of the
+//! edited column and of its eight neighbours, full and far.
+//!
+//! Full and far columns share one memory cache, keyed by the column and the cell size
+//! ([`FULL`] for a full column), sized in bytes after the number of players
+//! ([`MemoryCap`]), the least recently used dropped first. Behind it, a disk cache
+//! ([`ColumnStore`], packs of 25 × 25 columns) keeps every column built with its version: a
+//! column whose version did not change is read from there instead of generated again, after
+//! a restart too.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +28,8 @@ use nascio_chunk::lod::{COARSE_CELLS, CoarseChunk, CoarseTint};
 use nascio_core::consts::CHUNKS_PER_AXIS;
 use nascio_core::coords::ChunkPos;
 use nascio_protocol::chunk::Column;
-use nascio_protocol::far::FarColumn;
+use nascio_protocol::far::{FULL, FarColumn};
+use nascio_protocol::store::ColumnStore;
 use nascio_voxel::chunk::ChunkDeltas;
 use nascio_voxel::{ColumnSet, DeltaStore, Terrain};
 use tokio::sync::{OnceCell, Semaphore};
@@ -36,61 +43,124 @@ pub struct Built {
 
 type Cell = Arc<OnceCell<Built>>;
 
-/// Statistics of one cache.
+/// Column and cell size ([`FULL`] for a full column).
+type Key = (i32, i32, u8);
+
+/// Statistics of one kind of column.
 #[derive(Debug, Default)]
 pub struct CacheStats {
     /// Columns built, and their compressed bytes.
     pub built: AtomicU64,
     pub built_bytes: AtomicU64,
-    /// Requests, and those served by a column already built.
+    /// Requests, and those served by a column already in memory.
     pub requests: AtomicU64,
     pub hits: AtomicU64,
-    /// Thread time spent building, µs.
+    /// Columns read from the disk cache instead of built.
+    pub disk_hits: AtomicU64,
+    /// Thread time spent building (or reading from the disk), µs.
     pub build_us: AtomicU64,
 }
 
-/// Cells of a bounded cache: at most `cap` entries (plus an eighth before a trim), the least
-/// recently used dropped first.
-struct Lru<K> {
-    /// Key, cell, last use.
-    map: Mutex<BTreeMap<K, (Cell, u64)>>,
-    clock: AtomicU64,
-    cap: usize,
+/// Size of the memory cache: `per_player` bytes for each player online, within `min` and
+/// `max`.
+#[derive(Clone, Copy, Debug)]
+pub struct MemoryCap {
+    pub min: u64,
+    pub per_player: u64,
+    pub max: u64,
 }
 
-impl<K: Ord + Copy> Lru<K> {
-    fn new(cap: usize) -> Self {
+impl MemoryCap {
+    pub fn bytes(&self, players: u32) -> u64 {
+        (u64::from(players) * self.per_player).clamp(self.min, self.max.max(self.min))
+    }
+}
+
+#[derive(Default)]
+struct Entries {
+    /// Cell, last use, bytes (0 until built).
+    map: BTreeMap<Key, (Cell, u64, u64)>,
+    bytes: u64,
+}
+
+/// Cells of a cache bounded in bytes: beyond its cap, the least recently used go until it
+/// holds seven eighths of it.
+struct Lru {
+    entries: Mutex<Entries>,
+    clock: AtomicU64,
+    cap: AtomicU64,
+}
+
+impl Lru {
+    fn new(cap: u64) -> Self {
         Self {
-            map: Mutex::new(BTreeMap::new()),
+            entries: Mutex::new(Entries::default()),
             clock: AtomicU64::new(0),
-            cap: cap.max(16),
+            cap: AtomicU64::new(cap),
         }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Entries> {
+        self.entries.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// The cell of `k`, made if needed.
-    fn cell(&self, k: K) -> Cell {
+    fn cell(&self, k: Key) -> Cell {
         let now = self.clock.fetch_add(1, Ordering::Relaxed);
-        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
-        let cell = {
-            let e = map.entry(k).or_insert_with(|| (Cell::default(), now));
-            e.1 = now;
-            e.0.clone()
-        };
-        if map.len() > self.cap + self.cap / 8 {
-            // Drop the least recently used eighth.
-            let mut uses: Vec<(u64, K)> = map.iter().map(|(k, e)| (e.1, *k)).collect();
-            uses.sort_unstable();
-            for (_, k) in uses.into_iter().take(map.len() - self.cap) {
-                map.remove(&k);
-            }
-        }
-        cell
+        let mut g = self.lock();
+        let e = g.map.entry(k).or_insert_with(|| (Cell::default(), now, 0));
+        e.1 = now;
+        e.0.clone()
     }
 
-    fn remove(&self, keys: impl IntoIterator<Item = K>) {
-        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+    /// `cell` of `k` holds `n` bytes now (if it is still the cache's).
+    fn filled(&self, k: Key, cell: &Cell, n: u64) {
+        let mut g = self.lock();
+        let Some(e) = g.map.get_mut(&k) else { return };
+        if !Arc::ptr_eq(&e.0, cell) || e.2 != 0 {
+            return;
+        }
+        e.2 = n;
+        g.bytes += n;
+        let cap = self.cap.load(Ordering::Relaxed);
+        if g.bytes > cap {
+            Self::trim(&mut g, cap / 8 * 7);
+        }
+    }
+
+    /// Drops the least recently used built cells until `to` bytes at most.
+    fn trim(g: &mut Entries, to: u64) {
+        let mut uses: Vec<(u64, Key)> = g
+            .map
+            .iter()
+            .filter(|e| e.1.2 > 0)
+            .map(|(k, e)| (e.1, *k))
+            .collect();
+        uses.sort_unstable();
+        for (_, k) in uses {
+            if g.bytes <= to {
+                break;
+            }
+            if let Some(e) = g.map.remove(&k) {
+                g.bytes -= e.2;
+            }
+        }
+    }
+
+    fn set_cap(&self, cap: u64) {
+        self.cap.store(cap, Ordering::Relaxed);
+        let mut g = self.lock();
+        if g.bytes > cap {
+            Self::trim(&mut g, cap / 8 * 7);
+        }
+    }
+
+    fn remove(&self, keys: impl IntoIterator<Item = Key>) {
+        let mut g = self.lock();
         for k in keys {
-            map.remove(&k);
+            if let Some(e) = g.map.remove(&k) {
+                g.bytes -= e.2;
+            }
         }
     }
 }
@@ -98,10 +168,12 @@ impl<K: Ord + Copy> Lru<K> {
 pub struct ColumnCache {
     terrain: Arc<Terrain>,
     deltas: Arc<DeltaStore>,
-    full: Lru<(i32, i32)>,
-    /// Column and cell size.
-    far: Lru<(i32, i32, u8)>,
+    memory: Lru,
+    cap: MemoryCap,
+    /// `None` without a disk cache, or once closed ([`Self::close_disk`]).
+    disk: Mutex<Option<ColumnStore>>,
     builders: Arc<Semaphore>,
+    threads: usize,
     /// Full columns (statistics).
     pub stats: CacheStats,
     /// Far columns (statistics).
@@ -117,23 +189,70 @@ pub fn wrap_column(cx: i32, cz: i32) -> (i32, i32) {
 }
 
 impl ColumnCache {
-    /// A cache of `cap` full columns and `far_cap` far columns, built on `threads` threads.
+    /// A cache sized by `cap` (no player yet), over the disk cache `disk` if any, built on
+    /// `threads` threads.
     pub fn new(
         terrain: Arc<Terrain>,
         deltas: Arc<DeltaStore>,
-        cap: usize,
-        far_cap: usize,
+        cap: MemoryCap,
+        disk: Option<ColumnStore>,
         threads: usize,
     ) -> Self {
         Self {
             terrain,
             deltas,
-            full: Lru::new(cap),
-            far: Lru::new(far_cap),
+            memory: Lru::new(cap.bytes(0)),
+            cap,
+            disk: Mutex::new(disk),
             builders: Arc::new(Semaphore::new(threads.max(1))),
+            threads: threads.max(1),
             stats: CacheStats::default(),
             far_stats: CacheStats::default(),
         }
+    }
+
+    /// Sizes the memory cache for `players` players online.
+    pub fn set_players(&self, players: u32) {
+        self.memory.set_cap(self.cap.bytes(players));
+    }
+
+    /// Bytes of the columns in memory, and the memory cache's cap.
+    pub fn memory_bytes(&self) -> (u64, u64) {
+        (
+            self.memory.lock().bytes,
+            self.memory.cap.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Bytes and packs of the disk cache (none without one).
+    pub fn disk_bytes(&self) -> Option<(u64, usize)> {
+        let d = self.disk();
+        let d = d.as_ref()?;
+        Some((d.bytes(), d.packs()))
+    }
+
+    fn disk(&self) -> std::sync::MutexGuard<'_, Option<ColumnStore>> {
+        self.disk.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Closes the disk cache (the server stops): its folder is free for another server.
+    pub fn close_disk(&self) {
+        self.disk().take();
+    }
+
+    /// Whether every builder is free (nothing asked by a player is being built).
+    pub fn idle(&self) -> bool {
+        self.builders.available_permits() == self.threads
+    }
+
+    /// Whether column `(cx, cz)` in cells of `cell` is in memory, built.
+    pub fn in_memory(&self, cx: i32, cz: i32, cell: u8) -> bool {
+        let (cx, cz) = wrap_column(cx, cz);
+        self.memory
+            .lock()
+            .map
+            .get(&(cx, cz, cell))
+            .is_some_and(|e| e.2 > 0)
     }
 
     /// The compressed column `(cx, cz)`, built if needed.
@@ -143,13 +262,7 @@ impl ColumnCache {
 
     /// [`get`](Self::get) with the column's version.
     pub async fn get_built(self: &Arc<Self>, cx: i32, cz: i32) -> anyhow::Result<Built> {
-        let k = wrap_column(cx, cz);
-        let me = self.clone();
-        self.serve(self.full.cell(k), &self.stats, move || {
-            let c = me.column(k.0, k.1);
-            Ok((c.version, c.compress()?))
-        })
-        .await
+        self.serve(cx, cz, FULL).await
     }
 
     /// The compressed far column `(cx, cz)` in cells of `cell` blocks (one of
@@ -171,37 +284,41 @@ impl ColumnCache {
         cell: u8,
     ) -> anyhow::Result<Built> {
         anyhow::ensure!(COARSE_CELLS.contains(&cell), "cell of {cell}");
-        let (cx, cz) = wrap_column(cx, cz);
-        let me = self.clone();
-        self.serve(self.far.cell((cx, cz, cell)), &self.far_stats, move || {
-            let c = me.far_column(cx, cz, cell);
-            Ok((c.version, c.compress()?))
-        })
-        .await
+        self.serve(cx, cz, cell).await
     }
 
-    /// The bytes of `cell`, built by `build` on a blocking thread if it is empty.
-    async fn serve(
-        &self,
-        cell: Cell,
-        stats: &CacheStats,
-        build: impl FnOnce() -> anyhow::Result<(u64, Vec<u8>)> + Send + 'static,
-    ) -> anyhow::Result<Built> {
+    /// The column `(cx, cz)` in cells of `cell`: from memory, else from the disk at its
+    /// current version, else built on a blocking thread (and written to the disk).
+    async fn serve(self: &Arc<Self>, cx: i32, cz: i32, cell: u8) -> anyhow::Result<Built> {
+        let (cx, cz) = wrap_column(cx, cz);
+        let k = (cx, cz, cell);
+        let stats = if cell == FULL {
+            &self.stats
+        } else {
+            &self.far_stats
+        };
         stats.requests.fetch_add(1, Ordering::Relaxed);
-        if cell.initialized() {
+        let slot = self.memory.cell(k);
+        if slot.initialized() {
             stats.hits.fetch_add(1, Ordering::Relaxed);
         }
-        let built = cell
+        let built = slot
             .get_or_try_init(|| async {
                 let _permit = self.builders.acquire().await?;
                 let start = std::time::Instant::now();
-                let (version, bytes) = tokio::task::spawn_blocking(build)
-                    .await
-                    .context("column builder")??;
-                stats.built.fetch_add(1, Ordering::Relaxed);
-                stats
-                    .built_bytes
-                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                let me = self.clone();
+                let (version, bytes, from_disk) =
+                    tokio::task::spawn_blocking(move || me.produce(cx, cz, cell))
+                        .await
+                        .context("column builder")??;
+                if from_disk {
+                    stats.disk_hits.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    stats.built.fetch_add(1, Ordering::Relaxed);
+                    stats
+                        .built_bytes
+                        .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                }
                 stats
                     .build_us
                     .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -210,17 +327,84 @@ impl ColumnCache {
                     bytes: Arc::from(bytes),
                 })
             })
-            .await?;
-        Ok(built.clone())
+            .await?
+            .clone();
+        self.memory.filled(k, &slot, built.bytes.len() as u64);
+        Ok(built)
     }
 
-    /// Drops a column (it was edited), and the far columns whose border reads it.
+    /// Builds column `(cx, cz)` in cells of `cell` into the disk cache only, if it is not
+    /// there at its current version (column built ahead: [`crate::prefetch`]). Whether it
+    /// was built; never without a disk cache.
+    pub async fn warm(self: &Arc<Self>, cx: i32, cz: i32, cell: u8) -> anyhow::Result<bool> {
+        if self.disk().is_none() {
+            return Ok(false);
+        }
+        let _permit = self.builders.acquire().await?;
+        let me = self.clone();
+        let start = std::time::Instant::now();
+        let built = tokio::task::spawn_blocking(move || {
+            let held = {
+                let v = me.version(cx, cz);
+                me.disk().as_mut().is_none_or(|d| d.has(cx, cz, cell, v))
+            };
+            if held {
+                return Ok::<_, anyhow::Error>(false);
+            }
+            me.produce(cx, cz, cell).map(|r| !r.2)
+        })
+        .await
+        .context("column builder")??;
+        if built {
+            let stats = if cell == FULL {
+                &self.stats
+            } else {
+                &self.far_stats
+            };
+            stats.built.fetch_add(1, Ordering::Relaxed);
+            stats
+                .build_us
+                .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+        Ok(built)
+    }
+
+    /// The column from the disk cache at its current version, or built: version, bytes, and
+    /// whether it came from the disk. A column built is written to the disk only if its
+    /// version did not change while it was read (an edit in between would be in its chunks
+    /// under the older version).
+    fn produce(&self, cx: i32, cz: i32, cell: u8) -> anyhow::Result<(u64, Vec<u8>, bool)> {
+        if let Some(d) = self.disk().as_mut() {
+            let v = self.version(cx, cz);
+            if let Some(bytes) = d.get(cx, cz, cell, v) {
+                return Ok((v, bytes, true));
+            }
+        }
+        let (version, bytes) = if cell == FULL {
+            let c = self.column(cx, cz);
+            (c.version, c.compress()?)
+        } else {
+            let c = self.far_column(cx, cz, cell);
+            (c.version, c.compress()?)
+        };
+        if self.version(cx, cz) == version
+            && let Some(d) = self.disk().as_mut()
+            && let Err(e) = d.put(cx, cz, cell, version, &bytes)
+        {
+            crate::say_err!("column cache on disk: {e:#}");
+        }
+        Ok((version, bytes, false))
+    }
+
+    /// Drops the columns whose chunks or border an edit of column `(cx, cz)` may change: the
+    /// column and its eight neighbours, full and far.
     pub fn invalidate(&self, cx: i32, cz: i32) {
-        self.full.remove([wrap_column(cx, cz)]);
-        self.far.remove((-1..=1).flat_map(|dz| {
+        self.memory.remove((-1..=1).flat_map(|dz| {
             (-1..=1).flat_map(move |dx| {
                 let (x, z) = wrap_column(cx + dx, cz + dz);
-                COARSE_CELLS.map(|cell| (x, z, cell))
+                std::iter::once(FULL)
+                    .chain(COARSE_CELLS)
+                    .map(move |cell| (x, z, cell))
             })
         }));
     }
@@ -317,5 +501,56 @@ impl ColumnCache {
     /// Builds a far column: [`Self::far_column`], compressed.
     pub fn build_far(&self, cx: i32, cz: i32, cell: u8) -> anyhow::Result<Vec<u8>> {
         self.far_column(cx, cz, cell).compress()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fill(lru: &Lru, k: Key, n: u64) -> Cell {
+        let c = lru.cell(k);
+        c.set(Built {
+            version: 0,
+            bytes: Arc::from(vec![0u8; n as usize]),
+        })
+        .unwrap();
+        lru.filled(k, &c, n);
+        c
+    }
+
+    #[test]
+    fn the_memory_cache_holds_its_bytes_least_recently_used_first() {
+        let lru = Lru::new(800);
+        for x in 0..8 {
+            fill(&lru, (x, 0, FULL), 100);
+        }
+        assert_eq!(lru.lock().bytes, 800);
+        // Column 0 used again; a ninth goes beyond the cap: down to 700 bytes, the oldest
+        // (1 and 2) gone.
+        lru.cell((0, 0, FULL));
+        fill(&lru, (8, 0, 4), 100);
+        let g = lru.lock();
+        assert_eq!(g.bytes, 700);
+        assert!(g.map.contains_key(&(0, 0, FULL)) && g.map.contains_key(&(8, 0, 4)));
+        assert!(!g.map.contains_key(&(1, 0, FULL)) && !g.map.contains_key(&(2, 0, FULL)));
+        drop(g);
+        // Removed and resized.
+        lru.remove([(0, 0, FULL)]);
+        assert_eq!(lru.lock().bytes, 600);
+        lru.set_cap(320);
+        assert!(lru.lock().bytes <= 280);
+    }
+
+    #[test]
+    fn the_cap_follows_the_players() {
+        let cap = MemoryCap {
+            min: 256,
+            per_player: 32,
+            max: 1024,
+        };
+        assert_eq!(cap.bytes(0), 256);
+        assert_eq!(cap.bytes(10), 320);
+        assert_eq!(cap.bytes(1_000), 1024);
     }
 }

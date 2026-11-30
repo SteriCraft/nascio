@@ -17,6 +17,7 @@ pub mod inventory;
 pub mod messages;
 pub mod player;
 pub mod sky;
+pub mod store;
 pub mod varint;
 
 /// Version of the protocol, checked at the handshake. Any change of a message or a codec

@@ -841,7 +841,17 @@ fn columns(
             .max(1),
         n => n,
     };
-    let cache = ColumnCache::new(terrain.clone(), deltas, 16, 16, threads);
+    let cache = ColumnCache::new(
+        terrain.clone(),
+        deltas,
+        nascio_server::columns::MemoryCap {
+            min: 16 << 20,
+            per_player: 0,
+            max: 16 << 20,
+        },
+        None,
+        threads,
+    );
     // The disc the server streams (`net.rs`, `offsets`): columns whose offset in chunks is
     // within the radius in chunks, as netbot counts them.
     let (pcx, pcz) = ((x / 32.0).floor() as i32, (z / 32.0).floor() as i32);
@@ -1029,7 +1039,17 @@ fn dict(dir: PathBuf, train: usize, test: usize, at: &str) -> anyhow::Result<()>
         terrain.blocks(),
         nascio_voxel::DeltaConfig::default(),
     ));
-    let cache = ColumnCache::new(terrain, deltas, 16, 16, 1);
+    let cache = ColumnCache::new(
+        terrain,
+        deltas,
+        nascio_server::columns::MemoryCap {
+            min: 16 << 20,
+            per_player: 0,
+            max: 16 << 20,
+        },
+        None,
+        1,
+    );
     let n = nascio_core::consts::CHUNKS_PER_AXIS;
     // Deterministic draws: training over the world; measure over the world and the disc.
     let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(0xD1C7);

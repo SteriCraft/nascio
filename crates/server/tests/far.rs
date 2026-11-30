@@ -30,7 +30,17 @@ fn cache() -> (Arc<ColumnCache>, Arc<Terrain>, Arc<DeltaStore>) {
         terrain.blocks(),
         DeltaConfig::default(),
     ));
-    let cache = Arc::new(ColumnCache::new(terrain.clone(), deltas.clone(), 64, 64, 2));
+    let cache = Arc::new(ColumnCache::new(
+        terrain.clone(),
+        deltas.clone(),
+        nascio_server::columns::MemoryCap {
+            min: 16 << 20,
+            per_player: 0,
+            max: 16 << 20,
+        },
+        None,
+        2,
+    ));
     (cache, terrain, deltas)
 }
 

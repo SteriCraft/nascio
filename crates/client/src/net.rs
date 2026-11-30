@@ -29,8 +29,8 @@ use quinn::rustls::RootCertStore;
 use quinn::rustls::pki_types::CertificateDer;
 use tokio::sync::mpsc;
 
-use crate::disk::{ColumnStore, PACK, pack_of, packs_around};
 use crate::time::{ServerTime, unix_ms};
+use nascio_protocol::store::{ColumnStore, Evict, PACK, pack_of, packs_around};
 
 /// Where the client keeps what it received (`client-cache/`, spec §8.3), and how many bytes
 /// of columns at most.
@@ -315,10 +315,12 @@ pub async fn connect_cached(
         Some((world.join(format!("columns-{id}")), c.column_bytes))
     });
     let store: Option<Store> = match dir {
-        Some((dir, cap)) => tokio::task::spawn_blocking(move || ColumnStore::open(&dir, cap))
-            .await?
-            .ok()
-            .map(|s| Arc::new(Mutex::new(s))),
+        Some((dir, cap)) => {
+            tokio::task::spawn_blocking(move || ColumnStore::open(&dir, cap, Evict::Farthest))
+                .await?
+                .ok()
+                .map(|s| Arc::new(Mutex::new(s)))
+        }
         None => None,
     };
     let cache_stats = Arc::new(CacheStats::default());
