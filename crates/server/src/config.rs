@@ -179,6 +179,9 @@ pub struct ServerConfig {
     /// Full columns within this distance are sent before the far ones, metres: the ground
     /// around the player first, then the far view, then the other full columns.
     pub near_first_m: u32,
+    /// The horizon tiles asked go once the full columns within this distance are sent,
+    /// before the other columns, metres (the client's chunks wait for its horizon).
+    pub tiles_after_m: u32,
     /// Within each of these parts, the columns ahead of the player (its motion, or its gaze
     /// when it stands still) go before those on the sides and behind (`[ahead]`,
     /// `nascio_core::ahead`).
@@ -256,6 +259,7 @@ impl Default for ServerConfig {
                 },
             ],
             near_first_m: 128,
+            tiles_after_m: 128,
             ahead: nascio_core::ahead::Ahead::default(),
             player: PlayerParams::default(),
         }

@@ -1207,15 +1207,20 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
                 columns: columns.to_vec(),
             });
         }
-        // The horizon tiles asked go once the ground around the player is sent, before the
-        // rest: the client shows its columns only once its horizon, made of them, has a hole
-        // for them (after a teleport, a 4 096 m view would wait for 20 s of columns).
+        // The horizon tiles asked go once the ground around the player is sent (within
+        // `tiles_after_m`), before the rest: the client shows its columns only once its
+        // horizon, made of them, has a hole for them (after a teleport, a 4 096 m view would
+        // wait for 20 s of columns).
         let near_held = {
+            let t = cfg.tiles_after_m.div_ceil(CHUNK_SIZE as u32) as i32;
             let subs = link.subs.lock().unwrap_or_else(|e| e.into_inner());
-            plan[..near_len(&plan)].iter().all(|&((dx, dz), _)| {
-                subs.get(&wrap_column(pcx + dx, pcz + dz))
-                    .is_some_and(|&held| far::keeps(&cfg.rings, held, dx, dz, margin))
-            })
+            plan[..near_len(&plan)]
+                .iter()
+                .filter(|&&((dx, dz), _)| dx * dx + dz * dz <= t * t)
+                .all(|&((dx, dz), _)| {
+                    subs.get(&wrap_column(pcx + dx, pcz + dz))
+                        .is_some_and(|&held| far::keeps(&cfg.rings, held, dx, dz, margin))
+                })
         };
         if near_held {
             send_tiles(&conn, &link, &shared, &mut flight, &mut tokens);

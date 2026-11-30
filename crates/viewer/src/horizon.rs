@@ -191,6 +191,9 @@ pub struct Horizon {
     level_max: Vec<f32>,
     /// Displayed centre and level-0 hole.
     center: Option<(i32, i32)>,
+    /// The camera left the displayed level 0 (a teleport): the horizon is hidden and the
+    /// chunks show without waiting for a hole, until the horizon of the new centre is built.
+    stale: bool,
     hole: Arc<BTreeSet<(i32, i32)>>,
     /// Bumped at each new displayed hole (the streamer looks at its columns again).
     pub hole_version: u64,
@@ -220,6 +223,7 @@ impl Horizon {
             triangles: vec![0; levels],
             level_max: vec![0.0; levels],
             center: None,
+            stale: false,
             hole: Arc::default(),
             hole_version: 0,
             target: None,
@@ -255,9 +259,9 @@ impl Horizon {
         self.colors = colors;
     }
 
-    /// Whether a horizon is on screen.
+    /// Whether a horizon is on screen (not while the camera is outside its level 0).
     pub fn is_displayed(&self) -> bool {
-        self.center.is_some()
+        self.center.is_some() && !self.stale
     }
 
     /// Whether the displayed horizon leaves chunk column `key` to the chunks.
@@ -577,6 +581,14 @@ pub fn update_horizon(
         }
     }
 
+    // A camera outside the displayed level 0 (a teleport) has no hole to show its chunks in:
+    // the old horizon goes until the new one is built, and the chunks show as they come.
+    h.stale = h.center.is_some_and(|c| {
+        let half = h.cfg.half_extent(0);
+        nascio_core::torus::delta_f64(f64::from(c.0), cam.pos.x).abs() > half
+            || nascio_core::torus::delta_f64(f64::from(c.1), cam.pos.z).abs() > half
+    });
+
     // 2. Visibility: with the display curvature, a level whose nearest point lies beyond the
     // visible range of the highest displayed point is entirely below the horizon.
     let range = match settings.curvature_radius_m {
@@ -594,7 +606,7 @@ pub fn update_horizon(
             // The camera is at most half a snap step from the centre (per axis).
             h.cfg.half_extent(level - 1) - h.cfg.snap()
         };
-        let show = settings.horizon && near <= range;
+        let show = settings.horizon && !h.stale && near <= range;
         let target_vis = if show {
             Visibility::Inherited
         } else {
