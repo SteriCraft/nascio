@@ -211,6 +211,7 @@ impl Bench {
 }
 
 /// Moves the camera along the path (before streaming).
+#[allow(clippy::too_many_arguments)]
 pub fn drive(
     mut bench: ResMut<Bench>,
     mut cam: ResMut<FlyCam>,
@@ -219,13 +220,15 @@ pub fn drive(
     horizon: Res<HorizonStats>,
     time: Res<Time<Real>>,
     mut commands: Commands,
+    loading: Res<crate::loading::Loading>,
 ) {
     let dt = time.delta_secs_f64();
     let b = &mut *bench;
     match &mut b.phase {
         Phase::Loading { settled, waited } => {
             *waited += dt;
-            let loaded = streamer.missing == 0 && horizon.pending == 0;
+            // The loading veil is gone too: no measured frame shows it.
+            let loaded = loading.done && streamer.missing == 0 && horizon.pending == 0;
             *settled = if loaded { *settled + 1 } else { 0 };
             if *settled >= b.file.settle_frames || *waited >= b.file.max_load_s {
                 info!(

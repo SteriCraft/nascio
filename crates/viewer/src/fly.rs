@@ -1743,8 +1743,10 @@ pub fn fly_input(
     chat: Res<crate::chat::ChatBox>,
     pause: Res<crate::pause::Pause>,
     life: Res<crate::player::Life>,
+    loading: Res<crate::loading::Loading>,
 ) {
-    if cam.scripted {
+    // The camera stays put while the first load lasts.
+    if cam.scripted || !loading.done {
         return;
     }
     // God mode captures the mouse (cross at the centre, right click places), and so does

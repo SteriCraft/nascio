@@ -220,14 +220,18 @@ pub fn god_input(
     mut gizmos: Gizmos,
     remote: Option<Res<crate::remote::Remote>>,
     life: Res<crate::player::Life>,
-    chat: Res<crate::chat::ChatBox>,
-    pause: Res<crate::pause::Pause>,
+    (chat, pause, loading): (
+        Res<crate::chat::ChatBox>,
+        Res<crate::pause::Pause>,
+        Res<crate::loading::Loading>,
+    ),
 ) {
     // Connected, god mode is the server's.
     if let Some(r) = &remote {
         god.on = r.god.load(Ordering::Relaxed);
     }
-    if cam.scripted || chat.open || pause.open {
+    // Nothing is placed or broken while the first load lasts.
+    if cam.scripted || chat.open || pause.open || !loading.done {
         return;
     }
     match &remote {

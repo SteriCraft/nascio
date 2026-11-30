@@ -51,19 +51,19 @@ pub fn track_loading(
     }
 }
 
-/// The veil, "Chargement" and a spinner, while the first load lasts. Not in the benchmark
-/// (it waits for the same load before measuring), nor under the pause menu or a
-/// disconnection, which take the middle of the screen.
+/// The veil, "Chargement" and a spinner, while the first load lasts (the player neither
+/// moves nor turns meanwhile: `fly_input`, `player::walk`, `god_input`). The benchmark
+/// measures only once it is over. Not under the pause menu or a disconnection, which take
+/// the middle of the screen.
 pub fn loading_ui(
     mut contexts: EguiContexts,
     loading: Res<Loading>,
     pause: Res<crate::pause::Pause>,
-    bench: Option<Res<crate::bench::Bench>>,
     remote: Option<Res<crate::remote::Remote>>,
 ) -> Result {
     let closed =
         remote.is_some_and(|r| r.closed.lock().unwrap_or_else(|e| e.into_inner()).is_some());
-    if loading.done || pause.open || bench.is_some() || closed {
+    if loading.done || pause.open || closed {
         return Ok(());
     }
     let ctx = contexts.ctx_mut()?;

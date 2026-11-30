@@ -80,11 +80,13 @@ pub fn walk(
     god: Res<crate::god::God>,
     mut cam: ResMut<FlyCam>,
     mut life: ResMut<Life>,
+    loading: Res<crate::loading::Loading>,
 ) {
     let Some(remote) = remote else { return };
     let now_s = time.elapsed_secs_f64();
-    // Writing in the chat, in the menu or in a capture: no key reaches the player.
-    let free = !(chat.open || pause.open || cam.scripted);
+    // Writing in the chat, in the menu, in a capture or during the first load: no key reaches
+    // the player (the camera does not turn either: `fly_input`).
+    let free = !(chat.open || pause.open || cam.scripted || !loading.done);
     let held = |k: KeyCode| free && keys.pressed(k);
     let controls = Controls {
         forward: held(KeyCode::KeyW),
