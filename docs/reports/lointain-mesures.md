@@ -375,3 +375,17 @@ Les passes d'ombre ne sont pas chronométrées par Bevy : le « GPU » du banc (
 
 ### Choix à faire (auteur)
 L'étape 8 telle que prévue ne servirait à rien. Pistes à la place : borner la règle des niveaux de détail à grande vue (par exemple la pleine résolution jamais au-delà de 682 ou 1 024 m), ou des ombres moins chères (distance des ombres plus courte à grande vue, feuillage sans ombre au loin).
+
+### Choix de l'auteur et résultat (2026-11-30)
+Décisions : pleine résolution plafonnée à 512 m quelle que soit la vue (`curvature::FULL_DETAIL_MAX_M` ; les cellules de 4 suivent toujours les deux tiers de la vue) ; distance des ombres au plus 1 024 m (1 200 avant) ; distance de transparence au plus 1 024 m, ou 512 m si c'est plus économe. Même vol (`profile-forest-4096.toml`, 4 096 m local) et vol de 2 048 m (`profile-forest.toml`) :
+
+| Réglage | Image, ms (moyenne ; p95) | GPU chronométré, ms | Quads |
+|---|---|---|---|
+| 4 096 m, avant | 35,1 ; 39,0 | 15,1 | 23,1 M |
+| 4 096 m, après (transparence par défaut, 128 m) | **19,6 ; 29,7** | 10,8 | 9,8 M |
+| 4 096 m, après, transparence à 512 m | 30,4 ; 33,9 | 14,9 | 13,6 M |
+| 4 096 m, après, transparence à 1 024 m | 30,7 ; 33,5 | 15,1 | 13,7 M |
+| 2 048 m, après (transparence 128 m) | 17,1 ; 19,7 | 9,5 | 6,0 M |
+
+- La transparence coûte autant à 1 024 m qu'à 512 m : le feuillage ajouré n'existe que dans les chunks en pleine résolution, qui s'arrêtent à 512 m. Le curseur s'arrête donc à 512 m (`settings::TRANSPARENCY_MAX`). La pousser de 128 à 512 m coûte environ 11 ms par image sur ce portable (L17 : surtout les ombres du feuillage ajouré).
+- Le p95 de 4 096 m reste à 30 ms : les passages complets du fil principal (L24).

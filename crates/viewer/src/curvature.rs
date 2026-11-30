@@ -91,15 +91,29 @@ pub const DEFAULT_LOD_DISTANCES_M: [f32; 2] = [256.0, 512.0];
 /// Default of [`RenderConfig::lod_view_fractions`] (author's choice).
 pub const DEFAULT_LOD_VIEW_FRACTIONS: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
 
-/// Where each level of detail starts for a view distance, m (0: level off).
+/// Full resolution never goes beyond this distance, m, whatever the view (author's decision,
+/// 2026-11-30): at a 4 096 m view the fractions would keep it to 1 365 m, and the shadows
+/// would draw all of it (`reports/lointain-mesures.md`, step 8).
+pub const FULL_DETAIL_MAX_M: f32 = 512.0;
+
+/// Where each level of detail starts for a view distance, m (0: level off): the larger of
+/// its distance and its fraction of the view; cells of 2 start at [`FULL_DETAIL_MAX_M`] at
+/// most, and cells of 4 never before them.
 pub fn lod_starts(distances_m: [f32; 2], fractions: [f32; 2], view_m: f32) -> [f32; 2] {
-    std::array::from_fn(|i| {
+    let mut s: [f32; 2] = std::array::from_fn(|i| {
         if distances_m[i] > 0.0 {
             distances_m[i].max(fractions[i] * view_m)
         } else {
             0.0
         }
-    })
+    });
+    if s[0] > 0.0 {
+        s[0] = s[0].min(FULL_DETAIL_MAX_M);
+        if s[1] > 0.0 {
+            s[1] = s[1].max(s[0]);
+        }
+    }
+    s
 }
 
 /// Default of [`RenderConfig::lod_cell8_m`]: the server's ring of cells of 8.
@@ -489,6 +503,10 @@ mod tests {
         // A short view never pulls them in: at 512 m no cells of 4 within the view.
         assert_eq!(at(512.0), [256.0, 512.0]);
         assert_eq!(lod_starts([0.0, 512.0], f, 1024.0)[0], 0.0);
+        // Full resolution stops at 512 m whatever the view; cells of 4 still follow it.
+        assert_eq!(at(2048.0), [512.0, 1365.0]);
+        assert_eq!(at(4096.0), [512.0, 2731.0]);
+        assert_eq!(lod_starts([1000.0, 600.0], [0.0; 2], 512.0), [512.0, 600.0]);
     }
 
     #[test]

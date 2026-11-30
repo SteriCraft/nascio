@@ -101,12 +101,13 @@ pub struct FlySettings {
     pub region_from_m: f32,
 }
 
-/// Range of the shadow distance, m (the default is the former fixed value).
+/// Range of the shadow distance, m (the default is the largest; at most 1 024 m: author's
+/// decision, 2026-11-30).
 pub const SHADOW_MIN: f32 = 128.0;
-pub const SHADOW_MAX: f32 = 1_200.0;
+pub const SHADOW_MAX: f32 = 1_024.0;
 
 /// The sun's shadow cascades for a shadow distance (three cascades; the first one a tenth of
-/// the distance, as the former fixed 120 m of 1 200 m).
+/// the distance).
 pub fn shadow_cascades(distance_m: f32) -> bevy::light::CascadeShadowConfig {
     let d = distance_m.clamp(SHADOW_MIN, SHADOW_MAX);
     bevy::light::CascadeShadowConfigBuilder {

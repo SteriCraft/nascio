@@ -55,5 +55,10 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Boîte de démarrage** : section « Caches et génération anticipée », grisée tant que « Régler ici » n'est pas coché ; cocher, changer une valeur (par exemple le disque à 0), démarrer : `stats` affiche « on disk none » ; au démarrage suivant, la boîte a gardé les valeurs.
 - [ ] **Vol rapide** (administrateur, `fly`) : traverser quelques kilomètres à pleine vitesse. Attendu : le sol devant arrive au moins aussi vite qu'avant ; « prefetched » augmente dans `stats`.
 
+## Pleine résolution, ombres et transparence (2026-11-30)
+- [ ] **Vue de 4 096 m** : le temps d'image (F3) doit être nettement plus bas qu'avant (environ 20 ms au lieu de 35 sur le portable en vol local). Au-delà de 512 m, le relief passe en cellules de 2 : regarder s'il se voit, de près comme en hauteur.
+- [ ] **Paramètres** : « Distance des ombres » s'arrête à 1 024 m, « Distance de transparence » à 512 m ; une valeur plus grande gardée dans `client-settings.toml` est ramenée à ces bornes.
+- [ ] **Transparence à 512 m** : le feuillage ajouré va jusqu'à 512 m, puis devient opaque sans saut gênant (là où commencent les cellules de 2).
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

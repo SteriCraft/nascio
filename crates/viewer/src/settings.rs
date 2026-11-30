@@ -132,12 +132,16 @@ impl Saved {
     }
 }
 
-/// Range of the "Distance de transparence" slider, m (one chunk to the view distance).
+/// Range of the "Distance de transparence" slider, m: one chunk to the end of the full
+/// resolution (512 m, `curvature::FULL_DETAIL_MAX_M`), beyond which foliage is drawn in
+/// cells and opaque anyway (author's decision, 2026-11-30: 1 024 m or 512 m, whichever is
+/// cheaper; they cost the same, since the cut-out ends with the full resolution).
 const TRANSPARENCY_MIN: f32 = CHUNK_SIZE as f32;
+pub const TRANSPARENCY_MAX: f32 = crate::curvature::FULL_DETAIL_MAX_M;
 
 /// Cut-out radius, chunk columns, of a transparency distance in m.
 fn cutout_chunks(distance_m: f32) -> i32 {
-    (distance_m.clamp(TRANSPARENCY_MIN, VIEW_MAX) / CHUNK_SIZE as f32).round() as i32
+    (distance_m.clamp(TRANSPARENCY_MIN, TRANSPARENCY_MAX) / CHUNK_SIZE as f32).round() as i32
 }
 
 /// The "Paramètres" window, shown while `open`: a change applies at once, closing it (cross
@@ -294,7 +298,7 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                         saved.transparency,
                         egui::Slider::new(
                             &mut saved.transparency_distance_m,
-                            TRANSPARENCY_MIN..=VIEW_MAX,
+                            TRANSPARENCY_MIN..=TRANSPARENCY_MAX,
                         )
                         .suffix(" m")
                         .step_by(CHUNK_SIZE as f64),
@@ -344,6 +348,9 @@ mod tests {
         assert!(fly.foliage_cutout_chunks < 0);
         // Out of range distances are clamped.
         assert_eq!(cutout_chunks(0.0), 1);
-        assert_eq!(cutout_chunks(1e6), (VIEW_MAX / CHUNK_SIZE as f32) as i32);
+        assert_eq!(
+            cutout_chunks(1e6),
+            (TRANSPARENCY_MAX / CHUNK_SIZE as f32) as i32
+        );
     }
 }
