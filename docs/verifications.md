@@ -9,7 +9,7 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - Client : `cargo run -p nascio-viewer --release -- --connect 127.0.0.1:7777`, distance de vue 2 048 m (Paramètres). F3 montre les colonnes, les quads et le temps d'image.
 
 ## Lointain réduit envoyé par le serveur (étape 1, 2026-11-29)
-- [ ] **Traversée d'un anneau en vol**, à 1 024 m (colonnes complètes ↔ cellules de 4) puis à 2 048 m : voler en ligne droite quelques kilomètres, à basse altitude (50 à 100 m) puis plus haut. Attendu : pas de trou qui s'ouvre puis se referme, pas de colonne qui clignote ; un changement de niveau visible au plus comme un léger saut de détail, à 64 m près (hystérésis).
+- [x] **Traversée d'un anneau en vol**, à 1 024 m (colonnes complètes ↔ cellules de 4) puis à 2 048 m : voler en ligne droite quelques kilomètres, à basse altitude (50 à 100 m) puis plus haut. Attendu : pas de trou qui s'ouvre puis se referme, pas de colonne qui clignote ; un changement de niveau visible au plus comme un léger saut de détail, à 64 m près (hystérésis).
 - [ ] **Va-et-vient sur la limite** : faire des allers-retours de 50 m de part et d'autre d'une limite d'anneau. Attendu : rien ne change (la colonne garde son niveau dans la marge).
 - [ ] **Limite des 1 024 m de près** (L22) : se poser sur un relief marqué (falaise, rive, lisière) à environ 1 000 m d'un point, et regarder la jonction entre colonnes complètes et cellules de 4. Attendu : au plus une marche de 4 m, sans fente ni face manquante (les jupes cachent les fentes).
 - [ ] **Côte et lac au loin** : une côte ou un grand lac entre 1 et 2 km. Attendu : l'eau ne recule ni n'avance de façon gênante par rapport aux colonnes complètes, sa teinte reste continue (la profondeur d'une cellule est maintenant la plus grande de ses colonnes).
@@ -44,12 +44,12 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 
 ## Écran de chargement (2026-11-30)
 - [x] **Blocage pendant le chargement** (vu par l'auteur le 2026-11-30) : ni les touches ni la souris ne déplacent le joueur ou la caméra.
-- [ ] **Fin du voile à 512 m** (changé le 2026-11-30 à la demande de l'auteur) : le voile part dès que les colonnes à moins de 512 m sont affichées (toutes, avec une vue plus courte) ; le lointain et l'horizon continuent d'arriver ensuite.
-- [ ] **Saisie au clavier** : dans Paramètres, taper 2048 dans la case de « Distance de vue » donne bien 2 048 (la valeur s'applique à la validation ; avant, la frappe donnait 1 920).
-- [ ] **Commandes du chat** : `/help` liste les commandes (`/help` seule pour un joueur ; avec `/teleport (tp) …` pour un administrateur) ; `/tp <x> <z>` téléporte comme `/teleport` ; `tp <nom> <x> <z>` marche dans la console du serveur.
-- [ ] **Panneau F3** (changé le 2026-11-30) : la deuxième ligne affiche `lat` et `lon` ; plus de bloc de sol ni de section ciel et téléportation sous l'horizon.
-- [ ] **`/god`** : en administrateur, `/god` bascule le mode dieu, `/god on` et `/god off` le forcent ; `/help` le liste ; G ne fait plus rien en jeu connecté. Un `admin <nom> on` en console permet `/god` sans reconnexion.
-- [ ] **Lumière ambiante** : la case des Paramètres (cochée par défaut) éteint et rallume le plancher de lumière la nuit ; le choix reste après un redémarrage du client.
+- [x] **Fin du voile à 512 m** (changé le 2026-11-30 à la demande de l'auteur) : le voile part dès que les colonnes à moins de 512 m sont affichées (toutes, avec une vue plus courte) ; le lointain et l'horizon continuent d'arriver ensuite.
+- [x] **Saisie au clavier** : dans Paramètres, taper 2048 dans la case de « Distance de vue » donne bien 2 048 (la valeur s'applique à la validation ; avant, la frappe donnait 1 920).
+- [x] **Commandes du chat** : `/help` liste les commandes (`/help` seule pour un joueur ; avec `/teleport (tp) …` pour un administrateur) ; `/tp <x> <z>` téléporte comme `/teleport` ; `tp <nom> <x> <z>` marche dans la console du serveur.
+- [x] **Panneau F3** (changé le 2026-11-30) : la deuxième ligne affiche `lat` et `lon` ; plus de bloc de sol ni de section ciel et téléportation sous l'horizon.
+- [x] **`/god`** : en administrateur, `/god` bascule le mode dieu, `/god on` et `/god off` le forcent ; `/help` le liste ; G ne fait plus rien en jeu connecté. Un `admin <nom> on` en console permet `/god` sans reconnexion.
+- [x] **Lumière ambiante** : la case des Paramètres (cochée par défaut) éteint et rallume le plancher de lumière la nuit ; le choix reste après un redémarrage du client.
 - [ ] **Première connexion** (cache de colonnes vide, ou `column_cache_mb = 0`) : un voile gris transparent couvre le monde, avec « Chargement » au centre et une icône qui tourne, jusqu'à ce que toutes les colonnes à portée et l'horizon soient là (une douzaine de secondes en forêt à 2 048 m) ; il disparaît d'un coup, sans revenir quand on se déplace ensuite.
 - [ ] **Seconde connexion** au même endroit : le voile ne reste qu'un instant.
 - [ ] **Échap pendant le chargement** : le menu de pause remplace le texte (le voile du menu reste) ; en reprenant, le voile de chargement revient s'il n'est pas fini.
