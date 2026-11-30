@@ -389,3 +389,44 @@ Décisions : pleine résolution plafonnée à 512 m quelle que soit la vue (`cur
 
 - La transparence coûte autant à 1 024 m qu'à 512 m : le feuillage ajouré n'existe que dans les chunks en pleine résolution, qui s'arrêtent à 512 m. Le curseur s'arrête donc à 512 m (`settings::TRANSPARENCY_MAX`). La pousser de 128 à 512 m coûte environ 11 ms par image sur ce portable (L17 : surtout les ombres du feuillage ajouré).
 - Le p95 de 4 096 m reste à 30 ms : les passages complets du fil principal (L24).
+
+## Étape 9 : revue du budget par client — mesures (2026-11-30)
+`client_budget_bytes_per_s` vaut 1 Mio/s depuis le 2026-11-28. Hypothèses de travail du serveur (`roadmap-serveur.md`, non confirmées) : sortie de 1 Gbit/s (100 Mbit/s garantis), 500 joueurs.
+
+### Remplissage d'un client neuf selon le budget
+`netbot`, client sans cache, serveur au cache disque plein (la génération ne limite pas), forêt, vue de 2 048 m (11,8 Mo de colonnes) :
+
+| Budget | Remplissage | 10 % | 50 % | 90 % |
+|---|---|---|---|---|
+| 256 Kio/s | 43,9 s | 1,1 s | 6,9 s | 29,9 s |
+| 512 Kio/s | 21,5 s | 0,1 s | 3,0 s | 14,4 s |
+| 1 Mio/s (actuel) | 10,3 s | 0,1 s | 1,1 s | 6,8 s |
+| 2 Mio/s | 4,7 s | 0,1 s | 0,3 s | 2,9 s |
+| 4 Mio/s | 1,9 s | 0,1 s | 0,2 s | 1,0 s |
+
+- Le remplissage suit exactement le budget. Le sol proche (colonnes complètes à moins de 128 m) arrive en premier quel que soit le budget.
+- À 4 096 m (17,6 Mo), compter environ 16 s à 1 Mio/s et 8 s à 2 Mio/s.
+- Un client qui revient au même endroit ne reçoit presque rien (étape 6) : le budget ne compte que pour les lieux nouveaux.
+
+### Débit nécessaire en se déplaçant (estimation)
+À partir de la densité des anneaux en forêt (le biome le plus lourd) : colonnes complètes 2,73 o/m², cellules de 4 m 0,26 o/m², de 8 m 0,15 o/m². En ligne droite, chaque limite d'anneau de rayon R balaie 2R mètres carrés par mètre parcouru : environ 7,2 Ko par mètre à 2 048 m de vue (dont 5,6 pour les colonnes qui deviennent complètes), 9 Ko par mètre à 4 096 m.
+
+| Déplacement | Vue de 2 048 m | Vue de 4 096 m |
+|---|---|---|
+| Marche (4,3 m/s) | 31 Ko/s | 39 Ko/s |
+| Course (5,6 m/s) | 40 Ko/s | 50 Ko/s |
+| Vol du client (20 m/s) | 144 Ko/s | 180 Ko/s |
+| Vol au maximum du serveur (120 m/s) | 0,86 Mo/s | 1,08 Mo/s |
+
+Le budget de 1 Mio/s ne limite donc qu'à l'arrivée sur un lieu nouveau et en vol très rapide.
+
+### Le serveur entier
+- 500 joueurs qui marchent : environ 20 Mo/s (160 Mbit/s) de colonnes, plus les entités ; au-delà des 100 Mbit/s garantis, sous le 1 Gbit/s.
+- Des arrivées simultanées : chacune prend jusqu'au budget entier. 100 Mbit/s (12,5 Mo/s) ne portent qu'une douzaine de remplissages à 1 Mio/s à la fois. Rien aujourd'hui ne borne la sortie totale du serveur : au-delà de la capacité du lien, c'est le contrôle de congestion de QUIC qui ralentit chaque connexion, sans ordre de priorité entre les joueurs.
+- La capacité du lien d'un client est déjà prise en compte : le serveur n'a que 16 colonnes en vol par client (`columns_in_flight`) et attend leur envoi, donc un lien lent ralentit le flux de lui-même (non mesuré : la boucle locale n'a pas de limite).
+
+### Choix à faire (auteur)
+1. Garder 1 Mio/s par client et ajouter une **sortie totale du serveur** (`server_budget_bytes_per_s`) partagée équitablement entre les clients qui ont des colonnes en attente (recommandé).
+2. La même chose avec **2 Mio/s par client** (remplissage de 2 048 m en 4,7 s).
+3. Baisser à 512 Kio/s : remplissage deux fois plus long, sans gain en marche.
+4. Ne rien changer.
