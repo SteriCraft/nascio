@@ -33,7 +33,7 @@ use nascio_chunk::lod::{CoarseTint, MeshDetail, mesh_chunk_detail};
 use nascio_core::astro::AstroConfig;
 use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS};
 use nascio_core::coords::{BlockPos, ChunkPos, WorldPos};
-use nascio_core::geo::{latitude, longitude, seam_distance};
+use nascio_core::geo::{latitude, longitude};
 use nascio_core::time::GameClock;
 use nascio_core::torus::{delta, delta_chunks};
 use nascio_voxel::mesh::MeshData;
@@ -1969,10 +1969,9 @@ pub fn hud(
         .show(ctx, |ui| {
             ui.monospace(format!("x {:>9.1}  y {:>7.1}  z {:>9.1}", p.x, p.y, p.z));
             ui.monospace(format!(
-                "lat {:+7.2}°  lon {:6.2}°  seam {:6.0} m",
+                "lat {:+7.2}°  lon {:6.2}°",
                 latitude(p.z).to_degrees(),
-                longitude(p.x).to_degrees(),
-                seam_distance(p.z)
+                longitude(p.x).to_degrees()
             ));
             match &surface {
                 Some(h) => {

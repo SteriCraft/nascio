@@ -1,8 +1,8 @@
 //! The client's settings, kept in `client-settings.toml` next to the executable: the account
 //! (name and secret, saved after a successful connection), the last server address, and the
 //! display settings of the "Paramètres" window (view distance, horizon, transparency and its
-//! distance, shadows, their distance and alpha shadows, vsync, fullscreen, faintest star, field of view) and of
-//! the game (automatic jump). The display curvature is fixed (`curvature::DEFAULT_RADIUS_M`;
+//! distance, shadows, their distance and alpha shadows, ambient light, vsync, fullscreen, faintest star,
+//! field of view) and of the game (automatic jump). The display curvature is fixed (`curvature::DEFAULT_RADIUS_M`;
 //! `--curvature-radius` or `--render-config` for development).
 //!
 //! The command line overrides them for the session without saving. Benchmarks and captures
@@ -40,6 +40,8 @@ pub struct Saved {
     pub shadow_distance_m: f32,
     /// Shadows of see-through foliage cut out too ("Ombres alpha"); off, they are solid.
     pub alpha_shadows: bool,
+    /// A floor of light that keeps the relief readable at night ("Lumière ambiante").
+    pub ambient_light: bool,
     pub vsync: bool,
     pub fullscreen: bool,
     pub star_mag_limit: f64,
@@ -69,6 +71,7 @@ impl Default for Saved {
             shadows: fly.shadows,
             shadow_distance_m: fly.shadow_distance_m,
             alpha_shadows: fly.alpha_shadows,
+            ambient_light: fly.night_floor,
             vsync: fly.vsync,
             fullscreen: false,
             star_mag_limit: fly.star_mag_limit,
@@ -126,6 +129,7 @@ impl Saved {
             .shadow_distance_m
             .clamp(crate::fly::SHADOW_MIN, crate::fly::SHADOW_MAX);
         s.alpha_shadows = self.alpha_shadows;
+        s.night_floor = self.ambient_light;
         s.vsync = self.vsync;
         s.fullscreen = self.fullscreen;
         s.star_mag_limit = self.star_mag_limit;
@@ -310,6 +314,13 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                         .step_by(CHUNK_SIZE as f64)
                         .update_while_editing(false),
                     )
+                    .changed();
+                ui.end_row();
+
+                ui.label("Lumière ambiante");
+                changed |= ui
+                    .checkbox(&mut saved.ambient_light, "")
+                    .on_hover_text("Un minimum de lumière garde le relief lisible la nuit")
                     .changed();
                 ui.end_row();
 
