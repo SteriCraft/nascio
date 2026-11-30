@@ -432,3 +432,21 @@ Le budget de 1 Mio/s ne limite donc qu'à l'arrivée sur un lieu nouveau et en v
 4. Ne rien changer.
 
 Décision de l'auteur (2026-11-30) : garder 1 Mio/s pour le moment.
+
+## Chargement dans la direction du joueur — mesures (2026-11-30)
+
+Demande de l'auteur pendant les vérifications : charger d'abord devant le joueur. Mesures avec `netbot` sur le monde `out/m2/world-42`, à la forêt (58 200, 38 600), avec un rayon de 2 112 m et un budget de 1 Mio/s. Le serveur part à froid, sans cache ni génération anticipée. On compare `[ahead] weight = 0` (l'ordre d'avant) et `weight = 1`.
+
+| Mesure | Poids 0 | Poids 1 |
+|---|---|---|
+| Arrivée, regard fixe : 50 % du quart de vue regardé (3 464 colonnes à 45° du regard) | 3,1 s | 1,4 s |
+| Arrivée : 90 % de ce quart | 8,6 s | 6,1 s |
+| Arrivée : 100 % de ce quart | 12,1 s | 8,5 s |
+| Arrivée : toutes les colonnes | 12,1 s | 12,1 s |
+| Vol droit à 60 m/s (`--fly 60`) : attente moyenne d'une colonne complète entrée devant (0–30°) | 0,27 s | 0,26 s |
+| Vol droit à 120 m/s : même mesure | 0,26 s | 0,26 s |
+
+En vol droit, même à 120 m/s, le serveur ne prend pas de retard. Il envoie chaque colonne dans le quart de seconde qui suit son entrée dans la portée, quel que soit son angle, et l'ordre n'y change rien. L'ordre compte quand une file attend : à l'arrivée, après une téléportation ou un agrandissement de la vue, et côté client quand le maillage a du retard.
+
+Les tuiles d'horizon ne sont pas ordonnées : un nouvel horizon ne s'affiche qu'une fois toutes ses tuiles reçues, donc leur ordre ne change pas le moment où il apparaît.
+

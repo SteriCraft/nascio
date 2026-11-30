@@ -67,5 +67,10 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Paramètres** : « Distance des ombres » s'arrête à 1 024 m, « Distance de transparence » à 512 m ; une valeur plus grande gardée dans `client-settings.toml` est ramenée à ces bornes.
 - [ ] **Transparence à 512 m** : le feuillage ajouré va jusqu'à 512 m, puis devient opaque sans saut gênant (là où commencent les cellules de 2).
 
+## Chargement dans la direction du joueur (2026-11-30)
+- [ ] **Arrivée** (cache du client vide) : regarder dans une direction pendant le chargement. Attendu : le sol et le lointain se remplissent d'abord devant, puis sur les côtés, puis derrière.
+- [ ] **Demi-tour** en vol avec une vue de 2 048 m, ou un saut par `/tp` : ce qui manque devant arrive d'abord.
+- [ ] **Vol rapide** : aucun trou nouveau sur les côtés ni derrière (ils arrivent un peu après ceux de devant).
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

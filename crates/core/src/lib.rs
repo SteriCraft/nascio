@@ -2,6 +2,7 @@
 //!
 //! This crate must never depend on a graphics engine.
 
+pub mod ahead;
 pub mod astro;
 pub mod atmosphere;
 pub mod climate;

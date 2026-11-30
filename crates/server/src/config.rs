@@ -179,6 +179,10 @@ pub struct ServerConfig {
     /// Full columns within this distance are sent before the far ones, metres: the ground
     /// around the player first, then the far view, then the other full columns.
     pub near_first_m: u32,
+    /// Within each of these parts, the columns ahead of the player (its motion, or its gaze
+    /// when it stands still) go before those on the sides and behind (`[ahead]`,
+    /// `nascio_core::ahead`).
+    pub ahead: nascio_core::ahead::Ahead,
     /// The physics of the players (`[player]`), sent to the clients at the handshake.
     pub player: PlayerParams,
 }
@@ -252,6 +256,7 @@ impl Default for ServerConfig {
                 },
             ],
             near_first_m: 128,
+            ahead: nascio_core::ahead::Ahead::default(),
             player: PlayerParams::default(),
         }
     }
@@ -279,6 +284,12 @@ impl ServerConfig {
 
     /// Settings the server refuses to start with.
     pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            (0.0..=10.0).contains(&self.ahead.weight)
+                && self.ahead.near_m >= 0.0
+                && self.ahead.moving_m_s >= 0.0,
+            "[ahead]: weight within 0..=10, near_m and moving_m_s not negative"
+        );
         anyhow::ensure!(!self.server_id.trim().is_empty(), "server_id is empty");
         anyhow::ensure!(
             self.server_id != DEV_SERVER_ID || self.bind.ip().is_loopback(),

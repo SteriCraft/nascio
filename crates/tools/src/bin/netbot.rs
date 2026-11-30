@@ -8,6 +8,11 @@
 //! With `--walk`, the bots then walk in circles from their spawn for `--hold` seconds
 //! (commands sent at 20 Hz, moved by the server), to be seen in the viewer (`--connect`).
 //!
+//! With `--fly <m/s>`, the bots then fly straight to +x for `--hold` seconds (the server
+//! must have put them in flight: console `admin botK on`, `fly botK on`) and report, for
+//! the columns that came within range during the flight, how long each waited by its angle
+//! to the motion (full columns from the full ring, far ones from the view radius).
+//!
 //! ```text
 //! cargo run -p nascio-server --release -- out/m7/world-42 --bind 127.0.0.1:7777 --open-registration
 //! cargo run -p nascio-tools --release --bin netbot -- 127.0.0.1:7777 out/m7/world-42/server/cert.der --bots 4
@@ -39,7 +44,10 @@ struct Cli {
     /// Walk in circles once the columns are in.
     #[arg(long)]
     walk: bool,
-    /// Seconds of walking.
+    /// Fly straight to +x at this speed once the columns are in, m/s.
+    #[arg(long)]
+    fly: Option<f64>,
+    /// Seconds of walking or flying.
     #[arg(long, default_value_t = 60.0)]
     hold: f64,
     /// Disk cache of the columns, one folder per bot inside.
@@ -63,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
     for k in 0..cli.bots {
         let cert = cert.clone();
         let timeout = cli.timeout;
-        let (walk, hold) = (cli.walk, cli.hold);
+        let (walk, hold, fly) = (cli.walk, cli.hold, cli.fly);
         let cache = cli.cache.as_ref().map(|d| CacheOptions {
             root: d.join(format!("bot{k}")),
             column_bytes: cli.cache_mb << 20,
@@ -86,15 +94,38 @@ async fn main() -> anyhow::Result<()> {
             let (mut chunks, mut far_chunks) = (0usize, 0usize);
             // Arrival time of every column, s.
             let mut arrivals = Vec::with_capacity(want);
+            // Arrival time of the columns in front of the gaze (heading 0 looks to −z), s.
+            let mut seen = Vec::new();
+            let spawn_col = (
+                (c.hello.spawn[0] / 32.0).floor() as i32,
+                (c.hello.spawn[2] / 32.0).floor() as i32,
+            );
+            let ahead = |cx: i32, cz: i32| {
+                let dx = f64::from(nascio_core::torus::delta_chunks(spawn_col.0, cx));
+                let dz = f64::from(nascio_core::torus::delta_chunks(spawn_col.1, cz));
+                // Within 45° of −z.
+                -dz > 0.0 && dx.abs() <= -dz
+            };
+            let want_seen = (-r..=r)
+                .flat_map(|dz| (-r..=r).map(move |dx| (dx, dz)))
+                .filter(|&(dx, dz)| dx * dx + dz * dz <= r * r && level_of(&rings, dx, dz).is_some())
+                .filter(|&(dx, dz)| -dz > 0 && dx.abs() <= -dz)
+                .count();
             while m.len() + m.far_len() < want && start.elapsed().as_secs_f64() < timeout {
                 match c.next(Duration::from_millis(500)).await {
                     Some(Event::Column(col)) => {
                         chunks += col.chunks.len();
+                        if ahead(col.cx, col.cz) {
+                            seen.push(start.elapsed().as_secs_f64());
+                        }
                         m.column(*col);
                         arrivals.push(start.elapsed().as_secs_f64());
                     }
                     Some(Event::Far(f)) => {
                         far_chunks += f.chunks.len();
+                        if ahead(f.cx, f.cz) {
+                            seen.push(start.elapsed().as_secs_f64());
+                        }
                         m.far_column(*f);
                         arrivals.push(start.elapsed().as_secs_f64());
                     }
@@ -110,6 +141,18 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             let t = start.elapsed();
+            {
+                let at = |q: f64| {
+                    let i = ((want_seen as f64 * q).ceil() as usize).max(1) - 1;
+                    seen.get(i).map_or("-".to_owned(), |s| format!("{s:.1}"))
+                };
+                println!(
+                    "bot{k} columns within 45 deg of the gaze ({want_seen}): 50 % at {} s, 90 % at {}, 100 % at {}",
+                    at(0.5),
+                    at(0.9),
+                    at(1.0)
+                );
+            }
             let bytes = c.column_bytes.load(std::sync::atomic::Ordering::Relaxed);
             let far_bytes = c.far_bytes.load(std::sync::atomic::Ordering::Relaxed);
             let (full_heap, arrays) = m.heap_bytes();
@@ -131,7 +174,17 @@ async fn main() -> anyhow::Result<()> {
                     load(&s.misses)
                 );
             }
-            if walk {
+            if let Some(speed) = fly {
+                let full_m = rings
+                    .iter()
+                    .find(|r| r.cell == FULL)
+                    .map_or(0.0, |r| f64::from(r.until_m));
+                let view_m = f64::from(c.hello.chunk_radius_m);
+                let report = fly_straight(&mut c, speed, hold, full_m, view_m).await;
+                for line in report {
+                    println!("bot{k} {line}");
+                }
+            } else if walk {
                 // One turn in 10 s, alternate directions (a circle of about 7 m at walking
                 // speed, from where the server has the bot).
                 let sense = if k % 2 == 0 { 1.0 } else { -1.0 };
@@ -216,4 +269,127 @@ async fn main() -> anyhow::Result<()> {
         println!("peak resident memory of netbot: {rss}");
     }
     Ok(())
+}
+
+/// Flies straight to +x at `speed` m/s for `hold` s; returns the report of the waits of the
+/// columns that came within range during the flight (see the module).
+async fn fly_straight(
+    c: &mut nascio_client::Connection,
+    speed: f64,
+    hold: f64,
+    full_m: f64,
+    view_m: f64,
+) -> Vec<String> {
+    use std::collections::BTreeMap;
+    let begin = Instant::now();
+    let mut every = tokio::time::interval(Duration::from_millis(50));
+    let mut last = 2u32;
+    // The bot's positions (s, x, z), and the first arrival of each column at each level.
+    let mut track: Vec<(f64, f64, f64)> = Vec::new();
+    let mut got: BTreeMap<(i32, i32, bool), f64> = BTreeMap::new();
+    let step = Input {
+        keys: keys::FORWARD,
+        yaw: Input::quantize_yaw(std::f64::consts::FRAC_PI_2),
+        fly_speed: (speed * 10.0).round().min(f64::from(u16::MAX)) as u16,
+    };
+    while begin.elapsed().as_secs_f64() < hold {
+        every.tick().await;
+        c.send_commands(&Commands {
+            last,
+            pitch: quantize_pitch(0.0),
+            inputs: vec![step; 3],
+        });
+        last += 3;
+        while let Ok(ev) = c.events.try_recv() {
+            let t = begin.elapsed().as_secs_f64();
+            match ev {
+                Event::Player(p) => {
+                    if let Some(a) = p.ack {
+                        last = last.max(a + 3);
+                    }
+                    track.push((t, p.state.pos[0], p.state.pos[2]));
+                }
+                Event::Column(col) => {
+                    got.entry((col.cx, col.cz, true)).or_insert(t);
+                }
+                Event::Far(f) => {
+                    got.entry((f.cx, f.cz, false)).or_insert(t);
+                }
+                _ => {}
+            }
+        }
+    }
+    let Some(&(_, x0, z0)) = track.first() else {
+        return vec!["no state received: is the bot flying?".into()];
+    };
+    let &(t1, x1, _) = track.last().expect("a state");
+    let flown = nascio_core::torus::delta_f64(x0, x1);
+    let mut lines = vec![format!(
+        "flew {flown:.0} m in {t1:.1} s ({:.1} m/s)",
+        flown / t1.max(1e-3)
+    )];
+    // For each column, the first sample within `radius` (none at the start): its entry.
+    let entries = |radius: f64, full: bool| {
+        let mut out = Vec::new();
+        let r = ((radius + flown.abs()) / 32.0).ceil() as i32 + 2;
+        let (bcx, bcz) = ((x0 / 32.0).floor() as i32, (z0 / 32.0).floor() as i32);
+        for dz in -r..=r {
+            for dx in -r..=r + (flown / 32.0).ceil() as i32 {
+                let (cx, cz) = (bcx + dx, bcz + dz);
+                let (mx, mz) = (f64::from(cx) * 32.0 + 16.0, f64::from(cz) * 32.0 + 16.0);
+                let near = |&(_, x, z): &(f64, f64, f64)| {
+                    nascio_core::torus::delta_f64(x, mx).hypot(nascio_core::torus::delta_f64(z, mz))
+                        <= radius
+                };
+                if near(&track[0]) {
+                    continue;
+                }
+                let Some(&(te, x, z)) = track.iter().find(|s| near(s)) else {
+                    continue;
+                };
+                // Angle to the motion (+x) at the entry, degrees.
+                let a = nascio_core::torus::delta_f64(z, mz)
+                    .abs()
+                    .atan2(nascio_core::torus::delta_f64(x, mx))
+                    .to_degrees();
+                let key = (
+                    cx.rem_euclid(nascio_core::consts::CHUNKS_PER_AXIS),
+                    cz.rem_euclid(nascio_core::consts::CHUNKS_PER_AXIS),
+                    full,
+                );
+                out.push((a, te, got.get(&key).copied()));
+            }
+        }
+        out
+    };
+    for (name, radius, full) in [("full", full_m, true), ("far", view_m, false)] {
+        if radius <= 0.0 {
+            continue;
+        }
+        let e = entries(radius, full);
+        for (lo, hi) in [(0.0, 30.0), (30.0, 60.0), (60.0, 90.0)] {
+            let mut waits: Vec<f64> = Vec::new();
+            let mut missing = 0;
+            for &(_, te, at) in e.iter().filter(|e| e.0 >= lo && e.0 < hi) {
+                match at {
+                    Some(at) => waits.push((at - te).max(0.0)),
+                    None => missing += 1,
+                }
+            }
+            if waits.is_empty() && missing == 0 {
+                continue;
+            }
+            waits.sort_by(f64::total_cmp);
+            let mean = waits.iter().sum::<f64>() / waits.len().max(1) as f64;
+            let p95 = waits
+                .get((waits.len() as f64 * 0.95) as usize)
+                .copied()
+                .unwrap_or(f64::NAN);
+            lines.push(format!(
+                "{name} columns entering at {lo:.0}-{hi:.0} deg: {} in, wait mean {mean:.2} s, p95 {p95:.2} s, {missing} not in at the end",
+                waits.len()
+            ));
+        }
+    }
+    lines
 }

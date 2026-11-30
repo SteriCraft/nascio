@@ -30,12 +30,13 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContexts, egui};
 use nascio_chunk::lod::{CoarseTint, MeshDetail, mesh_chunk_detail};
+use nascio_core::ahead::{Ahead, Steer};
 use nascio_core::astro::AstroConfig;
 use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS};
 use nascio_core::coords::{BlockPos, ChunkPos, WorldPos};
 use nascio_core::geo::{latitude, longitude};
 use nascio_core::time::GameClock;
-use nascio_core::torus::{delta, delta_chunks};
+use nascio_core::torus::{delta, delta_chunks, delta_f64};
 use nascio_voxel::mesh::MeshData;
 use nascio_voxel::{ChunkMesh, ColumnSet, DeltaStore, FoliageMode, Terrain};
 
@@ -96,6 +97,8 @@ pub struct FlySettings {
     pub lod_view_fractions: [f32; 2],
     /// Distance of the cells of 8 blocks, local flight only (`[render] lod_cell8_m`), m.
     pub lod_cell8_m: f32,
+    /// Loading order ahead of the camera (`[render.ahead]`).
+    pub ahead: nascio_core::ahead::Ahead,
     /// Distance beyond which chunks are drawn by merged regions (`[render] region_from_m`),
     /// m; 0: never.
     pub region_from_m: f32,
@@ -144,6 +147,7 @@ impl Default for FlySettings {
             lod_distances_m: crate::curvature::DEFAULT_LOD_DISTANCES_M,
             lod_view_fractions: crate::curvature::DEFAULT_LOD_VIEW_FRACTIONS,
             lod_cell8_m: crate::curvature::DEFAULT_LOD_CELL8_M,
+            ahead: nascio_core::ahead::Ahead::default(),
             region_from_m: crate::curvature::DEFAULT_REGION_FROM_M,
         }
     }
@@ -420,9 +424,15 @@ pub struct Streamer {
     rx: Mutex<Receiver<ColumnResult>>,
     slots: HashMap<(i32, i32), Slot>,
     in_flight: usize,
-    /// Column offsets within the view radius, nearest first.
+    /// Column offsets within the view radius, in loading order: nearest first, ahead of the
+    /// direction before the sides and behind (`nascio_core::ahead`).
     offsets: Vec<(i32, i32)>,
     radius: i32,
+    /// The direction followed, its settings, and where the camera was at the last look at
+    /// its motion (position, s).
+    steer: Steer,
+    ahead: Ahead,
+    moved_from: Option<(WorldPos, f64)>,
     /// Camera chunk column.
     center: (i32, i32),
     /// Bumped whenever the set of ready columns in range changes.
@@ -483,6 +493,9 @@ impl Streamer {
             in_flight: 0,
             offsets: Vec::new(),
             radius: -1,
+            steer: Steer::default(),
+            ahead: Ahead::default(),
+            moved_from: None,
             center: (i32::MIN, i32::MIN),
             version: 0,
             missing: usize::MAX,
@@ -538,19 +551,58 @@ impl Streamer {
         self.urgent.extend(keys);
     }
 
-    fn set_radius(&mut self, radius: i32) {
-        if radius == self.radius {
+    fn set_radius(&mut self, radius: i32, ahead: Ahead) {
+        if radius == self.radius && ahead == self.ahead {
             return;
         }
-        self.radius = radius;
-        self.version += 1;
-        let r2 = radius * radius;
-        let mut v: Vec<(i32, i32)> = (-radius..=radius)
-            .flat_map(|dz| (-radius..=radius).map(move |dx| (dx, dz)))
-            .filter(|(dx, dz)| dx * dx + dz * dz <= r2)
-            .collect();
-        v.sort_by_key(|&(dx, dz)| (dx * dx + dz * dz, dz, dx));
-        self.offsets = v;
+        self.ahead = ahead;
+        if radius != self.radius {
+            self.radius = radius;
+            self.version += 1;
+            let r2 = radius * radius;
+            self.offsets = (-radius..=radius)
+                .flat_map(|dz| (-radius..=radius).map(move |dx| (dx, dz)))
+                .filter(|(dx, dz)| dx * dx + dz * dz <= r2)
+                .collect();
+        }
+        self.sort_offsets();
+    }
+
+    fn sort_offsets(&mut self) {
+        let sector = self.steer.sector.filter(|_| self.ahead.weight > 0.0);
+        nascio_core::ahead::sort(
+            &mut self.offsets,
+            sector,
+            &self.ahead,
+            f64::from(CHUNK_SIZE),
+        );
+    }
+
+    /// Follows the camera's direction: its motion over the last half second, else its gaze
+    /// (`time` s); orders the columns again when it turns.
+    fn steer(&mut self, cam: &FlyCam, time: f64) {
+        let Some((from, t)) = self.moved_from else {
+            self.moved_from = Some((cam.pos, time));
+            return;
+        };
+        if time - t < 0.5 {
+            return;
+        }
+        self.moved_from = Some((cam.pos, time));
+        let dt = time - t;
+        let (vx, vz) = (
+            delta_f64(from.x, cam.pos.x) / dt,
+            delta_f64(from.z, cam.pos.z) / dt,
+        );
+        let (x, z) = if vx.hypot(vz) >= self.ahead.moving_m_s {
+            (vx, vz)
+        } else {
+            nascio_core::ahead::yaw_dir(cam.yaw)
+        };
+        if self.steer.follow(x, z) && self.ahead.weight > 0.0 {
+            self.sort_offsets();
+            self.scan_missing = true;
+        }
     }
 
     /// Whether column `key` lies within `radius` columns of the camera column.
@@ -987,7 +1039,8 @@ pub fn packed_to_bevy_mesh(m: nascio_chunk::packed::PackedMesh) -> Mesh {
     mesh
 }
 
-/// Receives finished columns and requests missing ones, nearest first.
+/// Receives finished columns and requests missing ones, nearest first, ahead of the camera
+/// before the sides and behind.
 #[allow(clippy::too_many_arguments)]
 pub fn stream_chunks(
     mut commands: Commands,
@@ -1002,6 +1055,7 @@ pub fn stream_chunks(
     mut meshes: ResMut<Assets<Mesh>>,
     remote: Option<Res<Remote>>,
     render: Option<Res<crate::textures::RenderBlocks>>,
+    time: Res<Time<Real>>,
 ) {
     let remote = remote.map(|r| r.clone());
     // Connected: the server's columns; else the local world (none: nothing to show yet).
@@ -1015,7 +1069,11 @@ pub fn stream_chunks(
     };
     let s = &mut *streamer;
     let before = (s.radius, s.cutout, s.lod, s.region_from);
-    s.set_radius((settings.view_distance_m / CHUNK_SIZE as f32).ceil() as i32);
+    s.set_radius(
+        (settings.view_distance_m / CHUNK_SIZE as f32).ceil() as i32,
+        settings.ahead,
+    );
+    s.steer(&cam, time.elapsed_secs_f64());
     s.cutout = settings.foliage_cutout_chunks;
     let [l2, l4] = crate::curvature::lod_starts(
         settings.lod_distances_m,

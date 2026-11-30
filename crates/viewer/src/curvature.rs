@@ -84,6 +84,9 @@ pub struct RenderConfig {
     /// Shadow distance, m; overrides the client's "Distance des ombres" for the session
     /// (default: the client's).
     pub shadow_distance_m: Option<f32>,
+    /// Columns meshed (and generated, `--fly`) ahead of the camera's motion or gaze first
+    /// (`[render.ahead]`, `nascio_core::ahead`), as the server sends them.
+    pub ahead: nascio_core::ahead::Ahead,
 }
 
 /// Default of [`RenderConfig::lod_distances_m`] (author's choice).
@@ -136,6 +139,7 @@ impl Default for RenderConfig {
             lod_cell8_m: DEFAULT_LOD_CELL8_M,
             region_from_m: DEFAULT_REGION_FROM_M,
             shadow_distance_m: None,
+            ahead: nascio_core::ahead::Ahead::default(),
         }
     }
 }

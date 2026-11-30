@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use nascio_chunk::horizon::MAX_LEVELS;
 use nascio_core::TimeFlow;
+use nascio_core::ahead::{Ahead, Steer};
 use nascio_core::consts::{CHUNK_SIZE, WORLD_SIZE_F64};
 use nascio_core::torus;
 use nascio_protocol::UniKind;
@@ -980,10 +981,19 @@ fn offsets(radius: i32) -> Vec<(i32, i32)> {
 
 /// The columns to send within `radius` columns and their level, in the order they are
 /// sent: the full columns within `near_first_m` (`ServerConfig`), then the far columns,
-/// then the other full columns, each part closest first.
-fn send_plan(radius: i32, rings: &[Ring], near_first_m: u32) -> Vec<((i32, i32), u8)> {
+/// then the other full columns, each part closest first, ahead of direction `sector` before
+/// the sides and behind (`nascio_core::ahead`; `None`: all around).
+fn send_plan(
+    radius: i32,
+    rings: &[Ring],
+    near_first_m: u32,
+    sector: Option<u8>,
+    ahead: &Ahead,
+) -> Vec<((i32, i32), u8)> {
     let near = near_first_m.div_ceil(CHUNK_SIZE as u32) as i32;
-    let all: Vec<((i32, i32), u8)> = offsets(radius)
+    let mut order = offsets(radius);
+    nascio_core::ahead::sort(&mut order, sector, ahead, f64::from(CHUNK_SIZE));
+    let all: Vec<((i32, i32), u8)> = order
         .into_iter()
         .filter_map(|o| far::level_of(rings, o.0, o.1).map(|l| (o, l)))
         .collect();
@@ -1026,16 +1036,23 @@ const FAR_RESERVE: f64 = 256.0;
 async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: Arc<Shared>) {
     let cfg = &shared.cfg;
     let margin = i64::from(cfg.forget_margin_m) / i64::from(CHUNK_SIZE);
-    // Radius in columns, and the plan for it; follows the client's view radius.
-    let plan_of = |radius_m: u32| {
+    // Radius in columns, and the plan for it; follows the client's view radius and the
+    // direction of the player.
+    let plan_of = |radius_m: u32, sector: Option<u8>| {
         let radius = (radius_m as i32 + CHUNK_SIZE - 1) / CHUNK_SIZE;
         (
             radius_m,
             radius + cfg.forget_margin_m as i32 / CHUNK_SIZE,
-            send_plan(radius, &cfg.rings, cfg.near_first_m),
+            send_plan(radius, &cfg.rings, cfg.near_first_m, sector, &cfg.ahead),
         )
     };
-    let (mut radius_m, mut keep, mut plan) = plan_of(link.radius_m.load(Ordering::Relaxed));
+    let mut steer = Steer::default();
+    let (mut radius_m, mut keep, mut plan) =
+        plan_of(link.radius_m.load(Ordering::Relaxed), steer.sector);
+    // Where the player was half a second ago or more (its motion gives the direction).
+    let mut moved_from: Option<([f64; 3], Instant)> = None;
+    // The direction turned since the plan was made (made again only while columns are due).
+    let mut reorder = false;
     let budget = f64::from(cfg.client_budget_bytes_per_s);
     // Token bucket: at most one second of budget in advance.
     let mut tokens = budget;
@@ -1085,10 +1102,40 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
             plan_at = None;
             let r = link.radius_m.load(Ordering::Relaxed);
             if r != radius_m {
-                (radius_m, keep, plan) = plan_of(r);
+                (radius_m, keep, plan) = plan_of(r, steer.sector);
             }
         }
-        let pos = link.view.lock().unwrap_or_else(|e| e.into_inner()).pos;
+        let view = *link.view.lock().unwrap_or_else(|e| e.into_inner());
+        let pos = view.pos;
+        // The direction: the motion over the last half second, else the gaze.
+        let at = Instant::now();
+        let motion = match moved_from {
+            Some((from, t)) if at - t >= Duration::from_millis(500) => {
+                moved_from = Some((pos, at));
+                let dt = (at - t).as_secs_f64();
+                let v = (
+                    torus::delta_f64(from[0], pos[0]) / dt,
+                    torus::delta_f64(from[2], pos[2]) / dt,
+                );
+                Some(v)
+            }
+            Some(_) => None,
+            None => {
+                moved_from = Some((pos, at));
+                None
+            }
+        };
+        if cfg.ahead.weight > 0.0 {
+            let turned = match motion {
+                Some((vx, vz)) if vx.hypot(vz) >= cfg.ahead.moving_m_s => steer.follow(vx, vz),
+                Some(_) => {
+                    let (x, z) = nascio_core::ahead::yaw_dir(f64::from(view.yaw));
+                    steer.follow(x, z)
+                }
+                None => false,
+            };
+            reorder |= turned;
+        }
         let cs = f64::from(CHUNK_SIZE);
         let (pcx, pcz) = wrap_column(
             (pos[0].rem_euclid(WORLD_SIZE_F64) / cs).floor() as i32,
@@ -1124,6 +1171,11 @@ async fn stream_columns(conn: quinn::Connection, link: Arc<PlayerLink>, shared: 
                 });
             }
             continue;
+        }
+        if reorder {
+            reorder = false;
+            (radius_m, keep, plan) = plan_of(radius_m, steer.sector);
+            plan_at = None;
         }
         if plan_at != Some((pcx, pcz)) {
             plan_at = Some((pcx, pcz));
@@ -1346,7 +1398,7 @@ mod tests {
                 cell: 4,
             },
         ];
-        let plan = send_plan(20, &rings, 128);
+        let plan = send_plan(20, &rings, 128, None, &Ahead::default());
         assert_eq!(
             plan.len(),
             offsets(16).len(),
@@ -1365,5 +1417,32 @@ mod tests {
         for part in [&plan[..near], &plan[near..near + far], &plan[near + far..]] {
             assert!(part.windows(2).all(|w| d2(w[0].0) <= d2(w[1].0)));
         }
+    }
+
+    #[test]
+    fn a_plan_with_a_direction_sends_ahead_first_in_each_part() {
+        let rings = [
+            Ring {
+                until_m: 256,
+                cell: FULL,
+            },
+            Ring {
+                until_m: 512,
+                cell: 4,
+            },
+        ];
+        let around = send_plan(20, &rings, 128, None, &Ahead::default());
+        // Sector 4 points to +z.
+        let plan = send_plan(20, &rings, 128, Some(4), &Ahead::default());
+        // The same columns, the same parts.
+        let set =
+            |p: &[((i32, i32), u8)]| p.iter().copied().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(set(&plan), set(&around));
+        let levels = |p: &[((i32, i32), u8)]| p.iter().map(|e| e.1).collect::<Vec<_>>();
+        assert_eq!(levels(&plan), levels(&around));
+        // In the far part, a column ahead goes before the one behind it.
+        let rank = |o: (i32, i32)| plan.iter().position(|e| e.0 == o).unwrap();
+        assert!(rank((0, 12)) < rank((12, 0)));
+        assert!(rank((12, 0)) < rank((0, -12)));
     }
 }

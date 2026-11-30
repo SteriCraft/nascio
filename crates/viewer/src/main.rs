@@ -275,6 +275,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         settings.lod_view_fractions = render_cfg.lod_view_fractions;
         settings.lod_cell8_m = render_cfg.lod_cell8_m;
         settings.region_from_m = render_cfg.region_from_m;
+        settings.ahead = render_cfg.ahead;
         if let Some(d) = render_cfg.shadow_distance_m {
             settings.shadow_distance_m = d.clamp(fly::SHADOW_MIN, fly::SHADOW_MAX);
         }
