@@ -177,7 +177,8 @@ pub struct ServerConfig {
     /// beyond the last ring (and beyond `chunk_radius_m`).
     pub rings: Vec<Ring>,
     /// Full columns within this distance are sent before the far ones, metres: the ground
-    /// around the player first, then the far view, then the other full columns.
+    /// around the player first, then the far view, then the other full columns (512: the
+    /// whole full ring by default).
     pub near_first_m: u32,
     /// The horizon tiles asked go once the full columns within this distance are sent,
     /// before the other columns, metres (the client's chunks wait for its horizon).
@@ -245,9 +246,16 @@ impl Default for ServerConfig {
             sim_columns: 2_048,
             position_save_s: 60,
             rings: vec![
+                // Full columns where the client draws full resolution
+                // (`FULL_DETAIL_MAX_M`); cells of 2 beyond, as it draws them (author's
+                // decision, 2026-11-30).
+                Ring {
+                    until_m: 512,
+                    cell: FULL,
+                },
                 Ring {
                     until_m: 1_024,
-                    cell: FULL,
+                    cell: 2,
                 },
                 Ring {
                     until_m: 2_048,
@@ -258,7 +266,7 @@ impl Default for ServerConfig {
                     cell: 8,
                 },
             ],
-            near_first_m: 128,
+            near_first_m: 512,
             tiles_after_m: 128,
             ahead: nascio_core::ahead::Ahead::default(),
             player: PlayerParams::default(),
