@@ -90,6 +90,11 @@ pub struct ErosionConfig {
     /// neighbouring mouths merge into a shelf that deepens offshore (about −20 m 1 km out)
     /// instead of a flat at `deposit_top_m`.
     pub deposit_shelf_slope: f64,
+    /// Sediment delivered to the sea is spread into fans every this many erosion steps (and
+    /// after the last one); in between it waits at its mouth. Fans barely act on erosion (the
+    /// sea is a base level at 0 m), while each spreading walks again through the fans already
+    /// full: spreading less often is much cheaper.
+    pub deposit_interval_steps: u32,
     /// Tectonic uplift rate along a convergent boundary closing at the fastest plate speed
     /// (m/yr); slower boundaries rise proportionally, over the orogen width. 0 disables uplift.
     pub uplift_max_m_yr: f64,
@@ -159,6 +164,7 @@ impl Default for ErosionConfig {
             deposit_slope: 0.01,
             deposit_top_m: -1.0,
             deposit_shelf_slope: 0.02,
+            deposit_interval_steps: 5,
             uplift_max_m_yr: 5.0e-4,
             suture_uplift_share: 0.5,
             lake_min_depth_m: 2.0,
@@ -192,6 +198,9 @@ impl ErosionConfig {
             return Err(
                 "deposit_top_m must be < 0, deposit_slope and deposit_shelf_slope >= 0".into(),
             );
+        }
+        if self.deposit_interval_steps == 0 {
+            return Err("deposit_interval_steps must be >= 1".into());
         }
         Ok(())
     }

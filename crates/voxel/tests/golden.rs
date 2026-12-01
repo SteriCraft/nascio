@@ -62,7 +62,7 @@ fn chunk_hash(t: &Terrain, p: ChunkPos) -> String {
     blake3::hash(&bytes).to_hex()[..16].to_string()
 }
 
-const GOLDEN_WORLD: &str = "283d260cbfd3d05fb9463e9d9ce245306de2c0c45a9e60452a79b31d28519554";
+const GOLDEN_WORLD: &str = "422f9f1e92ffb1933fa253cebea882b5798a9407f2b4f8b37c8a218b4c60f907";
 const GOLDEN_CHUNKS: [&str; 24] = [
     "66e9640b07ad6da0",
     "832c5daebb8b7c8d",
@@ -74,19 +74,19 @@ const GOLDEN_CHUNKS: [&str; 24] = [
     "8e7ee8ee3d2ebb93",
     "f115527fa39f6840",
     "2e2392efd81c59dc",
-    "67ac55fffe6f267c",
+    "929efe2563f1e3a1",
     "edb6184e919db50c",
     "b099e3243fcb2b8b",
     "0445a6ba4cd05489",
     "51f1d8ff142dbcb3",
     "f6c62369954e0e57",
-    "63b8e69e39556d10",
-    "d4f6a7abf60c28e4",
+    "07d00b13c0880424",
+    "ba5e165803d45665",
     "dd6d073c390489aa",
     "7e4081ee18fb19b4",
     "df098ed8a8dd02eb",
-    "22d6fd51214bd512",
-    "52c6b2594861e601",
+    "ce90850dd041c8e0",
+    "032ff7d63b9eff8b",
     "d90101daa182c197",
 ];
 
@@ -95,7 +95,7 @@ fn world_hash_is_the_reference() {
     let (w, _) = world();
     assert_eq!(
         (GENERATOR_VERSION, w.hash().as_str()),
-        (25, GOLDEN_WORLD),
+        (26, GOLDEN_WORLD),
         "world of seed 42 at 1/25 changed"
     );
 }
@@ -111,7 +111,7 @@ fn chunk_hashes_are_the_reference() {
         .collect();
     assert_eq!(
         (GENERATOR_VERSION, got.as_slice()),
-        (25, GOLDEN_CHUNKS.map(String::from).as_slice()),
+        (26, GOLDEN_CHUNKS.map(String::from).as_slice()),
         "chunks changed:\n{}",
         listing.join("\n")
     );
@@ -149,7 +149,7 @@ fn height_bits_are_the_reference() {
     let (_, t) = world();
     assert_eq!(
         (GENERATOR_VERSION, height_bits_hash(t).as_str()),
-        (25, "ccf275a1c32c972e"),
+        (26, "241d88ccd90e1333"),
         "surface heights changed (bits)"
     );
 }

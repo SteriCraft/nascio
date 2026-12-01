@@ -12,7 +12,7 @@
 //!   is deterministic. Towards the sea the neighbour height is sea level, and the material
 //!   leaving the land joins the sediment of that sea cell;
 //! - **coastal sediments**: the volume eroded upstream of each river mouth (and shed by the
-//!   coast) builds a fan under the sea, never above `deposit_top_m`, with a slope of
+//!   coast) waits at the mouth and, every `deposit_interval_steps` steps, builds a fan under the sea, never above `deposit_top_m`, with a slope of
 //!   `deposit_slope` away from the mouth, and never above a shelf deepening offshore with
 //!   `deposit_shelf_slope` (distance to the coast): merged fans make a sloping shelf, not a
 //!   flat.
@@ -71,6 +71,8 @@ pub fn erode(
     let substeps = diffusion_substeps(shape.cell, cfg);
     stats.diffusion_substeps = substeps;
     let mut sediment = vec![0.0f64; shape.n()];
+    let mut spare = vec![0.0f64; shape.n()];
+    let mut shed = vec![0.0f64; shape.n()];
     // Distance of every sea cell to the land (the sea never changes extent).
     let mut coast: Vec<f64> = sea.iter().map(|&s| if s { -1.0e12 } else { 0.0 }).collect();
     crate::seafloor::limit_slope(&mut coast, shape.res, shape.res, shape.cell, 1.0, sea);
@@ -122,18 +124,30 @@ pub fn erode(
         }
         stats.fluvial_m3 += eroded.iter().sum::<f64>();
         // Hillslope diffusion.
+        // Explicit sub-steps alternate between `h` and `spare` (allocated once).
         let dt = cfg.dt_yr / f64::from(substeps);
-        for _ in 0..substeps {
-            let shed = diffuse(h, sea, shape, cfg, dt);
+        for sub in 0..substeps {
+            if sub % 2 == 0 {
+                diffuse(h, &mut spare, &mut shed, sea, shape, cfg, dt);
+            } else {
+                diffuse(&spare, h, &mut shed, sea, shape, cfg, dt);
+            }
             for (s, d) in sediment.iter_mut().zip(&shed) {
                 *s += d;
             }
             stats.coastal_m3 += shed.iter().sum::<f64>();
         }
-        let delivered: f64 = sediment.iter().sum();
-        let deposited = deposit(h, sea, &coast, shape, cfg, &mut sediment);
-        stats.deposited_m3 += deposited;
-        stats.lost_m3 += delivered - deposited;
+        if substeps % 2 == 1 {
+            h.copy_from_slice(&spare);
+        }
+        // Fans, every `deposit_interval_steps` steps and after the last one.
+        let interval = cfg.deposit_interval_steps.max(1);
+        if (step + 1) % interval == 0 || step + 1 == steps {
+            let delivered: f64 = sediment.iter().sum();
+            let deposited = deposit(h, sea, &coast, shape, cfg, &mut sediment);
+            stats.deposited_m3 += deposited;
+            stats.lost_m3 += delivered - deposited;
+        }
     }
     stats.max_uplift_m =
         uplift.iter().fold(0.0f64, |m, &u| m.max(u)) * cfg.dt_yr * f64::from(steps);
@@ -162,9 +176,18 @@ fn roering(s: f64, cfg: &ErosionConfig) -> f64 {
     }
 }
 
-/// One explicit diffusion sub-step on the land; returns the volume each sea cell receives
-/// from the land (m³).
-fn diffuse(h: &mut [f64], sea: &[bool], shape: Shape, cfg: &ErosionConfig, dt: f64) -> Vec<f64> {
+/// One explicit diffusion sub-step on the land, from `cur` into `next`; `shed` receives the
+/// volume each sea cell gets from the land (m³), 0 elsewhere. Sea cells are copied unchanged.
+#[allow(clippy::too_many_arguments)]
+fn diffuse(
+    cur: &[f64],
+    next: &mut [f64],
+    shed: &mut [f64],
+    sea: &[bool],
+    shape: Shape,
+    cfg: &ErosionConfig,
+    dt: f64,
+) {
     let res = shape.res;
     let dx = shape.cell;
     let k = cfg.hillslope_diffusivity * dt / (dx * dx);
@@ -173,35 +196,38 @@ fn diffuse(h: &mut [f64], sea: &[bool], shape: Shape, cfg: &ErosionConfig, dt: f
         let s = (hb - ha).abs() / dx;
         k * roering(s, cfg) * (hb - ha)
     };
-    let cur = h.to_vec();
-    let at = |i: usize, j: usize, di: isize, dj: isize| {
-        let ii = (i as isize + di).rem_euclid(res as isize) as usize;
-        let jj = (j as isize + dj).rem_euclid(res as isize) as usize;
-        jj * res + ii
-    };
-    const N4: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-    let mut shed = vec![0.0f64; shape.n()];
-    h.par_chunks_mut(res)
+    next.par_chunks_mut(res)
         .zip(shed.par_chunks_mut(res))
         .enumerate()
         .for_each(|(j, (row, shed_row))| {
+            // Rows above and below (wrapped), then columns right and left per cell: the
+            // neighbours in the order (+1, 0), (−1, 0), (0, +1), (0, −1).
+            let base = j * res;
+            let above = if j + 1 == res { 0 } else { (j + 1) * res };
+            let below = if j == 0 {
+                (res - 1) * res
+            } else {
+                (j - 1) * res
+            };
             for i in 0..res {
-                let a = j * res + i;
+                let a = base + i;
+                let right = if i + 1 == res { 0 } else { i + 1 };
+                let left = if i == 0 { res - 1 } else { i - 1 };
+                let around = [base + right, base + left, above + i, below + i];
                 if sea[a] {
                     // Gains from the land around it, at sea level.
                     let mut gain = 0.0;
-                    for (di, dj) in N4 {
-                        let b = at(i, j, di, dj);
+                    for b in around {
                         if !sea[b] && cur[b] > 0.0 {
                             gain += -exchange(cur[b], 0.0);
                         }
                     }
+                    row[i] = cur[a];
                     shed_row[i] = gain.max(0.0) * dx * dx;
                     continue;
                 }
                 let mut dh = 0.0;
-                for (di, dj) in N4 {
-                    let b = at(i, j, di, dj);
+                for b in around {
                     if sea[b] {
                         if cur[a] > 0.0 {
                             dh += exchange(cur[a], 0.0).min(0.0);
@@ -211,9 +237,9 @@ fn diffuse(h: &mut [f64], sea: &[bool], shape: Shape, cfg: &ErosionConfig, dt: f
                     }
                 }
                 row[i] = cur[a] + dh;
+                shed_row[i] = 0.0;
             }
         });
-    shed
 }
 
 /// Builds the sediment fans: every sea cell holding sediment (in index order) spreads it over
@@ -309,8 +335,7 @@ impl Fans<'_> {
                     return 0.0;
                 }
             }
-            for dd in 0..8 {
-                let m = shape.neighbour(c, dd);
+            for (dd, m) in shape.neighbours(c).into_iter().enumerate() {
                 if !sea[m] {
                     continue;
                 }
@@ -337,6 +362,21 @@ mod tests {
         }
     }
 
+    /// One diffusion sub-step in place; returns what the sea received.
+    fn diffuse_in_place(
+        h: &mut Vec<f64>,
+        sea: &[bool],
+        s: Shape,
+        cfg: &ErosionConfig,
+        dt: f64,
+    ) -> Vec<f64> {
+        let mut next = vec![0.0; h.len()];
+        let mut shed = vec![f64::NAN; h.len()];
+        diffuse(h, &mut next, &mut shed, sea, s, cfg, dt);
+        *h = next;
+        shed
+    }
+
     #[test]
     fn diffusion_conserves_mass_and_flattens() {
         let s = shape(32);
@@ -359,7 +399,7 @@ mod tests {
         let r0 = range(&h);
         let n = diffusion_substeps(s.cell, &cfg);
         for _ in 0..20 * n {
-            let shed = diffuse(&mut h, &sea, s, &cfg, cfg.dt_yr / f64::from(n));
+            let shed = diffuse_in_place(&mut h, &sea, s, &cfg, cfg.dt_yr / f64::from(n));
             assert!(shed.iter().all(|&v| v == 0.0));
         }
         let after: f64 = h.iter().sum();
@@ -382,7 +422,7 @@ mod tests {
             .collect();
         let sea: Vec<bool> = h.iter().map(|&v| v < 0.0).collect();
         let land0: f64 = (0..s.n()).filter(|&k| !sea[k]).map(|k| h[k]).sum();
-        let shed = diffuse(&mut h, &sea, s, &cfg, 1_000.0);
+        let shed = diffuse_in_place(&mut h, &sea, s, &cfg, 1_000.0);
         let land1: f64 = (0..s.n()).filter(|&k| !sea[k]).map(|k| h[k]).sum();
         let lost = (land0 - land1) * s.cell * s.cell;
         let got: f64 = shed.iter().sum();

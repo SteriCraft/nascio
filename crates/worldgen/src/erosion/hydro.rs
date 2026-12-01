@@ -56,8 +56,7 @@ pub fn lakes(
             let k = members[q];
             q += 1;
             deepest = deepest.max(level[k] - h[k]);
-            for d in 0..8 {
-                let m = shape.neighbour(k, d);
+            for m in shape.neighbours(k) {
                 if !seen[m] && level[m] > h[m] && level[m] == level[start] {
                     seen[m] = true;
                     members.push(m);

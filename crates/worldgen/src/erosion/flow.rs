@@ -34,6 +34,21 @@ impl Shape {
         ((j + dj).rem_euclid(r) * r + (i + di).rem_euclid(r)) as usize
     }
 
+    /// The eight neighbours of `k`, in [`D8`] order (wrapped). Away from the grid edges the
+    /// offsets are constant, so only edge cells pay for the wrapping.
+    #[inline]
+    pub fn neighbours(self, k: usize) -> [usize; 8] {
+        let res = self.res;
+        let (i, j) = (k % res, k / res);
+        if i > 0 && i + 1 < res && j > 0 && j + 1 < res {
+            let r = res as i64;
+            let k = k as i64;
+            D8.map(|(di, dj)| (k + dj * r + di) as usize)
+        } else {
+            std::array::from_fn(|d| self.neighbour(k, d))
+        }
+    }
+
     /// Distance to the neighbour in direction `d`.
     #[inline]
     pub fn step(self, d: usize) -> f64 {
@@ -73,8 +88,7 @@ pub fn sea_mask(h: &[f64], shape: Shape, min_area_m2: f64) -> Vec<bool> {
         while q < members.len() {
             let k = members[q];
             q += 1;
-            for d in 0..8 {
-                let m = shape.neighbour(k, d);
+            for m in shape.neighbours(k) {
                 if comp[m] == u32::MAX && h[m] < 0.0 {
                     comp[m] = next;
                     members.push(m);
@@ -108,7 +122,7 @@ pub fn priority_flood(h: &[f64], sea: &[bool], shape: Shape, epsilon: bool) -> V
     let mut pit = VecDeque::new();
     // Seeds: sea cells next to land (interior sea cells never reach land first).
     for k in 0..n {
-        if sea[k] && (0..8).any(|d| !sea[shape.neighbour(k, d)]) {
+        if sea[k] && shape.neighbours(k).iter().any(|&m| !sea[m]) {
             heap.push(Reverse((key(filled[k]), k as u32)));
         }
     }
@@ -121,8 +135,7 @@ pub fn priority_flood(h: &[f64], sea: &[bool], shape: Shape, epsilon: bool) -> V
             break;
         };
         let hc = filled[c];
-        for d in 0..8 {
-            let m = shape.neighbour(c, d);
+        for m in shape.neighbours(c) {
             if closed[m] {
                 continue;
             }
@@ -155,8 +168,7 @@ pub fn receivers(surface: &[f64], sea: &[bool], shape: Shape) -> (Vec<u32>, Vec<
                 return;
             }
             let mut best = 0.0;
-            for d in 0..8 {
-                let m = shape.neighbour(k, d);
+            for (d, m) in shape.neighbours(k).into_iter().enumerate() {
                 let s = (surface[k] - surface[m]) / shape.step(d);
                 if s > best {
                     best = s;

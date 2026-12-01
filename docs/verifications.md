@@ -134,5 +134,10 @@ Un lac de `world-42` d'environ 1,2 km, au niveau 38 m : `--fly --pos 9150,70,870
 - [ ] **Vent de terre** sur la baie (`--pos 50200,60,8050 --yaw 90 --pitch -30 --wind 8,90`) : mer presque lisse près de la côte, qui se forme en s'éloignant ; vent de mer (`--wind 8,270`) : mer formée jusqu'au bord.
 - [ ] En tournant le vent (panneau F3), les cartes se refont en une fraction de seconde, sans saut visible au bord de la fenêtre (vers 740 m).
 
+## Érosion plus rapide, cônes de dépôt tous les 5 pas (2026-12-01)
+Monde 42 à l'échelle 1 : avant dans `out/erosion-baseline-42/`, après dans `out/erosion-new-42/` (mêmes noms d'aperçus, plus `compare_shelf_south.png` : avant à gauche, après au milieu, dépôt unique à la fin à droite ; `compare_diff_seafloor.png` : écarts du fond marin, rouge plus haut, bleu plus bas, saturé à ±50 m).
+- [x] `elevation.png`, `sediment_thickness.png` et `river_order.png` avant et après : mêmes côtes, mêmes rivières, plateaux continentaux de même allure.
+- [ ] Un monde neuf (`generator_version` 26) au serveur : les deltas d'un monde 25 se chargent avec un avertissement, rien d'anormal sur le plateau près d'un delta.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

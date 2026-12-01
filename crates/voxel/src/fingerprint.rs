@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(
             got,
             (
-                25,
+                26,
                 String::from("23695228bd91c496074ac2fbd92b4305b092762d02655ecb71d349d6c75d6e6f")
             ),
             "VoxelConfig::default() changed: bump GENERATOR_VERSION and update this test"
