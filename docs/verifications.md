@@ -154,5 +154,11 @@ Même versant : `--anti-aliasing off|fxaa|smaa|msaa2|msaa4|msaa8` ; captures `ou
 - [ ] Chaque mode, y compris sous l'eau et avec les aurores : rien de cassé (bords d'eau, ombres, feuillage ajouré).
 - [ ] Coût de chaque mode sur ta carte (F3, GPU), à comparer.
 
+## Premier horizon progressif (2026-12-01)
+Connecté à un serveur local, avec un `client-cache/` vide (le mettre de côté), en Élevée : `--connect 127.0.0.1 --horizon-quality ultra`.
+- [ ] À l'arrivée, l'horizon apparaît du plus loin au plus près en quelques secondes (silhouette des montagnes lointaines en moins d'une seconde), d'abord en couleurs de sommets, puis les textures de l'Élevée s'y posent, du plus loin au plus près.
+- [ ] Pendant ce remplissage, aucun trou durable ni chevauchement visible entre les chunks et le niveau 0 ; une fois fini, l'image est la même qu'avant (déplacements de 512 m sans saut).
+- [ ] Changer la qualité ou la distance de vue en jeu : même remplissage progressif.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

@@ -9,7 +9,10 @@
 //! 16 m / 2^q up to 2 048 m of view, of 32 m / 2^q beyond), the last one always of 256 m / 2^q
 //! (about 37 km of reach). All levels share one centre, snapped to 512 m whatever the quality,
 //! so each level's hole is exactly the square covered by the level inside it, and all levels
-//! are rebuilt and swapped together. Level 0 also has a hole for every chunk column that is
+//! are rebuilt and swapped together when the centre moves. The first horizon (connection,
+//! change of layout) is filled level by level instead: the tiles are asked coarsest level
+//! first, each level shows as soon as its tiles are here, and in ultra quality its geometry
+//! shows with the vertex colours before its texture's tiles come. Level 0 also has a hole for every chunk column that is
 //! meshed and within the view distance; the streamer shows a column only once the displayed
 //! level 0 has a hole for it, and keeps it until the horizon covers it again. Skirts hide the
 //! cracks between levels and along the chunk boundary.
@@ -247,8 +250,15 @@ impl WaterColors {
 
 enum Kind {
     Full(u64),
+    /// A level of the first horizon, at a stage of [`Horizon::stage`].
+    Fill(u8),
     Mask,
 }
+
+/// Stages of a level of the first horizon: geometry with vertex colours (ultra quality,
+/// before its texture's tiles), then final.
+const STAGE_GEOMETRY: u8 = 1;
+const STAGE_FINAL: u8 = 2;
 
 struct LevelResult {
     kind: Kind,
@@ -287,6 +297,11 @@ pub struct Horizon {
     generation: u64,
     pending: Vec<Option<LevelResult>>,
     l0_heights: Option<((i32, i32), Arc<Heights>)>,
+    /// First horizon, filled level by level until every level is final (then `center`).
+    filling: Option<(i32, i32)>,
+    /// Stage of each level of `filling`: applied, and highest asked of the workers.
+    stage: Vec<u8>,
+    spawned: Vec<u8>,
     mask_in_flight: bool,
     mask_version: u64,
     last_mask: f64,
@@ -314,6 +329,9 @@ impl Horizon {
             generation: 0,
             pending: Vec::new(),
             l0_heights: None,
+            filling: None,
+            stage: vec![0; levels],
+            spawned: vec![0; levels],
             mask_in_flight: false,
             mask_version: u64::MAX,
             last_mask: f64::NEG_INFINITY,
@@ -341,9 +359,70 @@ impl Horizon {
         self.colors = colors;
     }
 
-    /// Whether a horizon is on screen (not while the camera is outside its level 0).
+    /// Whether a horizon is on screen with its level 0 (not while the camera is outside it).
     pub fn is_displayed(&self) -> bool {
-        self.center.is_some() && !self.stale
+        self.shown_center().is_some() && !self.stale
+    }
+
+    /// Centre of the displayed horizon: the complete one, or the first one being filled once
+    /// its level 0 shows.
+    fn shown_center(&self) -> Option<(i32, i32)> {
+        self.center.or(self
+            .filling
+            .filter(|_| self.stage.first().is_some_and(|&s| s > 0)))
+    }
+
+    /// Fills the first horizon around `center`: asks the tiles of every level, the coarsest
+    /// first (geometry, then the ultra quality's textures), and builds each level as soon as
+    /// its tiles are here.
+    fn fill(
+        &mut self,
+        center: (i32, i32),
+        tiles: &mut TileStore,
+        workers: &Workers,
+        streamer: &Streamer,
+        now: f64,
+    ) {
+        let levels = self.cfg.levels;
+        let geometry: Vec<bool> = (0..levels)
+            .rev()
+            .map(|level| tiles.ensure(&level_tiles(&self.cfg, level, center), workers, now))
+            .collect();
+        let texture: Vec<bool> = (0..levels)
+            .rev()
+            .map(|level| tiles.ensure(&color_tiles(&self.cfg, level, center), workers, now))
+            .collect();
+        for (k, level) in (0..levels).rev().enumerate() {
+            if !geometry[k] || self.spawned[level] == STAGE_FINAL {
+                continue;
+            }
+            let stage = if texture[k] {
+                STAGE_FINAL
+            } else if self.spawned[level] == 0 {
+                STAGE_GEOMETRY
+            } else {
+                continue;
+            };
+            let Some(heights) = level_heights(tiles, &self.cfg, level, center, texture[k]) else {
+                continue;
+            };
+            let hole = if level == 0 {
+                self.mask_version = streamer.version;
+                self.last_mask = now;
+                Arc::new(self.compute_hole(center, streamer))
+            } else {
+                Arc::default()
+            };
+            self.spawned[level] = stage;
+            self.spawn_job(
+                workers,
+                Kind::Fill(stage),
+                level,
+                center,
+                hole,
+                Arc::new(heights),
+            );
+        }
     }
 
     /// Whether the displayed horizon leaves chunk column `key` to the chunks.
@@ -383,7 +462,9 @@ impl Horizon {
         workers.pool.spawn(move || {
             let mesh = build_level(&cfg, colors, level, center, &heights, &hole);
             let texture = match (&kind, &heights.fine) {
-                (Kind::Full(_), Some(fine)) => Some(color_texture(colors, fine, 2 * cfg.cells + 1)),
+                (Kind::Full(_) | Kind::Fill(_), Some(fine)) => {
+                    Some(color_texture(colors, fine, 2 * cfg.cells + 1))
+                }
                 _ => None,
             };
             let _ = tx.send(LevelResult {
@@ -415,39 +496,58 @@ fn level_origin(cfg: &HorizonConfig, level: usize, center: (i32, i32)) -> (i64, 
     (o(center.0), o(center.1))
 }
 
-/// The tiles holding every level's vertices (margin included) for `center`.
-fn tiles_for(cfg: &HorizonConfig, center: (i32, i32)) -> BTreeSet<TileKey> {
-    let n = cfg.cells as i64;
+/// The tiles of tile level `level` covering lattice indices `lo..=hi` (x and z).
+fn cover(level: u8, lo: (i64, i64), hi: (i64, i64)) -> BTreeSet<TileKey> {
+    let (a, _) = TileKey::containing(level, lo.0, lo.1);
+    let (b, _) = TileKey::containing(level, hi.0, hi.1);
     let mut set = BTreeSet::new();
-    let mut cover = |level: u8, lo: (i64, i64), hi: (i64, i64)| {
-        let (a, _) = TileKey::containing(level, lo.0, lo.1);
-        let (b, _) = TileKey::containing(level, hi.0, hi.1);
-        for j in a.j..=b.j {
-            for i in a.i..=b.i {
-                set.insert(TileKey { level, i, j });
-            }
-        }
-    };
-    for level in 0..cfg.levels {
-        let (oi, oj) = level_origin(cfg, level, center);
-        cover(
-            cfg.tile_level(level),
-            (oi - 1, oj - 1),
-            (oi + n + 1, oj + n + 1),
-        );
-        if let Some(fine) = cfg.color_tile_level(level) {
-            cover(fine, (2 * oi, 2 * oj), (2 * (oi + n), 2 * (oj + n)));
+    for j in a.j..=b.j {
+        for i in a.i..=b.i {
+            set.insert(TileKey { level, i, j });
         }
     }
     set
 }
 
-/// A level's vertices taken from the tiles (`None` if one is missing).
+/// The tiles holding a level's vertices (margin included) for `center`.
+fn level_tiles(cfg: &HorizonConfig, level: usize, center: (i32, i32)) -> BTreeSet<TileKey> {
+    let n = cfg.cells as i64;
+    let (oi, oj) = level_origin(cfg, level, center);
+    cover(
+        cfg.tile_level(level),
+        (oi - 1, oj - 1),
+        (oi + n + 1, oj + n + 1),
+    )
+}
+
+/// The tiles of a level's colour texture for `center` (ultra quality; empty otherwise).
+fn color_tiles(cfg: &HorizonConfig, level: usize, center: (i32, i32)) -> BTreeSet<TileKey> {
+    let n = cfg.cells as i64;
+    let (oi, oj) = level_origin(cfg, level, center);
+    match cfg.color_tile_level(level) {
+        Some(fine) => cover(fine, (2 * oi, 2 * oj), (2 * (oi + n), 2 * (oj + n))),
+        None => BTreeSet::new(),
+    }
+}
+
+/// The tiles holding every level's vertices and textures for `center`.
+fn tiles_for(cfg: &HorizonConfig, center: (i32, i32)) -> BTreeSet<TileKey> {
+    let mut set = BTreeSet::new();
+    for level in 0..cfg.levels {
+        set.append(&mut level_tiles(cfg, level, center));
+        set.append(&mut color_tiles(cfg, level, center));
+    }
+    set
+}
+
+/// A level's vertices taken from the tiles (`None` if one is missing), with those of its
+/// colour texture when `textured` (ultra quality).
 fn level_heights(
     tiles: &TileStore,
     cfg: &HorizonConfig,
     level: usize,
     center: (i32, i32),
+    textured: bool,
 ) -> Option<Heights> {
     let n = cfg.cells as i64;
     let side = cfg.cells + 3;
@@ -463,7 +563,7 @@ fn level_heights(
         .iter()
         .map(HorizonVertex::top)
         .fold(f32::NEG_INFINITY, f32::max);
-    let fine = match cfg.color_tile_level(level) {
+    let fine = match cfg.color_tile_level(level).filter(|_| textured) {
         Some(fine_level) => {
             let m = 2 * n;
             let mut f = Vec::with_capacity(((m + 1) * (m + 1)) as usize);
@@ -749,13 +849,25 @@ pub fn update_horizon(
                 let level = r.level;
                 h.pending[level] = Some(r);
             }
+            Kind::Fill(stage) if Some(r.center) == h.filling && stage > h.stage[r.level] => {
+                h.stage[r.level] = stage;
+                apply.push(r);
+            }
             Kind::Mask => {
                 h.mask_in_flight = false;
-                if h.target.is_none() && Some(r.center) == h.center {
+                // Built on level 0's current vertices only (a level of the first horizon may
+                // have replaced them meanwhile: the hole is looked at again).
+                let current = h
+                    .l0_heights
+                    .as_ref()
+                    .is_some_and(|(c, v)| *c == r.center && Arc::ptr_eq(v, &r.heights));
+                if h.target.is_none() && current {
                     apply.push(r);
+                } else {
+                    h.mask_version = u64::MAX;
                 }
             }
-            Kind::Full(_) => {}
+            Kind::Full(_) | Kind::Fill(_) => {}
         }
     }
     if h.target.is_some() && h.pending.iter().all(Option::is_some) {
@@ -815,7 +927,7 @@ pub fn update_horizon(
 
     // A camera outside the displayed level 0 (a teleport) has no hole to show its chunks in:
     // the old horizon goes until the new one is built, and the chunks show as they come.
-    h.stale = h.center.is_some_and(|c| {
+    h.stale = h.center.or(h.filling).is_some_and(|c| {
         let half = h.cfg.half_extent(0);
         nascio_core::torus::delta_f64(f64::from(c.0), cam.pos.x).abs() > half
             || nascio_core::torus::delta_f64(f64::from(c.1), cam.pos.z).abs() > half
@@ -854,9 +966,18 @@ pub fn update_horizon(
         }
     }
 
-    // 3. Requests: the tiles of the target centre, then its levels once they are all here.
+    // 3. Requests: the first horizon level by level; then, when the centre moves, the tiles
+    // of the target centre, and its levels once they are all here.
     tiles.poll();
-    if settings.horizon {
+    if settings.horizon && h.center.is_none() {
+        let desired = snapped_center(&h.cfg, cam.pos.x, cam.pos.z);
+        let center = *h.filling.get_or_insert(desired);
+        h.fill(center, &mut tiles, &workers, &streamer, now);
+        if h.stage.iter().all(|&s| s == STAGE_FINAL) {
+            tiles.trim(&tiles_for(&h.cfg, center));
+            h.center = h.filling.take();
+        }
+    } else if settings.horizon {
         let desired = snapped_center(&h.cfg, cam.pos.x, cam.pos.z);
         let building = h.target.or(h.center);
         if building != Some(desired) {
@@ -868,55 +989,60 @@ pub fn update_horizon(
         }
         if let Some(target) = h.target
             && !h.started
+            && tiles.ensure(&h.target_tiles, &workers, now)
+            && let Some(levels) = (0..h.cfg.levels)
+                .map(|level| level_heights(&tiles, &h.cfg, level, target, true))
+                .collect::<Option<Vec<Heights>>>()
         {
-            if tiles.ensure(&h.target_tiles, &workers, now)
-                && let Some(levels) = (0..h.cfg.levels)
-                    .map(|level| level_heights(&tiles, &h.cfg, level, target))
-                    .collect::<Option<Vec<Heights>>>()
-            {
-                h.started = true;
-                tiles.trim(&h.target_tiles);
-                let hole = Arc::new(h.compute_hole(target, &streamer));
-                h.mask_version = streamer.version;
-                h.last_mask = now;
-                for (level, heights) in levels.into_iter().enumerate() {
-                    h.spawn_job(
-                        &workers,
-                        Kind::Full(h.generation),
-                        level,
-                        target,
-                        hole.clone(),
-                        Arc::new(heights),
-                    );
-                }
-            }
-        } else if h.target.is_none()
-            && !h.mask_in_flight
-            && streamer.version != h.mask_version
-            && now - h.last_mask >= h.cfg.mask_interval_s
-            && let (Some(center), Some((hc, heights))) = (h.center, h.l0_heights.clone())
-            && hc == center
-        {
-            let hole = h.compute_hole(center, &streamer);
+            h.started = true;
+            tiles.trim(&h.target_tiles);
+            let hole = Arc::new(h.compute_hole(target, &streamer));
             h.mask_version = streamer.version;
             h.last_mask = now;
-            if *h.hole != hole {
-                h.mask_in_flight = true;
-                h.spawn_job(&workers, Kind::Mask, 0, center, Arc::new(hole), heights);
+            for (level, heights) in levels.into_iter().enumerate() {
+                h.spawn_job(
+                    &workers,
+                    Kind::Full(h.generation),
+                    level,
+                    target,
+                    hole.clone(),
+                    Arc::new(heights),
+                );
             }
         }
     }
+    if settings.horizon
+        && h.target.is_none()
+        && !h.mask_in_flight
+        && streamer.version != h.mask_version
+        && now - h.last_mask >= h.cfg.mask_interval_s
+        && let (Some(center), Some((hc, heights))) = (h.shown_center(), h.l0_heights.clone())
+        && hc == center
+    {
+        let hole = h.compute_hole(center, &streamer);
+        h.mask_version = streamer.version;
+        h.last_mask = now;
+        if *h.hole != hole {
+            h.mask_in_flight = true;
+            h.spawn_job(&workers, Kind::Mask, 0, center, Arc::new(hole), heights);
+        }
+    }
 
-    stats.levels = if h.center.is_some() { h.cfg.levels } else { 0 };
+    let built = h.stage.iter().filter(|&&s| s > 0).count();
+    stats.levels = if h.center.is_some() {
+        h.cfg.levels
+    } else {
+        built
+    };
     stats.triangles = h.triangles.iter().sum();
-    stats.extent_m = if settings.horizon && h.center.is_some() {
+    stats.extent_m = if settings.horizon && (h.center.is_some() || built > 0) {
         h.cfg.extent()
     } else {
         0.0
     };
-    stats.shown_levels = if h.center.is_some() { shown_levels } else { 0 };
+    stats.shown_levels = shown_levels;
     stats.range_m = range.min(stats.extent_m);
-    stats.pending = usize::from(h.target.is_some())
+    stats.pending = usize::from(h.target.is_some() || h.filling.is_some())
         + usize::from(h.mask_in_flight)
         + usize::from(settings.horizon && streamer.version != h.mask_version);
 }
