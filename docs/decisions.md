@@ -10,6 +10,7 @@ Décisions en vigueur, sous leur forme actuelle. Une décision remplacée est r�
 | 2026-11-15 | Code en anglais, documentation en français | Convention de l'auteur |
 | 2026-11-15 | Versions des dépendances figées (`=x.y.z`, liste dans `Cargo.toml`) ; édition 2024 ; toute mise à jour est une décision explicite | Reproductibilité |
 | 2026-11-15 | `bevy/dynamic_linking` derrière la fonctionnalité `dev` du visualiseur (`cargo viewer-dev`) | Compilation rapide sans toucher aux builds release ni à la CI |
+| 2026-12-01 | Profil dev : dépendances sans informations de débogage (`debug = false` sous `[profile.dev.package."*"]`) ; nos crates les gardent | `target/` avait atteint 153 Go ; traces de pile lisibles pour notre code seulement |
 | 2026-11-17 | CI sur Linux et `windows-latest` ; hachages de référence (monde 1/25, 24 chunks dont les coutures, bits des hauteurs sur 64 × 64 points) liés à `GENERATOR_VERSION` | Détecter toute divergence entre plateformes |
 | 2026-11-15 | Objectif de performance : p95 ≤ 16,7 ms en 1080p, réglages maximum, sur le portable de référence (Ryzen 5 5600H, RTX 3050 Mobile, Linux) ; banc scripté `bench/default.toml` (CSV par image, résumé p95/p99/1 % low) | Décision de l'auteur |
 | 2026-11-17 | Outils de développement dans `nascio-tools` (`chunkbench`, `topview`, `geology`, `netbench`, `site`, coupes) ; `voxel` sans `clap` ni `image` | Crates de génération légères |

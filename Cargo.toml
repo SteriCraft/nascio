@@ -58,3 +58,5 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+# No debug info for dependencies (Bevy & co.): divides the size of target/ a lot.
+debug = false

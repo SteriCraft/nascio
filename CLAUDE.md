@@ -82,7 +82,7 @@ cargo run -p nascio-atelier --release           # atelier : essences et structur
 Le serveur ouvre sa fenêtre sur la boîte de démarrage (`--nogui` pour s'en passer, avec le dossier du monde) ; le client ouvre son menu et ne lit aucun monde : ciel, climat réduit et horizon viennent du serveur, gardés dans `client-cache/` (`--fly` : vol libre sur un monde local, sans serveur).
 
 ## Profils de compilation (Bevy)
-- `[profile.dev] opt-level = 1` et `[profile.dev.package."*"] opt-level = 3`.
+- `[profile.dev] opt-level = 1` et `[profile.dev.package."*"] opt-level = 3, debug = false` (les dépendances n'ont pas d'informations de débogage, pour limiter la taille de `target/`).
 - La fonctionnalité `bevy/dynamic_linking` est activée en développement uniquement, pour accélérer la compilation.
 - La version de Bevy et des crates associées (`bevy_egui`…) est **figée** (`=x.y.z`). Une mise à jour est une décision explicite, consignée dans `docs/decisions.md`.
 
