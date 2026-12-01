@@ -139,11 +139,14 @@ pub fn walk(
     }
 }
 
-/// The field of view: the player's, 1.3 times wider running or flying, smoothly.
+/// The field of view: the player's, 1.3 times wider running or flying, smoothly; narrowed
+/// under water ([`crate::underwater::refracted_fov`]), at once when the eyes go in or out.
 pub fn field_of_view(
     life: Res<Life>,
     remote: Option<Res<Remote>>,
     saved: Res<crate::settings::Saved>,
+    sub: Res<crate::underwater::Submersion>,
+    water: Res<crate::underwater::UnderwaterConfig>,
     time: Res<Time<Real>>,
     mut cameras: Query<&mut Projection, With<FlyCamera>>,
 ) {
@@ -153,8 +156,14 @@ pub fn field_of_view(
     } else {
         base
     };
-    let target = deg.to_radians();
-    let k = 1.0 - (-time.delta_secs() / FOV_TAU_S).exp();
+    let mut target = deg.to_radians();
+    let mut k = 1.0 - (-time.delta_secs() / FOV_TAU_S).exp();
+    if sub.depth_m.is_some() {
+        target = crate::underwater::refracted_fov(target, water.refractive_index);
+    }
+    if sub.changed {
+        k = 1.0;
+    }
     for mut p in &mut cameras {
         let Projection::Perspective(pp) = p.as_ref() else {
             continue;

@@ -299,6 +299,12 @@ impl ClimateMaps {
         self.last_day = None;
     }
 
+    /// Side of the climate grid and its water cells (the sea counts as 0 m: cells at most
+    /// 1 m high), for the fetch of the waves (`crate::fetch`).
+    pub fn water_cells(&self) -> (usize, Vec<bool>) {
+        (self.res, self.height_m.iter().map(|h| *h <= 1.0).collect())
+    }
+
     /// Weather cloud cover at a world position (nearest cell).
     pub fn cloud_at(&self, x: f64, z: f64, day: f64) -> f64 {
         let cell = WORLD_SIZE_F64 / self.res as f64;

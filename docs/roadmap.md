@@ -192,6 +192,9 @@ Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou 
   - [ ] licences des textures : non vérifiées. Les images servent aux essais locaux seulement et restent hors du dépôt. Seules `granulite` et `peridotite` sont faites par l'auteur. Avant toute diffusion, il faudra vérifier les licences ou remplacer les images, puis les inscrire dans `ASSETS.md`.
   - [x] `docs/textures.md` coché (2026-11-19).
   - [x] point d'arrivée sans sol : disparu (confirmé par l'auteur le 2026-11-19).
+- [ ] **Température de l'eau** (noté le 2026-11-30 par l'auteur, L27) : sous l'eau, le panneau ne donne que la profondeur et la pression (1 bar tous les 10 m) ; il faudra calculer la température de l'eau selon le climat (température de surface de la cellule, saison) et la profondeur (thermocline, eau profonde froide), à proposer à l'auteur, idéalement dans `nascio-core` pour que le serveur s'en serve aussi.
+- [ ] **Vagues des côtes** (L28), plan accepté le 2026-11-30 : (1) champ de rivage autour de la caméra, distance signée et profondeur, avec vues de débogage — fait le 2026-11-30 ; (2) train de vagues côtier aux crêtes parallèles au rivage (dispersion `ω² = g k tanh(k d)`, levage) et ligne de déferlement (H > 0,78 d) — fait le 2026-11-30 ; (3) bandes d'écume qui avancent vers la plage — fait le 2026-11-30 ; (4) jet de rive sur le sable (film d'eau, sable mouillé) — fait le 2026-11-30 ; (5) lacs et baies abrités (fetch) — fait le 2026-11-30.
+- [ ] **Mer d'au-dessus, suite** (L28) : vent du climat à la date envoyé au client (version du protocole), puis la météo ; mer plus calme sur les lacs et près des côtes (fetch) ; transition douce quand la direction du vent change (deux jeux d'ondes en fondu) ; mêmes ondes pour la surface vue d'en dessous ; FFT si le Gerstner ne suffit pas.
 - [ ] Tuiles d'horizon invalidées par région éditée, si de grands chantiers des joueurs doivent se voir de loin (L1).
 
 ---

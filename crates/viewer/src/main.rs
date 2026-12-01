@@ -16,6 +16,7 @@
 mod bench;
 mod chat;
 mod curvature;
+mod fetch;
 mod fly;
 mod generating;
 mod god;
@@ -26,12 +27,15 @@ mod pause;
 mod perf;
 mod player;
 mod remote;
+mod sea;
 mod settings;
+mod shore;
 mod sky;
 mod stars;
 mod textures;
 mod theme;
 mod tiles;
+mod underwater;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -88,6 +92,14 @@ struct Args {
     /// Force the weather cloud cover everywhere, 0 to 1 (captures; default: the climate).
     #[arg(long)]
     clouds: Option<f64>,
+    /// Force the wind over the water, `speed,towards`: m/s, and degrees from north towards
+    /// east (default 5 m/s towards 60°; the F3 panel changes it).
+    #[arg(long, value_delimiter = ',')]
+    wind: Option<Vec<f64>>,
+    /// Show the shore field instead of the surface: off, distance, depth or direction
+    /// (checks; the F3 panel changes it).
+    #[arg(long)]
+    shore_debug: Option<String>,
     /// Capture the window once the scene is loaded, then quit.
     #[arg(long)]
     screenshot: Option<PathBuf>,
@@ -347,6 +359,22 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary);
     }
 
+    let mut wind = sea::SeaWind::default();
+    match args.wind.as_deref() {
+        None => {}
+        Some([speed, towards]) => {
+            wind.speed_m_s = speed.clamp(0.0, sea::WIND_MAX_M_S);
+            wind.towards_deg = towards.rem_euclid(360.0);
+        }
+        Some(_) => anyhow::bail!("--wind takes speed,towards (m/s, degrees)"),
+    }
+    let shore_debug = match args.shore_debug.as_deref() {
+        None => shore::ShoreDebug::Off,
+        Some(s) => shore::ShoreDebug::parse(s).ok_or_else(|| {
+            anyhow::anyhow!("--shore-debug takes off, distance, depth or direction")
+        })?,
+    };
+
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(window),
@@ -360,6 +388,12 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         ..default()
     })
     .add_plugins(curvature::CurvaturePlugin)
+    .add_plugins(underwater::UnderwaterPlugin)
+    .insert_resource(render_cfg.underwater)
+    .insert_resource(render_cfg.sea)
+    .insert_resource(wind)
+    .insert_resource(sea::SeaState::new(&render_cfg.sea, &wind))
+    .insert_resource(shore::InitialDebug(shore_debug))
     .add_plugins(sky::SkyPlugin)
     .insert_resource(ClimateSource(
         local
@@ -414,6 +448,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             (
                 god::god_ui,
                 fly::hud,
+                sea::sea_ui,
                 loading::loading_ui,
                 chat::chat_ui,
                 player::life_ui,
@@ -439,7 +474,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 horizon::update_horizon,
                 loading::track_loading,
                 fly::column_visibility,
-                fly::place_camera,
+                (fly::place_camera, underwater::detect_submersion).chain(),
                 player::field_of_view,
                 remote::draw_players,
                 sky::update_sky_state,
@@ -447,7 +482,10 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 sky::update_sky,
                 sky::update_aurora_camera,
                 sky::update_star_limit,
-                curvature::sync_curved,
+                (
+                    (sea::update_sea, shore::update_shore, curvature::sync_curved).chain(),
+                    underwater::sync_underwater,
+                ),
                 curvature::sync_foliage_shadows,
             )
                 .chain()
@@ -666,6 +704,7 @@ fn adopt_remote(
     god.reset();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
     source: Res<ClimateSource>,
@@ -674,7 +713,15 @@ fn setup(
     mut materials: ResMut<Assets<curvature::CurvedMaterial>>,
     texture_dir: Res<textures::TextureDir>,
     terrain: Option<Res<fly::SharedTerrain>>,
+    shore_debug: Res<shore::InitialDebug>,
 ) {
+    let shore = shore::Shore::new(&mut images, shore_debug.0);
+    let shore_handle = [
+        shore.texture.clone(),
+        shore.fetch_window.clone(),
+        shore.fetch_world.clone(),
+    ];
+    commands.insert_resource(shore);
     // Local flight textures the world's blocks now; connected, the server's table gets them
     // (`textures::adopt_remote_textures`).
     let mut array = None;
@@ -704,7 +751,14 @@ fn setup(
     commands.insert_resource(maps);
     commands.remove_resource::<ClimateSource>();
     commands.spawn((
-        Camera3d::default(),
+        // The underwater pass reads the depth of the main pass.
+        Camera3d {
+            depth_texture_usages: (bevy::render::render_resource::TextureUsages::RENDER_ATTACHMENT
+                | bevy::render::render_resource::TextureUsages::TEXTURE_BINDING)
+                .into(),
+            ..default()
+        },
+        underwater::UnderwaterView::default(),
         Projection::from(PerspectiveProjection {
             // The player's field of view; `player::field_of_view` follows the setting.
             fov: player::FOV_DEFAULT_DEG.to_radians(),
@@ -740,6 +794,7 @@ fn setup(
         climate.clone(),
         ground_handle.clone(),
         block_array.clone(),
+        shore_handle.clone(),
     ));
     let water = materials.add(curvature::material(
         StandardMaterial {
@@ -754,6 +809,7 @@ fn setup(
         climate.clone(),
         ground_handle.clone(),
         block_array.clone(),
+        shore_handle.clone(),
     ));
     // Foliage: cut out by the alpha of its texture (`curvature.wesl`, and its prepass for the
     // shadows), not blended: no sorting, depth written. Opaque when "Ombres alpha" is off
@@ -771,6 +827,7 @@ fn setup(
         climate.clone(),
         ground_handle.clone(),
         block_array.clone(),
+        shore_handle.clone(),
     ));
     commands.insert_resource(fly::TerrainMaterials {
         opaque,
@@ -791,6 +848,7 @@ fn setup(
         climate.clone(),
         ground_handle.clone(),
         block_array.clone(),
+        shore_handle.clone(),
     ));
     commands.insert_resource(horizon::HorizonMaterial(horizon));
 }

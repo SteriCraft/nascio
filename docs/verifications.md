@@ -78,5 +78,61 @@ Ce que l'auteur doit encore regarder lui-même, à l'écran, parce que ni les te
 - [ ] **Construction vue entre 512 et 1 024 m** : avec un second client à 600–900 m d'un mur construit, le mur apparaît chez lui.
 - [x] **Téléportation à 4 096 m** : après un `/tp` lointain, les chunks remplacent les tuiles d'horizon en quelques secondes (22 s avant le 2026-11-30).
 
+## Vue sous l'eau (2026-11-30)
+- [ ] **Plongée** (connecté ou `--fly`, de jour) : entrer dans la mer. Attendu : le champ de vision se resserre d'un coup quand les yeux passent sous la surface, et se rouvre d'un coup en sortant ; rien ne change tant que seuls les pieds sont dans l'eau.
+- [ ] **Couleur et distance** : à quelques mètres de profondeur, regarder à l'horizontale puis vers le fond. Attendu : bleu-vert, le rouge disparaît vite, le relief s'efface vers 40 m ; plus on descend, plus tout s'assombrit ; le fond vu de haut (une quinzaine de mètres) reste à peine visible.
+- [ ] **Vers le haut** : le ciel n'apparaît que dans un cône d'environ 48° autour de la verticale (fenêtre de Snell), bleui ; au-delà, la surface est d'un bleu sombre (réflexion totale). Une rive proche vue d'en dessous apparaît dans la fenêtre.
+- [ ] **Nuit et nuages** : de nuit l'eau est presque noire, par temps couvert plus sombre qu'au soleil.
+- [ ] **Lac et rivière** : même effet dans un lac en altitude et dans une rivière peu profonde (surface au-dessus de l'œil, pas au niveau de la mer).
+- [ ] **Surface animée** (de jour, à quelques mètres sous la mer, regarder vers le haut puis à 20–30° au-dessus de l'horizontale) : la surface ondule sans à-coup et sans motif qui se répète, le bord de la fenêtre de Snell tremble, le soleil se brise en reflets qui scintillent ; au loin la surface reste calme, sans fourmillement.
+- [ ] **Rayons de soleil** : des faisceaux descendent de la surface, convergent vers le soleil et bougent avec les vagues ; plus marqués en fin d'après-midi ; aucun la nuit ni par temps très couvert. Noter si la fine trame diagonale se voit en jeu, et si la tache claire dans l'axe du soleil gêne.
+- [ ] **Pression** : en haut à droite, sous l'eau, « under water » donne la profondeur des yeux et la pression augmente de 1 000 hPa tous les 10 m (environ 1 413 hPa à 4 m) ; en sortant, la température et l'humidité de l'air reviennent.
+- [ ] **Coût** : F3, sous l'eau puis juste au-dessus, à la même place : écart du temps GPU (environ 1 ms sur la RTX 3050 du portable ; attendu nettement moins sur la RTX 5060).
+
+## Mer vue d'au-dessus (2026-11-30)
+Panneau F3 ouvert : la fenêtre « Mer (vent forcé) » règle le vent (vitesse, direction vers laquelle il souffle) et affiche Beaufort, hauteur significative et part d'écume. En `--fly`, `--wind 8,60` le fixe au lancement. Une mer ouverte proche du point de départ de `world-42` : `--pos 40256,25,46016`.
+- [ ] **Calme** (0 à 2 m/s) : l'eau ondule doucement, presque un miroir ; aucune écume. Noter si le moiré régulier du reflet du soleil, vu de haut, gêne (L28).
+- [ ] **Brise** (5 à 8 m/s) : vagues orientées par le vent, rares moutons ; face au soleil bas, une traînée de reflets scintillants (essai : `--hour 16.8 --yaw 245`).
+- [ ] **Vent fort** (12 à 20 m/s) : houle plus longue et plus marquée, écume en plaques sur les crêtes, de plus en plus fréquente ; au loin la mer blanchit un peu, sans fourmillement.
+- [ ] **Animation** : les vagues avancent dans la direction du vent sans à-coup ; déplacer le curseur de vitesse ne fait pas sauter le motif (la direction, elle, le brouille : L28).
+- [ ] **Lac et rivière** : même mer pour l'instant (L28) ; noter si c'est gênant sur un petit lac.
+- [ ] **Coût** : F3, temps GPU face à la mer, vent 8 m/s, puis avec `enabled = false` dans `[render.sea]` d'un fichier `--render-config` (environ 1,5 ms d'écart sur la RTX 3050 du portable).
+
+## Champ de rivage (2026-11-30, vagues des côtes, étape 1)
+Panneau F3, fenêtre « Mer » : liste « rivage (débogage) », ou `--shore-debug distance|depth|direction` au lancement. Une côte de `world-42` avec plage et pointes : `--fly --pos 50080,450,8050 --pitch -89.9 --hour 11` (vue de dessus), ou un serveur lancé avec `--spawn-xz 49900,8000` (sur la plage). Depuis l'étape 2, la fenêtre fait 2 000 m (fiable à environ 740 m), la distance va jusqu'à 256 m et la profondeur affichée est lissée.
+- [ ] **Distance** : ligne rouge exactement sur le bord entre l'eau et la terre ; lignes tous les 4 m, parallèles au rivage, qui s'arrondissent en s'éloignant ; aucune cassure aux bords des chunks ; magenta seulement au-delà d'environ 435 m (hors de la fenêtre fiable) ou sur les colonnes pas encore reçues.
+- [ ] **Profondeur** : bandes alternées, une par mètre de profondeur (paliers des blocs) ; elles suivent la pente du fond vue dans `topview`.
+- [ ] **Direction** : couleur uniforme par secteur, rouge vers l'est et bleu vers le sud, en éventails autour des pointes (normal pour une distance au plus proche) ; une ligne noire sur le rivage.
+- [ ] **Déplacement** : en volant le long de la côte, la fenêtre suit sans saut visible ni image figée (recalcul toutes les 128 m).
+
+## Vagues des côtes (2026-11-30, étape 2)
+Même baie de `world-42`, face à la plage : `--fly --pos 50260,35,8050 --yaw 270 --pitch -18 --hour 11` (de dessus : `--pos 50080,350,8050 --pitch -89.9`). Vent vers 270° : vers la plage ; vers 90° : vent de terre.
+- [ ] **Vent de mer 8 m/s** (`--wind 8,270`) : des rouleaux parallèles à la plage arrivent vers le bord, se resserrent en approchant ; fines lignes d'écume là où ils déferlent.
+- [ ] **Tempête 14 m/s** (`--wind 14,270`) : toute la baie déferle, bandes d'écume larges ; crêtes continues, sans dents de scie ni coupure nette là où deux fronts se croisent (crêtes arrondies) ; l'écume apparaît progressivement au large de la ligne de déferlement.
+- [ ] **Vent de terre** (`--wind 5,90`) : plage presque calme, pas de ligne de brisants.
+- [ ] **Animation** : les crêtes avancent vers la plage, jamais vers le large ; pas de couture entre les vagues du large et les vagues côtières.
+- [ ] **Vue « direction du large »** du débogage : maintenant la direction d'où viennent les vagues côtières (gradient du temps de parcours), en éventails autour des pointes.
+- [ ] **Coût** : environ 1,6 ms de GPU de plus que sans la mer sur la vue face à la plage (RTX 3050 du portable), à peine plus que la mer seule.
+
+## Écume des côtes (2026-11-30, étape 3)
+Même baie ; vue de biais sur les rouleaux : `--fly --pos 50267,100.8,7967 --yaw 9 --pitch -38 --hour 11 --wind 8,270`.
+- [ ] Chaque rouleau a un front d'écume net côté plage et une traînée qui s'effiloche en plaques côté large ; plus longue là où la vague a complètement déferlé.
+- [ ] En mouvement, les plaques avancent avec la vague vers la plage (elles ne restent pas fixes pendant que la crête passe) et ne sautent jamais.
+- [ ] Par tempête (`--wind 14,270`), grands champs d'écume déchirés ; par vent faible ou de terre, presque rien.
+- [ ] Vu de loin, l'écume se fond en une teinte moyenne sans fourmillement.
+
+## Jet de rive (2026-11-30, étape 4)
+Ligne d'eau de la même baie, de dessus : `--fly --pos 50092,30,8020 --pitch -89.9 --hour 11`, ou de biais : `--pos 50140,6,8030 --yaw 290 --pitch -20`.
+- [ ] À chaque vague, une nappe d'eau monte vite sur le sable puis redescend lentement, plus ou moins loin d'une vague à l'autre, pas en même temps tout le long de la plage.
+- [ ] Une dentelle d'écume sur le front de la nappe en montant, de fines bulles en redescendant ; sable mouillé plus sombre jusqu'où vont les vagues.
+- [ ] Plus loin et plus haut par vent de mer fort (`--wind 14,270`), presque rien par vent de terre (`--wind 5,90`) ; jamais sur les blocs nettement plus hauts que l'eau.
+- [ ] Connecté au serveur, sur une plage : même jet de rive (le niveau de l'eau vient alors des colonnes reçues ; vérifié seulement sans erreur, de nuit).
+
+## Eau libre au vent (2026-11-30, étape 5)
+Un lac de `world-42` d'environ 1,2 km, au niveau 38 m : `--fly --pos 9150,70,8700 --yaw 90 --pitch -20 --hour 11`. Vue de débogage « eau libre au vent » (`--shore-debug fetch`) : jaune près des rives au vent, de plus en plus bleu sous le vent, lignes à 10 m, 100 m, 1 km…
+- [ ] **Lac** par vent fort (`--wind 14,90`) : clapot court, pas de houle ni de bandes d'écume ; un peu plus formé côté sous le vent.
+- [ ] **Vent de terre** sur la baie (`--pos 50200,60,8050 --yaw 90 --pitch -30 --wind 8,90`) : mer presque lisse près de la côte, qui se forme en s'éloignant ; vent de mer (`--wind 8,270`) : mer formée jusqu'au bord.
+- [ ] En tournant le vent (panneau F3), les cartes se refont en une fraction de seconde, sans saut visible au bord de la fenêtre (vers 740 m).
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

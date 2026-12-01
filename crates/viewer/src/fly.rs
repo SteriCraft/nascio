@@ -2004,6 +2004,7 @@ pub fn hud(
     info: Res<WorldInfo>,
     climate: Option<Res<crate::sky::ClimateMaps>>,
     time: Res<Time<Real>>,
+    water: Res<crate::underwater::Submersion>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     let p = cam.pos;
@@ -2103,6 +2104,7 @@ pub fn hud(
         climate.as_deref(),
         ground,
         under,
+        water.depth_m,
     );
     capture.0 = ctx.egui_wants_pointer_input() || ctx.is_pointer_over_egui();
     Ok(())
@@ -2160,7 +2162,8 @@ fn remote_underground(r: &Remote, p: WorldPos) -> Option<(f64, Option<f64>, Stri
 
 /// Top-right clock: local solar time at the camera and time of the origin meridian (λ = 0,
 /// the game's reference time, spec §2.3), with the game date. Follows the fixed hour and day.
-/// Below the time: air temperature, relative humidity and pressure at the camera (§4.3).
+/// Below the time: air temperature, relative humidity and pressure at the camera (§4.3); under
+/// water, the depth and the water's pressure (no water temperature yet).
 /// Below the ground: `(depth m, rock temperature °C, block name, in magma)`.
 fn underground(
     terrain: &Terrain,
@@ -2223,15 +2226,21 @@ fn clock(
     climate: Option<&crate::sky::ClimateMaps>,
     ground: f64,
     under: Option<(f64, Option<f64>, String, bool)>,
+    water_depth: Option<f64>,
 ) {
     let (day, t_days, h) = crate::sky::instant(info, settings, cam.pos.x);
     let local = (h + std::f64::consts::PI) / TAU;
     let origin = day.rem_euclid(1.0);
     let year = (t_days / 365.0).floor();
     let p = cam.pos;
+    // Under water, the air is the one at the surface above.
+    let air_h = p.y + water_depth.unwrap_or(0.0);
     let air = climate
         .and_then(|c| c.surface_at(p.x, p.z, day, ground, info.lapse_rate_c_per_m))
-        .map(|s| info.atmosphere.air(&s, p.y, local, info.lapse_rate_c_per_m));
+        .map(|s| {
+            info.atmosphere
+                .air(&s, air_h, local, info.lapse_rate_c_per_m)
+        });
     egui::Area::new(egui::Id::new("clock"))
         .anchor(egui::Align2::RIGHT_TOP, [-10.0, 10.0])
         .show(ctx, |ui| {
@@ -2254,6 +2263,16 @@ fn clock(
                     } else if t.is_some_and(|t| t > 60.0) {
                         ui.colored_label(egui::Color32::from_rgb(255, 160, 60), "hot rock");
                     }
+                    return;
+                }
+                if let Some(d) = water_depth {
+                    let surface =
+                        air.map_or_else(|| info.atmosphere.pressure_hpa(air_h), |a| a.pressure_hpa);
+                    ui.monospace(format!("under water {d:6.1} m"));
+                    ui.monospace(format!(
+                        "pressure    {:6.0} hPa",
+                        crate::underwater::water_pressure_hpa(surface, d)
+                    ));
                     return;
                 }
                 match air {
