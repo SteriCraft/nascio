@@ -43,6 +43,7 @@ Le mode benchmark impose :
 | `aurora.toml` | Coût des aurores (L8) : de nuit, dans l'anneau des aurores, en regardant le ciel |
 | `night.toml` | Témoin de `aurora.toml` : même vol de nuit, loin de l'anneau |
 | `forest.toml` | Feuillage ajouré en forêt dense (L17), à lancer avec `--render-config render-cutout-4.toml`, `-3` ou `-off` |
+| `river.toml` | Vol bas (25 m) le long d'une rivière de plaine sur 1 km : ripisylve, plages de galets (`docs/reports/rivieres-banc.md`) |
 | `profile-forest.toml` | Profil CPU : 20 s de vol en forêt à 2 048 m, avec un visualiseur compilé avec `--features trace` (trace Chrome `trace-*.json` d'environ 4 Go dans le dossier courant ; `docs/reports/lointain-mesures.md`) |
 | `profile-forest-4096.toml` | Le même vol avec la vue de 4 096 m (en vol local, le chargement des 51 000 colonnes prend environ une minute avant la mesure) |
 

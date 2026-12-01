@@ -1,0 +1,55 @@
+# Low flight along a meandering lowland river (riparian woods, gravel bars), shadows on.
+#   cargo run -p nascio-viewer --release -- out/m2/world-42 --bench bench/river.toml --bench-out out/river.csv --fullscreen
+view_distance_m = 1024.0
+hour = 10.0
+day = 172.0
+clouds = 0.0
+
+[[waypoint]]
+x = 74080.0
+z = 33188.0
+agl = 25.0
+pitch = -15.0
+shot = "out/river-start.png"
+
+[[waypoint]]
+x = 74230.0
+z = 33038.0
+agl = 25.0
+speed = 20.0
+pitch = -15.0
+
+[[waypoint]]
+x = 74400.0
+z = 32968.0
+agl = 25.0
+speed = 20.0
+pitch = -15.0
+
+[[waypoint]]
+x = 74560.0
+z = 32928.0
+agl = 25.0
+speed = 20.0
+pitch = -15.0
+
+[[waypoint]]
+x = 74700.0
+z = 32858.0
+agl = 25.0
+speed = 20.0
+pitch = -15.0
+
+[[waypoint]]
+x = 74840.0
+z = 32778.0
+agl = 25.0
+speed = 20.0
+pitch = -15.0
+
+[[waypoint]]
+x = 75020.0
+z = 32668.0
+agl = 25.0
+speed = 20.0
+pitch = -15.0
