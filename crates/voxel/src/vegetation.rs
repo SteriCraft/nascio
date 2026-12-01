@@ -614,6 +614,8 @@ pub struct SpeciesModels {
     variants: i32,
     /// By height, then variant.
     models: Vec<Vec<ModelBlock>>,
+    /// [`Self::footprint`], counted once (the far view asks it at every vertex).
+    footprint: usize,
 }
 
 impl SpeciesModels {
@@ -665,7 +667,7 @@ impl SpeciesModels {
                 build(&aged, height, leaves.is_some(), seed, crown)
             })
             .collect();
-        Some(Self {
+        let mut out = Self {
             name: s.name.clone(),
             ground: s.ground,
             log,
@@ -677,7 +679,10 @@ impl SpeciesModels {
             min_height: lo,
             variants,
             models,
-        })
+            footprint: 0,
+        };
+        out.footprint = out.count_footprint();
+        Some(out)
     }
 
     /// Whether the species is a tree (on soil, below the tree line).
@@ -727,6 +732,10 @@ impl SpeciesModels {
 
     /// Columns covered seen from above by the models of the target height (their mean).
     pub fn footprint(&self) -> usize {
+        self.footprint
+    }
+
+    fn count_footprint(&self) -> usize {
         let total: usize = (0..self.variants as u8)
             .map(|v| {
                 let mut cols: Vec<(i32, i32)> = self
