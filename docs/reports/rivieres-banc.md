@@ -39,7 +39,41 @@ Vol à 25 m au-dessus d'une rivière de savane sur 1 km, vue de 1 024 m, ombres,
 
 La ripisylve fait passer de 382 k à 654 k quads sur ce trajet (+71 %) et le GPU de 3,0 à 4,2 ms. Le p95 reste nettement sous 16,7 ms.
 
-## À faire sur le PC fixe (Windows, RTX 5060)
+## PC fixe (Ryzen 5 5500, 12 fils ; 32 Go DDR4-2667 ; RTX 5060, Vulkan)
+
+Mesuré le 2026-12-01 : un passage par version, le monde 42 régénéré en version 26. L'écran fait 2 560 × 1 080 : le banc de rendu tourne donc en fenêtre 1 920 × 1 080, sans `--fullscreen`, pour rester comparable au portable.
+
+### Génération des chunks (`chunkbench`, mêmes sept sites)
+
+| | avant (`84f5083`) | après | écart | portable, après |
+|---|---|---|---|---|
+| Chargement du terrain | 1,50 s | 2,16 s | +0,7 s | 3,00 s |
+| Colonnes/s, 1 fil | 207 | 172 | −17 % | 159 |
+| Colonnes/s, 12 fils | 1 473 | 1 212 | −18 % | 1 085 |
+| CPU par colonne (1 fil) | 2,32 ms | 2,71 ms | +17 % | 3,14 ms |
+| Maillage par chunk (1 fil) | 1,26 ms | 1,61 ms | +28 % | 1,64 ms |
+| Quads par chunk | 3 620 | 4 868 | +34 % | 4 868 |
+| Octets par colonne envoyée | 1 113 | 1 363 | +22 % | 1 363 |
+
+Sites au hasard (`--seed 1`) : de 344 à 340 colonnes/s sur 1 fil, de 2 441 à 2 413 sur 12. Le surcoût est le même qu'au portable, en proportion, et il est concentré le long des rivières. Le PC fixe est plus rapide d'environ 8 % sur 1 fil et de 12 % sur 12 fils.
+
+### Rendu (`bench/river.toml`, 1 920 × 1 080)
+
+| | avant (`84f5083`) | après | portable, après |
+|---|---|---|---|
+| Temps d'image moyen / p95 / p99 | 4,47 / 5,67 / 7,34 ms | 4,49 / 5,69 / 7,50 ms | 6,93 / 9,68 / 13,17 ms |
+| i/s moyen, 1 % low | 224, 109 | 222, 103 | 144, 55 |
+| Images au-delà de 16,7 ms | 9 (0,07 %) | 10 (0,08 %) | 23 (0,29 %) |
+| CPU (programme principal), moyenne | 2,71 ms | 2,83 ms | |
+| GPU (passes mesurées), moyenne | 1,20 ms | 1,58 ms | 4,23 ms |
+| Quads affichés (moyenne) | 382 k | 654 k | 654 k |
+| Verdict | PASS | PASS | PASS |
+
+Sur la RTX 5060, la ripisylve fait passer le GPU de 1,2 à 1,6 ms (+32 %), mais le temps d'image ne bouge presque pas. C'est le CPU qui limite ici (2,8 ms contre 1,6 ms de GPU). Le surcoût des rivières ne compte donc pas sur la machine de jeu : seul le portable le ressent.
+
+## Procédure du PC fixe (Windows, RTX 5060)
+
+Attention : `target\release\textures` est cherché à côté de l'exécutable. Un visualiseur copié ailleurs (par exemple dans `out\`) s'affiche sans textures.
 
 Les mêmes mesures, pour savoir si le surcoût compte sur la machine de jeu. Compter 10 minutes environ. Commandes PowerShell, depuis le dossier du dépôt :
 
