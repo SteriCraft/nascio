@@ -1,6 +1,6 @@
 # Rivières : coût de génération et de rendu (2026-12-01)
 
-Chantier des rivières, commits `f236d62` et `2ca8084` (branche `rivers-meanders`), comparé à `main` (`84f5083`). Le chantier change :
+Chantier des rivières, commits `f236d62` et `2ca8084` (fusionnés dans `main`), comparé à l'état d'avant, `84f5083`. Le chantier change :
 - la génération : construction des tracés au chargement du terrain, recherche de la rivière pour chaque colonne, placement des arbres ;
 - le rendu : la ripisylve ajoute beaucoup d'arbres le long des rivières.
 
@@ -12,7 +12,7 @@ Monde 42 à l'échelle 1, généré en version 26 (`out/world-42`). Les deux bin
 
 Sept sites de rivière (ceux des photos `out/rivers-*`), carrés de 8 × 8 colonnes (448 colonnes), deux passages par version :
 
-| | `main` | branche | écart |
+| | avant (`84f5083`) | après | écart |
 |---|---|---|---|
 | Chargement du terrain | 2,29 s | 3,00 s | +0,7 s |
 | Colonnes/s, 1 fil | 192 | 159 | −17 % |
@@ -28,7 +28,7 @@ Huit sites tirés au hasard (`--seed 1`, souvent loin des rivières) : 306 → 3
 
 Vol à 25 m au-dessus d'une rivière de savane sur 1 km, vue de 1 024 m, ombres, 1920×1080 :
 
-| | `main` | branche |
+| | avant (`84f5083`) | après |
 |---|---|---|
 | Temps d'image moyen / p95 / p99 | 6,24 / 8,99 / 12,13 ms | 6,93 / 9,68 / 13,17 ms |
 | i/s moyen, 1 % low | 160, 60 | 144, 55 |
@@ -44,28 +44,27 @@ La ripisylve fait passer de 382 k à 654 k quads sur ce trajet (+71 %) et le GPU
 Les mêmes mesures, pour savoir si le surcoût compte sur la machine de jeu. Compter 10 minutes environ. Commandes PowerShell, depuis le dossier du dépôt :
 
 ```powershell
-git fetch
-git switch rivers-meanders
+git switch main
 git pull
 
 # Monde de référence en version 26 (déjà là si out/world-42 existe ; sinon environ 2 min) :
 cargo run -p nascio-worldgen --release -- generate --seed 42 --scale 1 --out out/world-42
 
-# Binaires « avant » (main), compilés dans un worktree qui partage le dossier target :
-git worktree add ..\nascio-main main
+# Binaires « avant » (84f5083, avant les rivières), compilés dans un worktree qui partage le dossier target :
+git worktree add --detach ..\nascio-main 84f5083
 $env:CARGO_TARGET_DIR = "$PWD\target"
 cargo build --manifest-path ..\nascio-main\Cargo.toml -p nascio-tools -p nascio-viewer --release
 Remove-Item Env:CARGO_TARGET_DIR
 Copy-Item target\release\chunkbench.exe out\chunkbench-before.exe
 
-# 1. Génération avant (le visualiseur de main est dans target\release) :
+# 1. Génération avant (le visualiseur d'avant est dans target\release) :
 $sites = "--at","74176,12192","--at","63200,91100","--at","62784,91392","--at","97590,7540","--at","74592,30976","--at","46300,30000","--at","80384,16576"
 out\chunkbench-before.exe out/world-42 --side 8 --threads 1,12 @sites
 out\chunkbench-before.exe out/world-42 --side 8 --threads 1,12
 # 2. Rendu avant (rien ne doit recouvrir la fenêtre) :
 target\release\nascio-viewer.exe out/world-42 --bench bench/river.toml --bench-out out/river-before.csv --fullscreen
 
-# Binaires « après » (la branche) :
+# Binaires « après » (main) :
 git worktree remove ..\nascio-main
 cargo build -p nascio-tools -p nascio-viewer --release
 Start-Sleep 10
@@ -74,6 +73,6 @@ target\release\chunkbench.exe out/world-42 --side 8 --threads 1,12
 target\release\nascio-viewer.exe out/world-42 --bench bench/river.toml --bench-out out/river-after.csv --fullscreen
 ```
 
-`bench/river.toml` n'existe que sur la branche : le visualiseur de `main` le lit quand même depuis le dossier du dépôt (le format des trajets n'a pas changé).
+`bench/river.toml` n'existe pas dans `84f5083` : le visualiseur d'avant le lit quand même depuis le dossier du dépôt (le format des trajets n'a pas changé).
 
 À relever et à ajouter à ce rapport, dans une section « PC fixe » : pour chaque `chunkbench`, les colonnes/s sur 1 et 12 fils (et le nombre de fils réel), le temps de maillage par chunk, les quads par chunk, les octets par colonne et le temps de chargement du terrain ; pour chaque banc de rendu, le résumé affiché à la fin (temps d'image moyen, p95, p99, i/s et 1 % low, temps GPU, quads, verdict). Vérifier aussi `out/river-start.png` : la caméra doit être au-dessus de la rivière, au milieu des arbres.
