@@ -12,9 +12,11 @@
 //! filter puts the zero there. Over the water, the crests' travel time from the shore solves
 //! the eikonal equation `|∇τ| = 1 / √(g h)` (fast marching, Sethian 1996) on the smoothed
 //! depth: its level sets are the coastal crests, continuous, bent towards the shallows as
-//! refraction bends them. The window is rebuilt on a thread when the camera has moved
-//! [`SeaConfig::shore_recentre_m`] from its centre or when columns arrived; only the texels
-//! farther than [`SeaConfig::shore_reach_m`] from its edges are trusted by the shader.
+//! refraction bends them. The window is rebuilt on a few threads of its own when the camera
+//! has moved [`SeaConfig::shore_recentre_m`] from its centre or when the columns it depends
+//! on changed (those with water, and which ones are held within the reach of water; a window
+//! without water is never rebuilt); only the texels farther than
+//! [`SeaConfig::shore_reach_m`] from its edges are trusted by the shader.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -375,10 +377,8 @@ pub fn update_shore(
         }
         _ => snapped,
     };
-    let previous = shore
-        .centre
-        .filter(|&c| c == centre)
-        .map(|_| shore.signature);
+    // The signature holds the centre, except a window without water (the same anywhere).
+    let previous = shore.centre.map(|_| shore.signature);
     let reach = cfg.shore_reach_m as f32;
     let smoothing = cfg.depth_smoothing;
     let cap = cfg.wave_depth_cap_m as f32;
@@ -386,13 +386,31 @@ pub fn update_shore(
     let (tx, rx) = channel();
     shore.building = Some(Mutex::new(rx));
     std::thread::spawn(move || {
-        let _ = tx.send(build(
-            &source, centre, previous, reach, smoothing, cap, world,
-        ));
+        let built =
+            shore_pool().install(|| build(&source, centre, previous, reach, smoothing, cap, world));
+        let _ = tx.send(built);
     });
 }
 
-/// The window around `centre`; no data when its columns are those of `previous`.
+/// Threads of the shore's computations: a few, so that a window (about 0.6 s of work)
+/// leaves the other cores to the frame and the chunks.
+const SHORE_THREADS: usize = 2;
+
+fn shore_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(SHORE_THREADS)
+            .thread_name(|k| format!("shore-{k}"))
+            .build()
+            .expect("shore threads")
+    })
+}
+
+/// Signature of a window without water: nothing to draw, wherever it lies.
+const DRY: u64 = 0x5348_4f52_4544_5259;
+
+/// The window around `centre`; no data when what it depends on is that of `previous`.
 fn build(
     source: &Source,
     centre: (i32, i32),
@@ -403,9 +421,13 @@ fn build(
     world: (Arc<crate::fetch::WorldFetch>, u64),
 ) -> Built {
     let origin = (centre.0 - RING / 2, centre.1 - RING / 2);
-    let (depth, signature) = gather(source, origin);
-    // Built again when the world's fetch changed (the wind turned).
-    let signature = (signature ^ world.1).wrapping_mul(0x0100_0000_01b3);
+    let (depth, signature) = gather(source, origin, reach);
+    // Built again when the world's fetch changed (the wind turned), unless there is no water.
+    let signature = if signature == DRY {
+        DRY
+    } else {
+        (signature ^ world.1).wrapping_mul(0x0100_0000_01b3)
+    };
     if previous == Some(signature) {
         return Built {
             centre,
@@ -456,8 +478,10 @@ fn texel(x: i32) -> usize {
 }
 
 /// Depths of the window whose lower corner is block `origin` (`None`: column not held),
-/// row by row, and a signature of the columns read.
-fn gather(source: &Source, origin: (i32, i32)) -> (Vec<Option<u8>>, u64) {
+/// row by row, and a signature of what the shore drawn from them depends on: the columns
+/// holding water (and their versions), and which columns are held within `reach` of them.
+/// A dry column arriving far from any water changes nothing ([`DRY`] without water).
+fn gather(source: &Source, origin: (i32, i32), reach: f32) -> (Vec<Option<u8>>, u64) {
     let mut depth = vec![None; W * W];
     let n = CHUNK_SIZE;
     let c0 = (origin.0.div_euclid(n), origin.1.div_euclid(n));
@@ -465,8 +489,10 @@ fn gather(source: &Source, origin: (i32, i32)) -> (Vec<Option<u8>>, u64) {
         (origin.0 + RING - 1).div_euclid(n),
         (origin.1 + RING - 1).div_euclid(n),
     );
-    let mut signature = 0xcbf2_9ce4_8422_2325u64;
-    let mut mix = |v: u64| signature = (signature ^ v).wrapping_mul(0x0100_0000_01b3);
+    let (nx, nz) = ((c1.0 - c0.0 + 1) as usize, (c1.1 - c0.1 + 1) as usize);
+    // Each column of the window: held or not, with water or not, and its version.
+    let mut held: Vec<Option<(bool, u64)>> = vec![None; nx * nz];
+    let slot = |cx: i32, cz: i32| (cx - c0.0) as usize + nx * (cz - c0.1) as usize;
     let mut put = |cx: i32, cz: i32, at: &dyn Fn(usize, usize) -> u8| {
         for lz in 0..n {
             let j = cz * n + lz - origin.1;
@@ -486,23 +512,20 @@ fn gather(source: &Source, origin: (i32, i32)) -> (Vec<Option<u8>>, u64) {
             let m = mirror.lock().unwrap_or_else(|e| e.into_inner());
             for cz in c0.1..=c1.1 {
                 for cx in c0.0..=c1.0 {
-                    let key = (
-                        cx.rem_euclid(CHUNKS_PER_AXIS),
-                        cz.rem_euclid(CHUNKS_PER_AXIS),
-                    );
                     if let Some(col) = m.get(cx, cz) {
-                        mix((key.0 as u64) << 32 | key.1 as u64);
-                        mix(col.version.wrapping_mul(2) | 1);
                         let d = &col.tint.water_depth;
+                        let wet = d.iter().any(|&v| v > 0);
+                        held[slot(cx, cz)] = Some((wet, col.version.wrapping_mul(2) | 1));
                         put(cx, cz, &|x, z| d[x + 32 * z]);
                     } else if let Some(far) = m.get_far(cx, cz) {
-                        mix((key.0 as u64) << 32 | key.1 as u64);
-                        mix(far.version.wrapping_mul(2) | u64::from(far.cell) << 56);
                         let t = &far.tint;
                         let (c, side) = (
                             usize::from(t.cell),
                             nascio_chunk::lod::CoarseTint::side(t.cell),
                         );
+                        let wet = t.water_depth.iter().any(|&v| v > 0);
+                        let version = far.version.wrapping_mul(2) | u64::from(far.cell) << 56;
+                        held[slot(cx, cz)] = Some((wet, version));
                         put(cx, cz, &|x, z| t.water_depth[x / c + side * (z / c)]);
                     }
                 }
@@ -541,13 +564,56 @@ fn gather(source: &Source, origin: (i32, i32)) -> (Vec<Option<u8>>, u64) {
             });
             for &(cx, cz) in &wanted {
                 let d = &c[&key((cx, cz))];
+                // The local world never changes under the window (edits are ignored).
+                held[slot(cx, cz)] = Some((d.iter().any(|&v| v > 0), 1));
                 put(cx, cz, &|x, z| d[x + 32 * z]);
             }
-            // The local world never changes under the window (edits are ignored).
-            mix(1);
         }
     }
-    (depth, signature)
+    (depth, window_signature(&held, nx, nz, c0, reach))
+}
+
+/// Signature of a window's columns (`held`: `nx × nz`, row by row from column `c0`): [`DRY`]
+/// without water; else its corner, the columns with water and their versions, and the
+/// columns held within `reach` of one (the distances to the shore reach no farther).
+fn window_signature(
+    held: &[Option<(bool, u64)>],
+    nx: usize,
+    nz: usize,
+    c0: (i32, i32),
+    reach: f32,
+) -> u64 {
+    let wet = |k: usize| matches!(held[k], Some((true, _)));
+    if !(0..nx * nz).any(wet) {
+        return DRY;
+    }
+    let r = (reach / CHUNK_SIZE as f32).ceil() as usize + 1;
+    // Columns within `r` columns of water: a dilation of the wet ones along x, then z.
+    let mut along_x = vec![false; nx * nz];
+    for j in 0..nz {
+        for i in 0..nx {
+            along_x[i + nx * j] =
+                (i.saturating_sub(r)..=(i + r).min(nx - 1)).any(|a| wet(a + nx * j));
+        }
+    }
+    let mut signature = 0xcbf2_9ce4_8422_2325u64;
+    let mut mix = |v: u64| signature = (signature ^ v).wrapping_mul(0x0100_0000_01b3);
+    mix((c0.0 as u32 as u64) << 32 | c0.1 as u32 as u64);
+    for j in 0..nz {
+        for i in 0..nx {
+            let k = i + nx * j;
+            let near = (j.saturating_sub(r)..=(j + r).min(nz - 1)).any(|b| along_x[i + nx * b]);
+            match held[k] {
+                Some((true, version)) => {
+                    mix(k as u64);
+                    mix(version);
+                }
+                Some((false, _)) if near => mix(k as u64),
+                _ => {}
+            }
+        }
+    }
+    signature
 }
 
 /// Water depths of chunk column `key` of the local world, as `ColumnSet::water_depths`
@@ -967,6 +1033,33 @@ mod tests {
         assert_eq!(row[9], 3.5);
         assert_eq!(row[0], -5.5);
         assert_eq!(row[15], 8.0, "clamped to the reach");
+    }
+
+    /// Only water and the columns held near it make a window's signature: a dry column far
+    /// from the water arriving changes nothing, nor does a window without water moving.
+    #[test]
+    fn the_signature_follows_the_water_only() {
+        let (nx, nz) = (30, 30);
+        let reach = 64.0; // 3 columns with the margin
+        let dry = |n: usize| vec![Some((false, 1u64)); n];
+        let mut held: Vec<Option<(bool, u64)>> = vec![None; nx * nz];
+        assert_eq!(window_signature(&held, nx, nz, (0, 0), reach), DRY);
+        assert_eq!(window_signature(&dry(nx * nz), nx, nz, (7, 9), reach), DRY);
+        held[5 + nx * 5] = Some((true, 1));
+        let base = window_signature(&held, nx, nz, (0, 0), reach);
+        assert_ne!(base, DRY);
+        // A dry column arrives far from the water: same signature.
+        held[25 + nx * 25] = Some((false, 1));
+        assert_eq!(window_signature(&held, nx, nz, (0, 0), reach), base);
+        // Next to it: another.
+        held[7 + nx * 5] = Some((false, 1));
+        let near = window_signature(&held, nx, nz, (0, 0), reach);
+        assert_ne!(near, base);
+        // The water column changes, or the window moves: another.
+        held[5 + nx * 5] = Some((true, 3));
+        assert_ne!(window_signature(&held, nx, nz, (0, 0), reach), near);
+        held[5 + nx * 5] = Some((true, 1));
+        assert_ne!(window_signature(&held, nx, nz, (1, 0), reach), near);
     }
 
     #[test]

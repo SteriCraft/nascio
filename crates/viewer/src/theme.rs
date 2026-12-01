@@ -145,8 +145,18 @@ pub fn big_button(text: &str, scale: f32) -> egui::Button<'_> {
     .min_size(BUTTON * scale)
 }
 
+/// Set by every dialog drawn, taken by [`dialog_shown`].
+static DIALOG_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a dialog was drawn since the last call (once per frame, by the mouse look: a
+/// dialog always gives the cursor back).
+pub fn dialog_shown() -> bool {
+    DIALOG_SHOWN.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A window of the menus, centred with `offset`: the theme's frame, `title` (if any) and a
-/// cross closing it (if `open` is given), then the contents.
+/// cross closing it (if `open` is given), then the contents. While one shows, the cursor is
+/// free ([`dialog_shown`]).
 pub fn dialog<R>(
     ctx: &egui::Context,
     id: &str,
@@ -155,6 +165,7 @@ pub fn dialog<R>(
     open: Option<&mut bool>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
+    DIALOG_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
     let style = style();
     let frame = egui::Frame::window(&style)
         .inner_margin(egui::Margin::same(16))

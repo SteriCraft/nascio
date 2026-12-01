@@ -4,7 +4,8 @@
 //! In local flight they are computed here from the terrain (development). Connected, they come
 //! from the disk cache of the server's world, else from the server (asked in batches, asked
 //! again if one has not come after [`ASK_AGAIN_S`]), and go to the disk cache on arrival
-//! ([`crate::remote`]).
+//! ([`crate::remote`]). The disk cache is read by the workers, never by the frame: those it
+//! lacks come back to be asked to the server.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -30,6 +31,9 @@ pub enum TileSource {
     Remote(Remote),
 }
 
+/// Tiles handed to a worker, by key (looked up only).
+pub type Tiles = Arc<HashMap<TileKey, Arc<HorizonTile>>>;
+
 #[derive(Resource)]
 pub struct TileStore {
     source: TileSource,
@@ -39,17 +43,23 @@ pub struct TileStore {
     asked: HashMap<TileKey, f64>,
     tx: Sender<HorizonTile>,
     rx: Mutex<Receiver<HorizonTile>>,
+    /// Tiles missing from the disk cache, to ask to the server.
+    miss_tx: Sender<TileKey>,
+    miss_rx: Mutex<Receiver<TileKey>>,
 }
 
 impl TileStore {
     pub fn new(source: TileSource) -> Self {
         let (tx, rx) = channel();
+        let (miss_tx, miss_rx) = channel();
         Self {
             source,
             have: HashMap::new(),
             asked: HashMap::new(),
             tx,
             rx: Mutex::new(rx),
+            miss_tx,
+            miss_rx: Mutex::new(miss_rx),
         }
     }
 
@@ -72,14 +82,30 @@ impl TileStore {
         for t in came {
             self.keep(t);
         }
+        // Not in the disk cache: asked to the server (its clock starts again).
+        let missed: Vec<TileKey> = self
+            .miss_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .try_iter()
+            .filter(|k| !self.have.contains_key(k))
+            .collect();
+        if let TileSource::Remote(r) = &self.source {
+            for batch in missed.chunks(MAX_TILES_PER_REQUEST) {
+                r.send(ClientMsg::Tiles {
+                    keys: batch.to_vec(),
+                });
+            }
+        }
     }
 
     /// Asks the tiles of `keys` not here yet (`now`: seconds); true once they all are.
     pub fn ensure(&mut self, keys: &BTreeSet<TileKey>, workers: &Workers, now: f64) -> bool {
         let mut ask = Vec::new();
-        let mut from_disk = Vec::new();
+        let mut here = 0;
         for &key in keys {
             if self.have.contains_key(&key) {
+                here += 1;
                 continue;
             }
             if let Some(&at) = self.asked.get(&key)
@@ -96,39 +122,46 @@ impl TileStore {
                         let _ = tx.send(nascio_voxel::horizon::horizon_tile(&terrain, key));
                     });
                 }
-                TileSource::Remote(r) => {
-                    let cached = r.cache.as_deref().and_then(|d| {
-                        let bytes = std::fs::read(tile_file(d, key)).ok()?;
-                        decode_tile(&bytes).ok().filter(|t| t.key == key)
-                    });
-                    match cached {
-                        Some(t) => from_disk.push(t),
-                        None => {
-                            self.asked.insert(key, now);
-                            ask.push(key);
-                        }
-                    }
+                TileSource::Remote(_) => {
+                    self.asked.insert(key, now);
+                    ask.push(key);
                 }
             }
         }
-        let all = ask.is_empty() && from_disk.len() + self.count(keys) == keys.len();
-        for t in from_disk {
-            self.keep(t);
+        // Connected: the workers read the disk cache, in the order asked; what it lacks
+        // comes back to `poll`, to be asked to the server.
+        if let TileSource::Remote(r) = &self.source
+            && !ask.is_empty()
+        {
+            let dir = r.cache.clone();
+            let (tx, miss) = (self.tx.clone(), self.miss_tx.clone());
+            workers.pool.spawn(move || {
+                for key in ask {
+                    let cached = dir.as_deref().and_then(|d| {
+                        let bytes = std::fs::read(tile_file(d, key)).ok()?;
+                        decode_tile(&bytes).ok().filter(|t| t.key == key)
+                    });
+                    let _ = match cached {
+                        Some(t) => tx.send(t).is_ok(),
+                        None => miss.send(key).is_ok(),
+                    };
+                }
+            });
         }
-        if let TileSource::Remote(r) = &self.source {
-            for batch in ask.chunks(MAX_TILES_PER_REQUEST) {
-                r.send(ClientMsg::Tiles {
-                    keys: batch.to_vec(),
-                });
-            }
-        }
-        all
+        here == keys.len()
     }
 
-    fn count(&self, keys: &BTreeSet<TileKey>) -> usize {
-        keys.iter().filter(|k| self.have.contains_key(k)).count()
+    /// The tiles of `keys` held here (all of them once [`Self::ensure`] says so), for a
+    /// worker to read.
+    pub fn snapshot(&self, keys: &BTreeSet<TileKey>) -> Tiles {
+        Arc::new(
+            keys.iter()
+                .filter_map(|k| Some((*k, self.have.get(k)?.clone())))
+                .collect(),
+        )
     }
 
+    #[cfg(test)]
     pub fn get(&self, key: &TileKey) -> Option<&Arc<HorizonTile>> {
         self.have.get(key)
     }
@@ -242,11 +275,9 @@ mod tests {
             b.sky.climate, a.sky.climate,
             "the cached sky is the server's"
         );
+        // Read by the workers from the disk, none asked to the server (checked below).
         let mut store = TileStore::new(TileSource::Remote(b.clone()));
-        assert!(
-            store.ensure(&keys, &workers, 0.0),
-            "every tile read from the disk at once"
-        );
+        fill(&mut store, &keys, &workers);
         for &k in &keys {
             assert!(store.get(&k).is_some());
         }

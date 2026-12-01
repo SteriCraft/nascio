@@ -1824,15 +1824,19 @@ pub fn fly_input(
     life: Res<crate::player::Life>,
     loading: Res<crate::loading::Loading>,
 ) {
+    // Taken every frame, so that a dialog seen during the load does not linger.
+    let dialog = crate::theme::dialog_shown();
     // The camera stays put while the first load lasts.
     if cam.scripted || !loading.done {
         return;
     }
     // God mode captures the mouse (cross at the centre, right click places), and so does
-    // playing connected; the in-game menu and the chat free it in both modes, death too.
+    // playing connected; the in-game menu, the chat and every dialog (death, disconnection…)
+    // free it in both modes.
     let playing = remote.is_some() && life.playing();
     let looking = !pause.open
         && !chat.open
+        && !dialog
         && (god.on || playing || (buttons.pressed(MouseButton::Right) && !ui.0));
     if let Ok(mut c) = cursor.single_mut() {
         let (grab, visible) = if looking {
