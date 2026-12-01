@@ -1,7 +1,8 @@
 //! The client's settings, kept in `client-settings.toml` next to the executable: the account
 //! (name and secret, saved after a successful connection), the last server address, and the
 //! display settings of the "Paramètres" window (view distance, horizon and its quality, transparency and its
-//! distance, shadows, their distance and alpha shadows, ambient light, vsync, fullscreen,
+//! distance, shadows, their distance and alpha shadows, ambient light, vsync, fullscreen (also
+//! F11),
 //! anti-aliasing, faintest star,
 //! field of view) and of the game (automatic jump). The display curvature is fixed (`curvature::DEFAULT_RADIUS_M`;
 //! `--curvature-radius` or `--render-config` for development).
@@ -209,6 +210,25 @@ impl Saved {
         s.fullscreen = self.fullscreen;
         s.anti_aliasing = self.anti_aliasing;
         s.star_mag_limit = self.star_mag_limit;
+    }
+}
+
+/// F11, anywhere (menu or game): fullscreen on or off, saved as the "Plein écran" box is
+/// (not in benchmarks and captures, which ignore the file).
+pub fn toggle_fullscreen(
+    keys: bevy::prelude::Res<bevy::prelude::ButtonInput<bevy::prelude::KeyCode>>,
+    mut saved: bevy::prelude::ResMut<Saved>,
+    mut fly: bevy::prelude::ResMut<FlySettings>,
+    cam: bevy::prelude::Res<crate::fly::FlyCam>,
+    bench: Option<bevy::prelude::Res<crate::bench::Bench>>,
+) {
+    if !keys.just_pressed(bevy::prelude::KeyCode::F11) {
+        return;
+    }
+    fly.fullscreen = !fly.fullscreen;
+    saved.fullscreen = fly.fullscreen;
+    if bench.is_none() && !cam.scripted {
+        saved.save();
     }
 }
 
@@ -457,6 +477,44 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F11 turns fullscreen on, then off, in the view and the saved settings.
+    #[test]
+    fn f11_toggles_fullscreen() {
+        use bevy::prelude::*;
+        let mut app = App::new();
+        app.insert_resource(ButtonInput::<KeyCode>::default())
+            .insert_resource(Saved::default())
+            .insert_resource(FlySettings::default())
+            // Scripted: the file next to the test is not written.
+            .insert_resource(crate::fly::FlyCam {
+                pos: nascio_core::coords::WorldPos {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                yaw: 0.0,
+                pitch: 0.0,
+                speed: 1.0,
+                scripted: true,
+            })
+            .add_systems(Update, toggle_fullscreen);
+        for want in [true, false] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::F11);
+            keys.clear();
+            keys.press(KeyCode::F11);
+            app.update();
+            assert_eq!(app.world().resource::<FlySettings>().fullscreen, want);
+            assert_eq!(app.world().resource::<Saved>().fullscreen, want);
+        }
+        // Held into the next frame (the input plugin clears `just_pressed`): no repeat.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.update();
+        assert!(!app.world().resource::<FlySettings>().fullscreen);
+    }
 
     #[test]
     fn transparency_settings_reach_the_view() {

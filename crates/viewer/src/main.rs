@@ -2,7 +2,7 @@
 //!
 //! It opens on a menu ("Se connecter", "Paramètres", "Quitter"); once connected to a server,
 //! the 3D view shows the columns it sends, with the player walking on them ([`player`]), the
-//! chat (Enter), a debug panel (F3) and a menu (Esc). The
+//! chat (Enter), a debug panel (F3), fullscreen (F11) and a menu (Esc). The
 //! world map lives in the server's window. The account and the display settings are kept in
 //! `client-settings.toml` next to the executable ([`settings`]); the options of the command
 //! line override them for the session. `--fly` flies over a local world without a server (development: chunks
@@ -482,6 +482,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     .add_systems(
         Update,
         (
+            settings::toggle_fullscreen.before(fly::apply_window),
             fly::apply_window,
             fly::apply_anti_aliasing,
             (
