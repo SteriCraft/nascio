@@ -117,6 +117,14 @@ impl ColumnSet {
                 plant_top = plant_top.max(y);
             }
         }
+        // A trunk standing in the water by a river's shore replaces the water of its column.
+        for (k, cell) in plants.iter().enumerate() {
+            if water_tops[k] > tops[k] + 1
+                && cell.iter().any(|e| e.0 == tops[k] + 1 && e.1 == Part::Log)
+            {
+                water_tops[k] = tops[k] + 1;
+            }
+        }
         Self {
             plants,
             plant_top,

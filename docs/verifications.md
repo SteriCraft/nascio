@@ -183,5 +183,12 @@ Vues de dessus avant et après sur 7 sites fixes, numérotés pareil dans `out/r
 - [ ] Ripisylve (sites 4 et 5) : une bande d'arbres plus dense le long de l'eau, qui s'éclaircit vers l'intérieur sur 25 m ; des saules dans les climats tempérés et froids, même en steppe ; rien en désert chaud.
 - [ ] Plages de galets : de temps en temps (une tous les 700 m environ en plaine), un croissant de gravier à l'intérieur d'une boucle serrée, qui descend sous l'eau côté chenal, sans arbre. Exemple : `--pos 74500,33000`.
 
+## Rivières : ripisylve dense, plages de galets visibles, deltas continus (2026-12-01, suite)
+Mêmes 7 sites et même commande que la section précédente ; `out/rivers-before/` est l'état du commit précédent, `out/rivers-after/` celui-ci.
+- [ ] Le long des rivières, une bande d'arbres dense et continue sur une dizaine de mètres, qui s'éclaircit jusqu'à 30 m ; nettement plus dense que la forêt voisine (site 2), et bien visible en plaine et en steppe (sites 4 et 5, saules).
+- [ ] Quelques arbres sur la berge et, au bord même de l'eau, un tronc dans la rivière : l'eau ne traverse pas le tronc (pas d'eau dans sa colonne), et l'on peut le contourner à la nage.
+- [ ] Plages de galets : larges croissants de gravier dans les boucles serrées, qui sortent de l'eau d'un bloc à l'arrière ; aucun arbre dessus, ni dans l'eau de leur côté, ni juste derrière. Exemples : `--pos 74500,33000` et `--pos 62610,91190`.
+- [ ] Deltas (site 1, et `--pos 75900,31000`) : l'eau de chaque bras rejoint la mer sans bande de sable en travers ; le fond passe d'un coup du gravier au sable près de la mer, sans mouchetis.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

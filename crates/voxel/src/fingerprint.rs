@@ -130,7 +130,7 @@ mod tests {
             got,
             (
                 27,
-                String::from("06e45351fb302439561f0e0cd07e719ac47ca4f79ad86b848a9f2dcdbea2f762")
+                String::from("d7267155fecd0461a4ead0a3b53dceb07fd78528d6234bc26565d57ea855bd03")
             ),
             "VoxelConfig::default() changed: bump GENERATOR_VERSION and update this test"
         );

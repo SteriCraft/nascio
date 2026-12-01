@@ -70,6 +70,11 @@ pub struct ColumnGeo {
     /// Nearness to a river, 1 on its banks to 0 at `river_riparian_m` beyond them and
     /// farther (riparian woods).
     pub river_near: f32,
+    /// In a river channel, `river_shore` m from its edge.
+    pub river_channel: bool,
+    pub river_shore: f32,
+    /// On a gravel bar, or behind one within the reach of a crown (kept clear of trunks).
+    pub river_bar: bool,
     /// Biome code ([`biomes::code`]) at the warped position.
     pub biome: u8,
     /// Surface climate (set by [`crate::Terrain::column_geo`]).
@@ -290,6 +295,9 @@ impl Geology {
             river: near(&self.rivers, x, z) > 0,
             river_inland: false,
             river_near: 0.0,
+            river_channel: false,
+            river_shore: 0.0,
+            river_bar: false,
             biome: if biome {
                 self.biome_warped(x, z, wx, wz)
             } else {

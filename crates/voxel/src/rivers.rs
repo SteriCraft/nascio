@@ -76,8 +76,8 @@ pub struct RiverParams {
     pub meander_small: f64,
     pub meander_flat: f64,
     pub meander_steep: f64,
-    /// Gravel bars: on this share of the bends tighter than `bar_radius` widths, as wide as
-    /// the channel within `bar_width_m`.
+    /// Gravel bars: on this share of the bends tighter than `bar_radius` widths, one and a
+    /// half channel widths wide within `bar_width_m`.
     pub bar_share: f64,
     pub bar_radius: f64,
     pub bar_width_m: [f64; 2],
@@ -116,8 +116,22 @@ pub enum RiverHit {
     Valley { top: i32, d: f64 },
     /// On a gravel bar (a pebble beach on the inside of a bend): the top block is `top`,
     /// under the water near the channel (water fills `top < y < water_top`), level with it
-    /// farther.
+    /// farther, a block above it at the back.
     Bar { top: i32, water_top: i32 },
+}
+
+/// The river at one column, and where the column lies with respect to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RiverAt {
+    pub hit: RiverHit,
+    /// Distance along the river to the sea, m (negative past the coast, infinite for a river
+    /// that ends in a lake).
+    pub sea: f64,
+    /// In the channel: distance to its edge, m (0 elsewhere).
+    pub shore: f64,
+    /// Beside a gravel bar: distance beyond its back, m (0 in the water on its side, infinite
+    /// elsewhere).
+    pub past_bar: f64,
 }
 
 /// Side of the spatial index cells, m (divides `WORLD_SIZE`).
@@ -134,7 +148,10 @@ const DELTA_THREE_M: f64 = 40.0;
 const DELTA_SPLIT_WIDTHS: f64 = 10.0;
 const DELTA_ANGLE: f64 = 0.5;
 /// Widest gravel bar, m (the reach of the index).
-const BAR_MAX_M: f64 = 12.0;
+const BAR_MAX_M: f64 = 16.0;
+/// A mouth runs on until the ground of the grid lies this far under the water (the detail of
+/// the chunks may raise it by a metre or so), then two more steps, m.
+const MOUTH_DEPTH_M: f64 = 2.5;
 /// Longest prolongation of a river mouth into the sea or a lake, m.
 const MOUTH_MAX_M: f64 = 400.0;
 /// Points of the main stem searched on each side of a confluence.
@@ -664,7 +681,7 @@ fn distributaries(
             at.push(Node {
                 half: start.half * f,
                 depth: (start.depth * f).max(1.0),
-                level: start.level + (end_level - start.level) * s,
+                level: start.level,
                 ..start
             });
         }
@@ -672,14 +689,24 @@ fn distributaries(
         if !extend_mouth(&mut pts, &mut at, ground, origin) {
             continue;
         }
+        // Distance to the sea: from the split's to the main mouth's at the end of the Hermite
+        // part (both arms end as far out); the surface follows it down to the sea's at the
+        // coast, like the main arm (a surface still above the sea there would be cut off).
         let mut arc = 0.0;
         let mut d = Vec::with_capacity(pts.len());
+        let (d0, d1) = (sea[split], sea[last]);
         for (k, q) in pts.iter().enumerate() {
             if k > 0 {
                 arc += (q.x - pts[k - 1].x).det_hypot(q.z - pts[k - 1].z);
             }
-            // The Hermite part ends about on the coast: scaled so that it reads 0 there.
-            d.push(sea[split] * (1.0 - arc / len.max(1e-9)));
+            let dk = d0 + (d1 - d0) * arc / len.max(1e-9);
+            d.push(dk);
+            let f = if d0 > 0.0 {
+                (dk / d0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            at[k].level = end_level + (start.level - end_level) * f;
         }
         arms.push((pts, at, d));
     }
@@ -699,8 +726,8 @@ fn unit_draw(seed: u64) -> f64 {
 /// bends, where a river leaves its gravel (point bars). A bend qualifies when its tightest
 /// radius is under `bar_radius` channel widths, away from the ends of the trace (confluence,
 /// sea), and a share `bar_share` of them get one, drawn from the seed. The bar spans the
-/// middle half of the bend on its inner side, widest at the apex: the channel width within
-/// `bar_width_m`. Per point: the bar width, positive on the left of the flow.
+/// middle 70 % of the bend on its inner side, widest at the apex: one and a half channel
+/// widths within `bar_width_m`. Per point: the bar width, positive on the left of the flow.
 fn gravel_bars(
     path: &[PathPoint],
     attrs: &[Node],
@@ -748,11 +775,11 @@ fn gravel_bars(
         if !(away && tight * p.bar_radius * w > 1.0 && drawn < p.bar_share) {
             continue;
         }
-        let width = w.clamp(p.bar_width_m[0], p.bar_width_m[1].min(BAR_MAX_M));
+        let width = (1.5 * w).clamp(p.bar_width_m[0], p.bar_width_m[1].min(BAR_MAX_M));
         for (k, b) in bar.iter_mut().enumerate().take(end).skip(start) {
             let t = (k - start) as f64 / (end - start) as f64;
-            // The middle half of the bend, widest at the apex.
-            let s = ((t - 0.25) / 0.5).clamp(0.0, 1.0);
+            // The middle 70 % of the bend, widest at the apex.
+            let s = ((t - 0.15) / 0.7).clamp(0.0, 1.0);
             *b = sign * width * (std::f64::consts::PI * s).det_sin();
         }
     }
@@ -905,8 +932,9 @@ fn confluence(
 /// Carries a river that reaches the sea or a lake on into it (decision of 2026-12-01): the
 /// trace ends at the first cell of open water of the grid, but the shore of the chunks may lie
 /// further out over a flat (a sediment fan), and the channel must reach water. The trace goes
-/// straight on along its last heading until the ground of the grid lies 1.5 m under the water
-/// surface (a block of open water), at most [`MOUTH_MAX_M`] further, opening into a mouth:
+/// straight on along its last heading until the ground of the grid lies [`MOUTH_DEPTH_M`] under
+/// the water surface (open water, whatever the detail of the chunks), and two steps more, at
+/// most [`MOUTH_MAX_M`] further, opening into a mouth:
 /// twice as wide every four widths, at most three times, and shallower down to one block.
 /// Whether it reached open water.
 fn extend_mouth(
@@ -929,6 +957,8 @@ fn extend_mouth(
     let last = attrs[n - 1];
     let ds = (1.2 * last.half).clamp(3.0, 24.0);
     let steps = (MOUTH_MAX_M / ds).ceil() as usize;
+    // The first step over deep enough ground; two more steps then.
+    let mut deep = None;
     for k in 1..=steps {
         let d = k as f64 * ds;
         let (x, z) = (b.x + tx * d, b.z + tz * d);
@@ -945,11 +975,14 @@ fn extend_mouth(
             ..last
         });
         let g = ground.sample_bilinear(wrap_f64(x0 + x), wrap_f64(z0 + z));
-        if g < last.level - 1.5 {
+        if deep.is_none() && g < last.level - MOUTH_DEPTH_M {
+            deep = Some(k);
+        }
+        if deep.is_some_and(|d| k >= d + 2) {
             return true;
         }
     }
-    false
+    deep.is_some()
 }
 
 /// The bends of a trace where two parts of the river, far apart along it, come closer than
@@ -1637,12 +1670,11 @@ impl Rivers {
 
     /// The river at world position `(x, z)` (column centre), if any.
     pub fn at(&self, x: f64, z: f64) -> Option<RiverHit> {
-        self.at_sea(x, z).map(|h| h.0)
+        self.at_info(x, z).map(|h| h.hit)
     }
 
-    /// [`Self::at`], with the distance along the river to the sea, m (negative past the
-    /// coast, infinite for a river that ends in a lake).
-    pub fn at_sea(&self, x: f64, z: f64) -> Option<(RiverHit, f64)> {
+    /// [`Self::at`], with where the column lies with respect to the river ([`RiverAt`]).
+    pub fn at_info(&self, x: f64, z: f64) -> Option<RiverAt> {
         let i = (wrap_f64(x) / INDEX_CELL).floor() as usize % self.res;
         let j = (wrap_f64(z) / INDEX_CELL).floor() as usize % self.res;
         let key = (j * self.res + i) as u32;
@@ -1694,67 +1726,60 @@ impl Rivers {
         }
         let (_, g, t, frac, bar_w, e) = best?;
         let lerp = |v: [f32; 2]| f64::from(v[0]) + (f64::from(v[1]) - f64::from(v[0])) * t;
-        let edge = e;
-        if bar_w > 0.0 && edge > 0.0 {
-            let water_top = lerp(g.level).round() as i32;
-            let sea = if g.sea[0].is_finite() && g.sea[1].is_finite() {
-                lerp(g.sea)
-            } else {
-                f64::INFINITY
-            };
-            if edge < bar_w {
-                // Under one block of water over its inner third, level with the water beyond.
-                let top = if edge < bar_w / 3.0 {
-                    water_top - 2
-                } else {
-                    water_top - 1
-                };
-                return Some((RiverHit::Bar { top, water_top }, sea));
-            }
-            let e = edge - bar_w;
-            if e > self.bank + self.valley_r {
-                return None;
-            }
-            if e > self.bank {
-                return Some((
-                    RiverHit::Valley {
-                        top: water_top - 1,
-                        d: e - self.bank,
-                    },
-                    sea,
-                ));
-            }
-            return Some((RiverHit::Bank { top: water_top - 1 }, sea));
-        }
-        if e > self.bank + self.valley_r {
-            return None;
-        }
         let water_top = lerp(g.level).round() as i32;
         let sea = if g.sea[0].is_finite() && g.sea[1].is_finite() {
             lerp(g.sea)
         } else {
             f64::INFINITY
         };
-        if e > self.bank {
-            return Some((
-                RiverHit::Valley {
-                    top: water_top - 1,
-                    d: e - self.bank,
-                },
+        let at = |hit, shore, past_bar| {
+            Some(RiverAt {
+                hit,
                 sea,
-            ));
-        }
-        if e > 0.0 {
-            return Some((RiverHit::Bank { top: water_top - 1 }, sea));
-        }
-        let blocks = (lerp(g.depth) * (1.0 - frac * frac)).ceil().max(1.0) as i32;
-        Some((
-            RiverHit::Channel {
+                shore,
+                past_bar,
+            })
+        };
+        if e <= 0.0 {
+            let blocks = (lerp(g.depth) * (1.0 - frac * frac)).ceil().max(1.0) as i32;
+            let hit = RiverHit::Channel {
                 water_top,
                 bed: water_top - 1 - blocks,
-            },
-            sea,
-        ))
+            };
+            // The water on the side of a bar counts as by the bar (no trunk there).
+            let past_bar = if bar_w > 0.0 { 0.0 } else { f64::INFINITY };
+            return at(hit, -e, past_bar);
+        }
+        if e < bar_w {
+            // Under one block of water over its inner third, level with the water over the
+            // next, one block above it at the back (rising towards the floodplain).
+            let top = if e < bar_w / 3.0 {
+                water_top - 2
+            } else if e < 2.0 * bar_w / 3.0 {
+                water_top - 1
+            } else {
+                water_top
+            };
+            return at(RiverHit::Bar { top, water_top }, 0.0, f64::INFINITY);
+        }
+        // Beyond a bar, the bank and the valley start at its back.
+        let past_bar = if bar_w > 0.0 {
+            e - bar_w
+        } else {
+            f64::INFINITY
+        };
+        let e = e - bar_w;
+        if e > self.bank + self.valley_r {
+            return None;
+        }
+        if e > self.bank {
+            let hit = RiverHit::Valley {
+                top: water_top - 1,
+                d: e - self.bank,
+            };
+            return at(hit, 0.0, past_bar);
+        }
+        at(RiverHit::Bank { top: water_top - 1 }, 0.0, past_bar)
     }
 }
 
@@ -2082,9 +2107,9 @@ mod tests {
         }
         assert_eq!(r.at(1_400.5, 16.5), None);
         // Past the coast, the distance to the sea is negative.
-        let (_, sea) = r.at_sea(1_100.5, 16.5).expect("channel");
+        let sea = r.at_info(1_100.5, 16.5).expect("channel").sea;
         assert!(sea < 0.0, "{sea}");
-        let (_, sea) = r.at_sea(500.5, 16.5).expect("channel");
+        let sea = r.at_info(500.5, 16.5).expect("channel").sea;
         assert!(sea > 400.0, "{sea}");
     }
 
@@ -2104,7 +2129,7 @@ mod tests {
                 for dz in -60..=60 {
                     let (x, z) = (wrap_f64(-1_199.5 + f64::from(k)), 16.5 + f64::from(dz));
                     if let Some(RiverHit::Bar { top, water_top }) = r.at(x, z) {
-                        assert!(top == water_top - 1 || top == water_top - 2);
+                        assert!((water_top - 2..=water_top).contains(&top));
                         n += 1;
                     }
                 }

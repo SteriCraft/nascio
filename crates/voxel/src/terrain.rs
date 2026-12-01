@@ -20,7 +20,7 @@ use nascio_world::world_io::{Layer, World};
 use crate::block::{BlockId, Blocks, srgb_to_linear};
 use crate::climate::{ColumnClimate, SurfaceClimate};
 use crate::geology::{Class, ColumnGeo, Geology, RockNoise};
-use crate::rivers::{Gauge, RiverHit, RiverParams, Rivers};
+use crate::rivers::{Gauge, RiverAt, RiverHit, RiverParams, Rivers};
 use crate::vegetation::{
     BiomePlants, ModelBlock, Plant, Species, SpeciesModels, cell_draw, default_species,
     default_vegetation,
@@ -58,15 +58,21 @@ pub struct VoxelConfig {
     /// Rivers carry water from this width on, m.
     pub river_min_width_m: f64,
     /// Gravel bars (pebble beaches on the inside of bends): on this share of the bends tighter
-    /// than `river_bar_radius` channel widths, as wide as the channel within
+    /// than `river_bar_radius` channel widths, one and a half channel widths wide within
     /// `river_bar_width_m`.
     pub river_bar_share: f64,
     pub river_bar_radius: f64,
     pub river_bar_width_m: [f64; 2],
-    /// Riparian woods: plant density on the banks of a river (where the biome's is lower),
-    /// fading to the biome's at `river_riparian_m` beyond them. The extra plants are trees.
+    /// Riparian woods: plant density along a river, at least `river_riparian_density`, and
+    /// `river_riparian_gain` times the biome's up to `river_riparian_max`; full over the
+    /// first `river_riparian_m[0]` beyond the banks, back to the biome's at `[1]`. The extra
+    /// plants are trees. A trunk may stand on the bank, or in the water within
+    /// `river_trunk_shore_m` of the shore (it then replaces the water of its column).
     pub river_riparian_density: f64,
-    pub river_riparian_m: f64,
+    pub river_riparian_gain: f64,
+    pub river_riparian_max: f64,
+    pub river_riparian_m: [f64; 2],
+    pub river_trunk_shore_m: f64,
     /// …of these species (the trees of the biome elsewhere), in these biomes, where they make
     /// up this share of the plants on the banks (fading with the density).
     pub river_riparian_species: Vec<String>,
@@ -298,9 +304,12 @@ impl Default for VoxelConfig {
             river_estuary_m: 40.0,
             river_bar_share: 0.3,
             river_bar_radius: 4.5,
-            river_bar_width_m: [4.0, 12.0],
-            river_riparian_density: 0.3,
-            river_riparian_m: 25.0,
+            river_bar_width_m: [6.0, 16.0],
+            river_riparian_density: 0.55,
+            river_riparian_gain: 2.0,
+            river_riparian_max: 0.8,
+            river_riparian_m: [10.0, 30.0],
+            river_trunk_shore_m: 1.0,
             river_riparian_species: vec!["willow".into()],
             river_riparian_biomes: [
                 "tundra",
@@ -556,6 +565,20 @@ fn lake_level(elevation: &PeriodicGrid<f32>, depth: &PeriodicGrid<f32>) -> Perio
     })
 }
 
+/// The river where the ground is already under the sea or a lake of surface `still`: only
+/// its channel is kept, its surface brought down to that water's (decisions of 2026-12-01: the
+/// mouth runs on into the sea without a step of dry sand, and no banks are built up on the
+/// floor).
+fn under_still(hit: RiverHit, still: i32) -> Option<RiverHit> {
+    match hit {
+        RiverHit::Channel { water_top, bed } => Some(RiverHit::Channel {
+            water_top: water_top.min(still),
+            bed: bed.min(still - 2),
+        }),
+        _ => None,
+    }
+}
+
 /// Side of the vegetation cells: `plant_cell_m` when valid (room for a trunk of one block and
 /// its gap, divides the world), else 8.
 fn plant_cell(cfg: &VoxelConfig) -> i32 {
@@ -736,7 +759,8 @@ impl Terrain {
             let u = |s: u32| ((h >> s) & 0xFFFF) as f64 / 65_536.0;
             c.biome = g.biome(x + r * (u(0) + u(16) - 1.0), z + r * (u(32) + u(48) - 1.0));
         }
-        let hit = self.river_sea(x, z);
+        let info = self.river_info(x, z);
+        let hit = info.map(|i| (i.hit, i.sea));
         c.river = matches!(
             hit,
             Some((
@@ -744,8 +768,14 @@ impl Terrain {
                 _
             ))
         );
-        // A ragged edge: the valley turns to beach between a quarter of its width and its
-        // edge, and the estuary between half and one and a half `river_estuary_m`.
+        c.river_channel = matches!(hit, Some((RiverHit::Channel { .. }, _)));
+        c.river_shore = info.map_or(0.0, |i| i.shore as f32);
+        c.river_bar = info.is_some_and(|i| {
+            matches!(i.hit, RiverHit::Bar { .. }) || i.past_bar < f64::from(self.plant_reach)
+        });
+        // A ragged edge in the valley only: it turns to beach between a quarter of its width
+        // and its edge, and between half and one and a half `river_estuary_m` from the sea;
+        // the channel and banks at `river_estuary_m` at once (no speckled bed).
         let u = {
             let (i, k) = (
                 crate::geology::wrap(x.floor() as i32),
@@ -755,19 +785,19 @@ impl Terrain {
             (h >> 11) as f64 / (1u64 << 53) as f64
         };
         let valley_r = self.cfg.river_valley_height_m / self.cfg.river_valley_slope.max(1e-6);
+        // Full along the bank over the first `river_riparian_m[0]`, fading out at `[1]`.
+        let [full, gone] = self.cfg.river_riparian_m;
         c.river_near = match hit {
-            Some((RiverHit::Valley { d, .. }, _)) => {
-                1.0 - smoothstep(0.0, self.cfg.river_riparian_m.max(1e-6), d) as f32
-            }
+            Some((RiverHit::Valley { d, .. }, _)) => 1.0 - smoothstep(full, gone, d) as f32,
             Some(_) => 1.0,
             None => 0.0,
         };
-        c.river_inland = hit.is_some_and(|(h, sea)| {
-            sea > self.cfg.river_estuary_m * (0.5 + u)
-                && match h {
-                    RiverHit::Valley { d, .. } => d < valley_r * (0.25 + 0.75 * u),
-                    _ => true,
-                }
+        let estuary = self.cfg.river_estuary_m;
+        c.river_inland = hit.is_some_and(|(h, sea)| match h {
+            RiverHit::Valley { d, .. } => {
+                sea > estuary * (0.5 + u) && d < valley_r * (0.25 + 0.75 * u)
+            }
+            _ => sea > estuary,
         });
         c
     }
@@ -775,26 +805,19 @@ impl Terrain {
     /// The river at `(x, z)` (column centre), if any.
     #[inline]
     pub fn river(&self, x: f64, z: f64) -> Option<RiverHit> {
-        self.river_sea(x, z).map(|h| h.0)
+        self.river_info(x, z).map(|h| h.hit)
     }
 
-    /// [`Self::river`] with the distance along the river to the sea, m. Where the ground is
-    /// already under the sea or a lake, only a channel whose surface does not rise above that
-    /// water is kept: the mouth runs on into the sea (decision of 2026-12-01), without banks
-    /// built up on the sea floor.
+    /// [`Self::river`] with where the column lies with respect to it. See [`under_still`]
+    /// where the ground is already under the sea or a lake.
     #[inline]
-    pub fn river_sea(&self, x: f64, z: f64) -> Option<(RiverHit, f64)> {
-        let hit = self.rivers.at_sea(x, z)?;
+    pub fn river_info(&self, x: f64, z: f64) -> Option<RiverAt> {
+        let info = self.rivers.at_info(x, z)?;
         let still = self.water_level(x, z);
         if self.height_lod(x, z, 0.0) >= still + 0.5 {
-            return Some(hit);
+            return Some(info);
         }
-        match hit.0 {
-            RiverHit::Channel { water_top, .. } if f64::from(water_top) <= still.round() => {
-                Some(hit)
-            }
-            _ => None,
-        }
+        under_still(info.hit, still.round() as i32).map(|hit| RiverAt { hit, ..info })
     }
 
     /// Whether a column whose top solid block is at `top` is beach (or shallow sea floor):
@@ -1166,7 +1189,13 @@ impl Terrain {
         }
         let cell = self.plant_cell();
         let n = i64::from(WORLD_SIZE / cell);
-        let max_density = self.plants.iter().map(|p| p.0).fold(0.0, f64::max);
+        // Riparian woods included (see `plant_density`).
+        let c = &self.cfg;
+        let max_density = self
+            .plants
+            .iter()
+            .map(|p| p.0)
+            .fold(c.river_riparian_density.max(c.river_riparian_max), f64::max);
         for cj in z0.div_euclid(cell)..=z1.div_euclid(cell) {
             for ci in x0.div_euclid(cell)..=x1.div_euclid(cell) {
                 let d = cell_draw(
@@ -1199,8 +1228,7 @@ impl Terrain {
         let b = usize::from(biome).min(biomes::code::COUNT - 1);
         let (density, kinds) = &self.plants[b];
         let near = f64::from(col.river_near);
-        let riparian = self.cfg.river_riparian_density * near;
-        if d.u >= density.max(riparian) || kinds.is_empty() {
+        if d.u >= self.plant_density(*density, near) || kinds.is_empty() {
             return None;
         }
         // On the banks: riparian species where they grow, a share of the plants (all the
@@ -1228,19 +1256,41 @@ impl Terrain {
             pick(kinds)
         };
         let kind = &self.species[usize::from(species)];
-        let (ox, oz) = d.offset(cell, gap, kind.trunk_width);
-        let (x, z) = (cx + ox, cz + oz);
-        let (fx, fz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
-        let col = if kind.trunk_width > 1 {
-            self.column_geo(fx, fz)
-        } else {
-            col
-        };
-        if col.river {
-            return None;
+        // Near a river, a trunk that falls in deep water or by a gravel bar gets two more
+        // places in its cell (drawn from the same draw).
+        let tries = if near > 0.0 { 3 } else { 1 };
+        let mut place = None;
+        for t in 0..tries {
+            let mut dt = *d;
+            if t > 0 {
+                let k = f64::from(t);
+                dt.fx = (d.fx + 0.618_034 * k).fract();
+                dt.fz = (d.fz + 0.414_214 * k + 0.5 * d.size).fract();
+            }
+            let (ox, oz) = dt.offset(cell, gap, kind.trunk_width);
+            let (x, z) = (cx + ox, cz + oz);
+            let (fx, fz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
+            let col = if kind.trunk_width > 1 || t > 0 {
+                self.column_geo(fx, fz)
+            } else {
+                col
+            };
+            // Trees only by the river: on a bank, or in the water by the shore.
+            let fits = !col.river_bar
+                && (!col.river
+                    || (kind.is_tree()
+                        && (!col.river_channel
+                            || f64::from(col.river_shore) <= self.cfg.river_trunk_shore_m)));
+            if fits {
+                place = Some((x, z, fx, fz, col));
+                break;
+            }
         }
+        let (x, z, fx, fz, col) = place?;
+        // A tree on a bank, or in the water by the shore (its trunk replaces the water).
+        let riverside = col.river;
         let top = self.height(fx, fz).floor() as i32;
-        if self.beach(&col, top) || self.water_top(fx, fz) > top + 1 {
+        if self.beach(&col, top) || (!riverside && self.water_top(fx, fz) > top + 1) {
             return None;
         }
         // Same slope as the chunk columns.
@@ -1253,7 +1303,7 @@ impl Terrain {
         let ids = &self.blocks.ids;
         let ok = soil.depth > 0
             && if kind.is_tree() {
-                ![ids.sand, ids.gravel].contains(&soil.top)
+                (riverside || ![ids.sand, ids.gravel].contains(&soil.top))
                     && self.t_warm(&col.climate, top) >= self.cfg.tree_line_warm_c
             } else {
                 soil.top == ids.sand
@@ -1267,6 +1317,19 @@ impl Terrain {
             rot: d.rot,
             variant: d.variant,
         })
+    }
+
+    /// Plant density of a cell of biome density `biome`, `near` a river (1 on its banks):
+    /// riparian woods (see `river_riparian_density`).
+    fn plant_density(&self, biome: f64, near: f64) -> f64 {
+        if near <= 0.0 {
+            return biome;
+        }
+        let c = &self.cfg;
+        let woods = c
+            .river_riparian_density
+            .max((c.river_riparian_gain * biome).min(c.river_riparian_max));
+        biome.max(woods * near)
     }
 
     /// Top block of column `(x, z)` (world block coordinates) without ore, snow cover
@@ -1304,7 +1367,7 @@ impl Terrain {
     fn canopy(&self, col: &ColumnGeo, x: f64, z: f64, top: i32, slope: f64) -> (f64, [f32; 3]) {
         let none = (0.0, [0.0; 3]);
         let (density, kinds) = &self.plants[usize::from(col.biome).min(biomes::code::COUNT - 1)];
-        let density = &density.max(self.cfg.river_riparian_density * f64::from(col.river_near));
+        let density = &self.plant_density(*density, f64::from(col.river_near));
         if *density <= 0.0 || kinds.is_empty() || col.river {
             return none;
         }
@@ -1363,6 +1426,55 @@ pub(crate) mod tests {
         static T: std::sync::OnceLock<Terrain> = std::sync::OnceLock::new();
         T.get_or_init(|| Terrain::from_world(&test_world(), VoxelConfig::default()).unwrap())
             .clone()
+    }
+
+    /// Riparian woods: along a river, at least `river_riparian_density` and twice the
+    /// biome's (up to `river_riparian_max`), never below the biome's; unchanged away from it.
+    #[test]
+    fn riparian_woods_are_denser_than_their_biome() {
+        let t = test_terrain();
+        let c = t.config();
+        assert_eq!(t.plant_density(0.1, 0.0), 0.1);
+        assert!(t.plant_density(0.01, 1.0) >= c.river_riparian_density);
+        assert!(t.plant_density(0.35, 1.0) >= 0.7);
+        assert!(t.plant_density(0.6, 1.0) <= c.river_riparian_max.max(0.6));
+        assert!(t.plant_density(0.9, 1.0) >= 0.9);
+        let half = t.plant_density(0.01, 0.5);
+        assert!(half > 0.01 && half < t.plant_density(0.01, 1.0));
+    }
+
+    /// Under the sea, a river keeps its channel at the sea's surface (no dry step where its
+    /// own surface was still a block higher) and drops its banks and valley.
+    #[test]
+    fn rivers_under_still_water_keep_their_channel_at_its_level() {
+        let ch = RiverHit::Channel {
+            water_top: 1,
+            bed: -1,
+        };
+        assert_eq!(
+            under_still(ch, 0),
+            Some(RiverHit::Channel {
+                water_top: 0,
+                bed: -2
+            })
+        );
+        let low = RiverHit::Channel {
+            water_top: -1,
+            bed: -4,
+        };
+        assert_eq!(under_still(low, 0), Some(low));
+        assert_eq!(under_still(RiverHit::Bank { top: 0 }, 0), None);
+        assert_eq!(under_still(RiverHit::Valley { top: 0, d: 3.0 }, 0), None);
+        assert_eq!(
+            under_still(
+                RiverHit::Bar {
+                    top: 0,
+                    water_top: 1
+                },
+                0
+            ),
+            None
+        );
     }
 
     proptest! {
