@@ -14,8 +14,8 @@
 //! to the motion (full columns from the full ring, far ones from the view radius).
 //!
 //! ```text
-//! cargo run -p nascio-server --release -- out/m7/world-42 --bind 127.0.0.1:7777 --open-registration
-//! cargo run -p nascio-tools --release --bin netbot -- 127.0.0.1:7777 out/m7/world-42/server/cert.der --bots 4
+//! cargo run -p nascio-server --release -- out/world-nascio_dev_2026 --bind 127.0.0.1:7777 --open-registration
+//! cargo run -p nascio-tools --release --bin netbot -- 127.0.0.1:7777 out/world-nascio_dev_2026/server/cert.der --bots 4
 //! ```
 
 use std::path::PathBuf;

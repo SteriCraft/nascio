@@ -1,6 +1,6 @@
 # Cut-out foliage in dense forest (limit L17): low flight over the canopy, shadows on.
 # Run it with each render file (render-cutout-4, -3, -off) to price the cut-out radius.
-#   cargo run -p nascio-viewer --release -- out/m2/world-42 --bench bench/forest.toml --render-config bench/render-cutout-4.toml --bench-out out/forest-4.csv --fullscreen
+#   cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --bench bench/forest.toml --render-config bench/render-cutout-4.toml --bench-out out/forest-4.csv --fullscreen
 view_distance_m = 1024.0
 hour = 10.0
 day = 80.0

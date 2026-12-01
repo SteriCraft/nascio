@@ -4,7 +4,7 @@
 //! entities it sees; the server prints its tick times.
 //!
 //! ```text
-//! cargo run -p nascio-server --release -- out/m7/world-42 --data out/s3-data --bind 127.0.0.1:7777 --open-registration
+//! cargo run -p nascio-server --release -- out/world-nascio_dev_2026 --data out/s3-data --bind 127.0.0.1:7777 --open-registration
 //! cargo run -p nascio-tools --release --bin swarm -- 127.0.0.1:7777 out/s3-data/server/cert.der --bots 500
 //! ```
 //!

@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 OUT=${1:-out/laptop}
 REPEATS=${2:-2}
-WORLD=out/m2/world-42
+WORLD=out/world-nascio_dev_2026
 VIEWER=target/release/nascio-viewer
 CHUNKBENCH=target/release/chunkbench
 PAUSE=60 # cooling between two runs, s

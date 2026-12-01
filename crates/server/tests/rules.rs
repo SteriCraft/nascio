@@ -11,8 +11,10 @@ use nascio_protocol::inventory::Inventory;
 use nascio_protocol::messages::{Chat, ClientMsg, CommandError, ServerMsg};
 use nascio_protocol::player::{Commands, PlayerState};
 use nascio_server::config::SecretLogin;
+use nascio_server::spawn::{Rules, draw_sites};
 use nascio_server::teleport::Asker;
 use nascio_server::{RunningServer, ServerConfig};
+use nascio_voxel::{GenConfig, Terrain};
 use nascio_worldgen::config::{Scale, WorldConfig};
 use nascio_worldgen::generate::generate_full;
 
@@ -391,15 +393,24 @@ async fn edits_arrivals_and_flight() {
             .shared
             .teleport("nobody", 1.0, 1.0, None, Asker::Console)
     );
-    // From high up, the fall ends on the ground (not through it).
+    // From high up, the fall ends on the ground (not through it). Over a spawn site: dry land
+    // whatever the seed (a fixed point may be at sea).
     let sh = &server.shared;
-    assert!(sh.teleport("unlucky", 300.5, 400.5, None, Asker::Console));
+    // (The server draws no site with a fixed point: draw one here, as it would.)
+    let terrain = Terrain::from_world(&world, GenConfig::standard().voxel).expect("terrain");
+    let rules = Rules {
+        max_elevation_m: 1_000.0,
+        polar_s_m: world.config.astro.s_clear,
+    };
+    let site = draw_sites(&terrain, world.config.seed.value(), 1, rules).expect("a site")[0];
+    let (sx, sz) = (f64::from(site.x) + 0.5, f64::from(site.z) + 0.5);
+    assert!(sh.teleport("unlucky", sx, sz, None, Asker::Console));
     let ServerMsg::Teleported { pos: ground } =
         c.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await
     else {
         unreachable!()
     };
-    assert!(sh.teleport("unlucky", 300.5, 400.5, Some(1_500.0), Asker::Console));
+    assert!(sh.teleport("unlucky", sx, sz, Some(1_500.0), Asker::Console));
     c.wait(|m| matches!(m, ServerMsg::Teleported { .. })).await;
     c.run(25_000, Input::default()).await;
     let landed = c.state.unwrap();

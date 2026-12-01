@@ -17,7 +17,7 @@ use bevy::prelude::{
 };
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, egui};
-use nascio_worldgen::config::{GENERATOR_VERSION, Scale, WorldConfig};
+use nascio_worldgen::config::{GENERATOR_VERSION, Scale, Seed, WorldConfig};
 use nascio_worldgen::generate::generate_to_disk;
 use nascio_worldgen::progress::{Progress, Stage};
 use nascio_worldgen::world_io::World;
@@ -67,8 +67,9 @@ fn exe_dir() -> PathBuf {
 }
 
 fn new_dir_for(seed: &str) -> String {
+    let name = Seed::new(seed.trim()).map_or_else(|_| String::new(), |s| s.file_name());
     exe_dir()
-        .join(format!("world-{}", seed.trim()))
+        .join(format!("world-{name}"))
         .display()
         .to_string()
 }
@@ -155,11 +156,7 @@ impl Setup {
 fn read_form(f: &Form) -> anyhow::Result<(PathBuf, Option<WorldConfig>, crate::Options)> {
     let opt_path = |s: &str| (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()));
     let (dir, world_cfg) = if f.new_world {
-        let seed: u64 = f
-            .seed
-            .trim()
-            .parse()
-            .context("the seed is a whole number (0 to 18446744073709551615)")?;
+        let seed = Seed::new(f.seed.trim()).context("type a seed (any text)")?;
         let dir = opt_path(&f.new_dir).context("choose the folder of the new world")?;
         anyhow::ensure!(
             !dir.join("world.toml").exists(),

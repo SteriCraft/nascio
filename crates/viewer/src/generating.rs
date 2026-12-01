@@ -9,13 +9,13 @@ use std::time::Duration;
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass, egui};
-use nascio_worldgen::config::{GENERATOR_VERSION, Scale, WorldConfig};
+use nascio_worldgen::config::{GENERATOR_VERSION, Scale, Seed, WorldConfig};
 use nascio_worldgen::generate::generate_to_disk;
 use nascio_worldgen::progress::{Progress, Stage};
 
 #[derive(Resource)]
 struct Job {
-    seed: u64,
+    seed: Seed,
     out: PathBuf,
     progress: Arc<Progress>,
     /// Seconds the window stays after success (then the app exits).
@@ -28,7 +28,7 @@ struct Job {
 /// Generates world `seed` at `scale` (optional `config` TOML) into `out`, with the progress
 /// window. Returns once the window is closed; an error if the generation failed.
 pub fn run(
-    seed: u64,
+    seed: String,
     scale: u32,
     config: Option<PathBuf>,
     catalog: Option<PathBuf>,
@@ -36,14 +36,15 @@ pub fn run(
     screenshot: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let scale = Scale::try_from(scale).map_err(anyhow::Error::msg)?;
+    let seed = Seed::new(seed.trim())?;
     let mut cfg = match config {
         Some(p) => {
             let mut c = WorldConfig::from_toml(&std::fs::read_to_string(&p)?)?;
-            c.seed = seed;
+            c.seed = seed.clone();
             c.scale = scale;
             c
         }
-        None => WorldConfig::new(seed, scale),
+        None => WorldConfig::new(seed.clone(), scale),
     };
     cfg.generator_version = GENERATOR_VERSION;
     let catalog = nascio_worldgen::deposits::Catalog::load_or_default(catalog.as_deref())?;

@@ -24,7 +24,7 @@ impl Tectonics {
     /// calibrates it so that the *final* share hits the target).
     pub fn with_initial_fraction(cfg: &WorldConfig, fraction: f64) -> Self {
         let t = &cfg.tectonics;
-        let seed = cfg.seed;
+        let seed = cfg.seed.value();
         let res = cfg.scale.tectonic_res();
         let cell_m = cfg.scale.tectonic_cell_m();
         // One cell per step at most for the fastest plate.
@@ -131,7 +131,7 @@ impl Tectonics {
 
 fn make_plates(cfg: &WorldConfig, max_speed: f64) -> Vec<Plate> {
     let t = &cfg.tectonics;
-    let mut rng = stage_rng(cfg.seed, "tectonics/plates");
+    let mut rng = stage_rng(cfg.seed.value(), "tectonics/plates");
     let n = rng.random_range(t.plate_count[0]..=t.plate_count[1]) as usize;
     // Loose Poisson-disc sampling so plates have comparable sizes.
     let min_dist = 0.6 * WORLD_SIZE_F64 / (n as f64).sqrt();
@@ -171,7 +171,7 @@ fn make_plates(cfg: &WorldConfig, max_speed: f64) -> Vec<Plate> {
 
 fn make_hotspots(cfg: &WorldConfig) -> Vec<Hotspot> {
     let t = &cfg.tectonics;
-    let mut rng = stage_rng(cfg.seed, "tectonics/hotspots");
+    let mut rng = stage_rng(cfg.seed.value(), "tectonics/hotspots");
     let n = rng.random_range(t.hotspot_count[0]..=t.hotspot_count[1]);
     (0..n)
         .map(|_| Hotspot {

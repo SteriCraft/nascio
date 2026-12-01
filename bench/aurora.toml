@@ -2,7 +2,7 @@
 # z = 0), looking at the sky. The shader pays for the curtains wherever a sky ray meets the
 # ring within 45 km, night or day; night and a clear sky make them visible.
 # Compare with night.toml: the same flight far from the ring.
-#   cargo run -p nascio-viewer --release -- out/m2/world-42 --bench bench/aurora.toml --bench-out out/aurora.csv --fullscreen
+#   cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --bench bench/aurora.toml --bench-out out/aurora.csv --fullscreen
 view_distance_m = 1024.0
 hour = 0.0
 day = 80.0

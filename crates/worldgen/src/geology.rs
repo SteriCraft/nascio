@@ -169,7 +169,7 @@ pub fn run(
         crate::tectonics::box_blur(&mut regional, res, res, 6);
     }
     let noise = Fbm::new(
-        stage_u64(cfg.seed, "geology-cover"),
+        stage_u64(cfg.seed.value(), "geology-cover"),
         g.cover_noise_m,
         3,
         0.5,

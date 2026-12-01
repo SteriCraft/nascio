@@ -229,7 +229,7 @@ impl Spawns {
                     server_dir,
                     fingerprint,
                     &terrain,
-                    world.config.seed,
+                    world.config.seed.value(),
                     cfg.spawn_sites,
                     rules,
                 )?,

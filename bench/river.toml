@@ -1,5 +1,5 @@
 # Low flight along a meandering lowland river (riparian woods, gravel bars), shadows on.
-#   cargo run -p nascio-viewer --release -- out/m2/world-42 --bench bench/river.toml --bench-out out/river.csv --fullscreen
+#   cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --bench bench/river.toml --bench-out out/river.csv --fullscreen
 view_distance_m = 1024.0
 hour = 10.0
 day = 172.0

@@ -62,32 +62,32 @@ fn chunk_hash(t: &Terrain, p: ChunkPos) -> String {
     blake3::hash(&bytes).to_hex()[..16].to_string()
 }
 
-const GOLDEN_WORLD: &str = "422f9f1e92ffb1933fa253cebea882b5798a9407f2b4f8b37c8a218b4c60f907";
+const GOLDEN_WORLD: &str = "091ed28fa51bf0b3504189f8cb3c0ead8fcf0e9d4ecd6a861bd46c495a2e1b14";
 const GOLDEN_CHUNKS: [&str; 24] = [
-    "66e9640b07ad6da0",
-    "832c5daebb8b7c8d",
-    "0b6e1063d7b3023d",
-    "8dd9edbb0fab3aa5",
-    "6ae964185da07f22",
-    "84b3c38e822bae75",
-    "4edb532b1c9e925c",
-    "8e7ee8ee3d2ebb93",
-    "f115527fa39f6840",
-    "2e2392efd81c59dc",
-    "929efe2563f1e3a1",
-    "edb6184e919db50c",
-    "b099e3243fcb2b8b",
-    "0445a6ba4cd05489",
-    "51f1d8ff142dbcb3",
-    "f6c62369954e0e57",
-    "07d00b13c0880424",
-    "ba5e165803d45665",
-    "dd6d073c390489aa",
+    "64b4135454572e2a",
     "7e4081ee18fb19b4",
-    "df098ed8a8dd02eb",
-    "ce90850dd041c8e0",
-    "032ff7d63b9eff8b",
-    "d90101daa182c197",
+    "2aab927830751ac1",
+    "7e4081ee18fb19b4",
+    "d0cee6e7b746b06f",
+    "7e4081ee18fb19b4",
+    "097573ddabe84c9b",
+    "7e4081ee18fb19b4",
+    "e1ee496459962552",
+    "cb102aae3c15818f",
+    "32a2e13de6401a2a",
+    "c2ab5318158d52e7",
+    "3e0fefaee11b9491",
+    "4fc4de7246ba1824",
+    "17e51774844b0968",
+    "33d9aecfecde99b8",
+    "ed0c102d23b4bede",
+    "5422a4ed73bf9936",
+    "19f404cb344de01e",
+    "e06bcaeb68051c9f",
+    "4f64cf6f79aaa979",
+    "291b86b2fab3c362",
+    "3a9814238fcba402",
+    "9327b9f290bd483d",
 ];
 
 #[test]
@@ -96,7 +96,7 @@ fn world_hash_is_the_reference() {
     assert_eq!(
         (GENERATOR_VERSION, w.hash().as_str()),
         (27, GOLDEN_WORLD),
-        "world of seed 42 at 1/25 changed"
+        "world of seed \"42\" (text) at 1/25 changed"
     );
 }
 
@@ -149,7 +149,7 @@ fn height_bits_are_the_reference() {
     let (_, t) = world();
     assert_eq!(
         (GENERATOR_VERSION, height_bits_hash(t).as_str()),
-        (27, "f089c007001d585b"),
+        (27, "14a8b4f5353ed960"),
         "surface heights changed (bits)"
     );
 }

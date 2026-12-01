@@ -214,7 +214,7 @@ impl Geology {
                 });
             }
         }
-        let seed = world.config.seed;
+        let seed = world.config.seed.value();
         let s = |label: &str| stage_u64(seed, label);
         Ok(Self {
             setting: grid_u8(set),

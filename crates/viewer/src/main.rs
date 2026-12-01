@@ -9,8 +9,8 @@
 //! generated here, benchmarks, captures).
 //!
 //! ```text
-//! cargo run -p nascio-viewer --release -- out/server/world-42
-//! cargo run -p nascio-viewer --release -- out/server/world-42 --fly --pos 21000,1500
+//! cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026
+//! cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly --pos 21000,1500
 //! ```
 
 mod bench;
@@ -57,7 +57,7 @@ use fly::{FlyCam, FlySettings, RenderOrigin};
 struct Args {
     /// World directory (from `nascio-worldgen generate`), read only by local flight (`--fly`,
     /// `--bench`) and written by `--generate`. Connected, everything comes from the server.
-    #[arg(default_value = "out/server/world-42")]
+    #[arg(default_value = "out/world-nascio_dev_2026")]
     world: PathBuf,
     /// Fly over the local world without a server (development).
     #[arg(long)]
@@ -160,7 +160,7 @@ struct Args {
     bench_out: PathBuf,
     /// Generate world SEED into the world directory with a progress window, then quit.
     #[arg(long, value_name = "SEED")]
-    generate: Option<u64>,
+    generate: Option<String>,
     /// With `--generate`: resolution divisor (1, 5 or 25).
     #[arg(long, default_value_t = 1)]
     scale: u32,
@@ -604,7 +604,7 @@ impl LocalWorld {
     fn load(dir: &std::path::Path, gen_cfg: &GenConfig) -> anyhow::Result<Self> {
         let world = World::load(dir).map_err(|e| {
             anyhow::anyhow!(
-                "cannot load world from {}: {e:#}\ngenerate one first: cargo run -p nascio-worldgen --release -- generate --seed 42 --scale 1",
+                "cannot load world from {}: {e:#}\ngenerate one first: cargo run -p nascio-worldgen --release -- generate --seed nascio_dev_2026 --scale 1",
                 dir.display()
             )
         })?;
@@ -672,7 +672,7 @@ impl LocalWorld {
         let info = fly::WorldInfo {
             astro: world.config.astro,
             clock: world.config.clock,
-            seed: Some(world.config.seed),
+            seed: Some(world.config.seed.to_string()),
             lapse_rate_c_per_m: world.config.climate.lapse_rate_c_per_m,
             atmosphere: world.config.atmosphere,
             geotherm: world.config.geotherm,

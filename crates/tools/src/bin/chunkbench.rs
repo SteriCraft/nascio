@@ -5,8 +5,8 @@
 //! meshes. No target: the numbers are a reference for later changes.
 //!
 //! ```text
-//! cargo run -p nascio-voxel --release --bin chunkbench -- out/m6/world-42
-//! cargo run -p nascio-voxel --release --bin chunkbench -- out/m6/world-42 --sites 16 --side 6 --threads 1,4,12
+//! cargo run -p nascio-voxel --release --bin chunkbench -- out/world-nascio_dev_2026
+//! cargo run -p nascio-voxel --release --bin chunkbench -- out/world-nascio_dev_2026 --sites 16 --side 6 --threads 1,4,12
 //! ```
 
 use std::path::PathBuf;

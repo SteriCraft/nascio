@@ -218,7 +218,7 @@ pub struct WorldInfo {
     pub astro: AstroConfig,
     pub clock: GameClock,
     /// The local world's seed (`None` connected: the server does not give it).
-    pub seed: Option<u64>,
+    pub seed: Option<String>,
     /// Lapse rate of the world's climate, °C per m (snow line in the shader, HUD weather).
     pub lapse_rate_c_per_m: f64,
     /// Pressure profile and air above the ground (HUD weather).
@@ -2115,7 +2115,7 @@ pub fn hud(
             } else {
                 format!(
                     "Right drag: look · WASD/ZQSD: move · Space/Shift: up/down · F3: this panel · Esc: menu{}",
-                    info.seed.map_or(String::new(), |s| format!(" · seed {s}"))
+                    info.seed.as_ref().map_or(String::new(), |s| format!(" · seed {s}"))
                 )
             });
         });

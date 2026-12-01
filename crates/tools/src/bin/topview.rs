@@ -6,8 +6,8 @@
 //! `chunkbench`) or given with `--at x,z`.
 //!
 //! ```text
-//! cargo run -p nascio-voxel --release --bin topview -- out/m6/world-42 --out out/m6/topview
-//! cargo run -p nascio-voxel --release --bin topview -- out/m6/world-42 --at 51200,7300 --side 16
+//! cargo run -p nascio-voxel --release --bin topview -- out/world-nascio_dev_2026 --out out/m6/topview
+//! cargo run -p nascio-voxel --release --bin topview -- out/world-nascio_dev_2026 --at 51200,7300 --side 16
 //! ```
 
 // Tool output (colours, statistics): platform maths is fine here.

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use nascio_core::astro::AstroConfig;
-use nascio_worldgen::config::{GENERATOR_VERSION, Scale, WorldConfig};
+use nascio_worldgen::config::{GENERATOR_VERSION, Scale, Seed, WorldConfig};
 use nascio_worldgen::deposits::Catalog;
 use nascio_worldgen::generate::generate_to_disk;
 use nascio_worldgen::progress::Progress;
@@ -49,13 +49,13 @@ enum Command {
     },
     /// Generate a world: world.toml, layers/*.bin and previews/*.png.
     Generate {
-        /// World seed (below 2^63).
+        /// World seed: any text, hashed to the generator's 64-bit value.
         #[arg(long)]
-        seed: u64,
+        seed: String,
         /// Resolution divisor: 1 (full), 5 or 25.
         #[arg(long, default_value_t = 5)]
         scale: u32,
-        /// Output directory (default: out/world-<seed>).
+        /// Output directory (default: out/world-<seed>, non-alphanumeric characters as `_`).
         #[arg(long)]
         out: Option<PathBuf>,
         /// Optional TOML file overriding parameters (its seed and scale are replaced by the CLI).
@@ -105,17 +105,19 @@ fn main() -> anyhow::Result<()> {
         } => {
             let catalog = Catalog::load_or_default(deposits.as_deref())?;
             let scale = Scale::try_from(scale).map_err(anyhow::Error::msg)?;
+            let seed = Seed::new(seed.trim())?;
             let mut cfg = match config {
                 Some(p) => {
                     let mut c = WorldConfig::from_toml(&std::fs::read_to_string(&p)?)?;
-                    c.seed = seed;
+                    c.seed = seed.clone();
                     c.scale = scale;
                     c
                 }
-                None => WorldConfig::new(seed, scale),
+                None => WorldConfig::new(seed.clone(), scale),
             };
             cfg.generator_version = GENERATOR_VERSION;
-            let out = out.unwrap_or_else(|| PathBuf::from(format!("out/world-{seed}")));
+            let out =
+                out.unwrap_or_else(|| PathBuf::from(format!("out/world-{}", seed.file_name())));
             let progress = Progress::new();
             let stop = AtomicBool::new(false);
             let result = std::thread::scope(|s| {

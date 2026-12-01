@@ -1,6 +1,6 @@
 # Reference for aurora.toml: the same night flight, 45 km from the aurora ring (no sky ray
 # reaches it), so the difference between the two runs is the cost of the aurorae.
-#   cargo run -p nascio-viewer --release -- out/m2/world-42 --bench bench/night.toml --bench-out out/night.csv --fullscreen
+#   cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --bench bench/night.toml --bench-out out/night.csv --fullscreen
 view_distance_m = 1024.0
 hour = 0.0
 day = 80.0

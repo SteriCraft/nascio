@@ -11,7 +11,7 @@
 //!
 //! ```text
 //! cargo run -p nascio-server --release
-//! cargo run -p nascio-server --release -- out/server/world-42 --data out/server/data --nogui
+//! cargo run -p nascio-server --release -- out/world-nascio_dev_2026 --data out/server/data --nogui
 //! ```
 
 #[cfg(feature = "gui")]

@@ -1,11 +1,11 @@
 //! Geology tools: vertical sections as PNG, measured ore shares, underground temperature curves.
 //!
 //! ```text
-//! cargo run -p nascio-voxel --release --bin geology -- section out/m5/world-42 --from 1000,2000 --to 9000,2000 --out out/section.png
-//! cargo run -p nascio-voxel --release --bin geology -- stats out/m5/world-42
+//! cargo run -p nascio-voxel --release --bin geology -- section out/world-nascio_dev_2026 --from 1000,2000 --to 9000,2000 --out out/section.png
+//! cargo run -p nascio-voxel --release --bin geology -- stats out/world-nascio_dev_2026
 //! cargo run -p nascio-voxel --release --bin geology -- geotherm --out out/geotherm.png
-//! cargo run -p nascio-voxel --release --bin geology -- depths out/m5/world-42
-//! cargo run -p nascio-tools --release --bin geology -- reach out/gisements/world-42
+//! cargo run -p nascio-voxel --release --bin geology -- depths out/world-nascio_dev_2026
+//! cargo run -p nascio-tools --release --bin geology -- reach out/world-nascio_dev_2026
 //! ```
 
 // Tool output (colours, statistics): platform maths is fine here.

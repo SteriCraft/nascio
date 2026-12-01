@@ -7,10 +7,10 @@
 //! the world (`--seed`), split into land and sea columns.
 //!
 //! ```text
-//! cargo run -p nascio-tools --release --bin netbench -- codecs out/m7/world-42
+//! cargo run -p nascio-tools --release --bin netbench -- codecs out/world-nascio_dev_2026
 //! cargo run -p nascio-tools --release --bin netbench -- fsync out/netbench
-//! cargo run -p nascio-tools --release --bin netbench -- horizon out/server/world-42
-//! cargo run -p nascio-tools --release --bin netbench -- columns out/m2/world-42 --far
+//! cargo run -p nascio-tools --release --bin netbench -- horizon out/world-nascio_dev_2026
+//! cargo run -p nascio-tools --release --bin netbench -- columns out/world-nascio_dev_2026 --far
 //! ```
 //!
 //! Columns (far view, step 0 and 1): every column of the disc the server streams around a

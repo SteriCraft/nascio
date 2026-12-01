@@ -364,7 +364,8 @@ async fn a_client_digs_below_the_range_of_its_column() {
     let world = world();
     let dir = std::env::temp_dir().join(format!("nascio-journey-dig-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let server = RunningServer::start(&world, config(Some([0.0, 0.0])), &dir).unwrap();
+    // Near a spawn site: dry land whatever the seed (a fixed point may be at sea).
+    let server = RunningServer::start(&world, config(None), &dir).unwrap();
     let mut a = Client::new(&server, "digger").await;
     a.run_until(10_000, Controls::default(), |c| {
         c.player.state().on_ground && !c.player.blocked()

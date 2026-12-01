@@ -12,7 +12,7 @@ const N: i32 = 768;
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
     let (cx, cz): (i32, i32) = (a[1].parse()?, a[2].parse()?);
-    let world = World::load(std::path::Path::new("out/m6/world-42"))?;
+    let world = World::load(std::path::Path::new("out/world-nascio_dev_2026"))?;
     let t = Terrain::from_world(&world, VoxelConfig::default())?;
     let (x0, z0) = (cx - N / 2, cz - N / 2);
     let mut img = image::RgbImage::new(N as u32, N as u32);

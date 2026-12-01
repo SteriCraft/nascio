@@ -1,7 +1,7 @@
 //! Climate, biomes and glaciers through the chunk path (spec §4.3, §4.5, §5; audit M11-1):
 //! zonal order of the biomes, their continuity across the seam, and the glaciers, snow and sea
 //! ice of the generated blocks against the column climate. Run on the 1/5 world in every
-//! `cargo test`; the same checks run at full scale on the reference world `out/m7/world-42`
+//! `cargo test`; the same checks run at full scale on the reference world `out/world-nascio_dev_2026`
 //! with `cargo test -p nascio-voxel --release --test climate_path -- --ignored`.
 
 use std::path::Path;
@@ -173,10 +173,10 @@ fn fifth_scale_climate_path() {
 }
 
 #[test]
-#[ignore = "full scale: needs out/m7/world-42 (current generator version), run in release"]
+#[ignore = "full scale: needs out/world-nascio_dev_2026 (current generator version), run in release"]
 fn full_scale_climate_path() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/m7/world-42");
-    let w = World::load(&dir).expect("reference world out/m7/world-42");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out/world-nascio_dev_2026");
+    let w = World::load(&dir).expect("reference world out/world-nascio_dev_2026");
     let t = Terrain::from_world(&w, VoxelConfig::default()).expect("terrain");
     biomes_follow_latitude(&w);
     biomes_continuous_across_the_seam(&w);

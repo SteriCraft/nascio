@@ -199,7 +199,7 @@ impl Tectonics {
         let ridge_age = (0.1 * t.abyssal_age_ma).max(1.5 * self.dt_ma);
         let noise = |label: &str, spacing: f64| {
             Fbm::new(
-                stage_u64(self.cfg.seed, label),
+                stage_u64(self.cfg.seed.value(), label),
                 spacing.max(2.5 * self.cell_m),
                 3,
                 0.5,

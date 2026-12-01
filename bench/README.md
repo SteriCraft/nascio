@@ -6,10 +6,10 @@ Mesure reproductible des temps d'image le long d'un trajet de caméra scripté.
 
 ```sh
 # 1. Générer le monde de référence (graine 42, pleine résolution, environ 2 min) :
-cargo run -p nascio-worldgen --release -- generate --seed 42 --scale 1 --out out/m2/world-42
+cargo run -p nascio-worldgen --release -- generate --seed nascio_dev_2026 --scale 1 --out out/world-nascio_dev_2026
 
 # 2. Lancer le trajet par défaut (réglages maximum) :
-cargo run -p nascio-viewer --release -- out/m2/world-42 --bench bench/default.toml --bench-out out/bench.csv --fullscreen
+cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --bench bench/default.toml --bench-out out/bench.csv --fullscreen
 ```
 
 Sous Linux, les dépendances système de Bevy sont celles de la CI : `libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev`.

@@ -1,7 +1,7 @@
 //! Reproducible benchmark: a scripted camera path, one CSV line per frame and a summary.
 //!
 //! ```text
-//! nascio-viewer out/m2/world-42 --bench bench/default.toml --bench-out out/bench.csv
+//! nascio-viewer out/world-nascio_dev_2026 --bench bench/default.toml --bench-out out/bench.csv
 //! ```
 //!
 //! The path is a list of waypoints (`x`, `z`, height above ground `agl` or absolute `y`, leg

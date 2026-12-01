@@ -684,7 +684,7 @@ impl Terrain {
             &maturity,
             &cfg.river_params(),
         );
-        let seed = world.config.seed;
+        let seed = world.config.seed.value();
         let species = resolve_species(&cfg, &blocks, plant_cell(&cfg));
         Ok(Self {
             ruggedness: ruggedness(

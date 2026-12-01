@@ -231,9 +231,9 @@ pub fn upsample(cfg: &WorldConfig, tect: &TectonicOutput) -> PeriodicGrid<f64> {
     let base = inpaint(&tect.elevation, &mask);
     let rug = ruggedness(&tect.elevation, |i, j| *tect.history_flags.get(i, j), e);
     let graben = graben(&mask, res, e);
-    let detail = Detail::new(cfg.seed, e);
+    let detail = Detail::new(cfg.seed.value(), e);
     let min_spacing = baked_min_spacing(fc);
-    let warp = Warp::new(cfg.seed, base.cell_size(), e.coast_warp_cells);
+    let warp = Warp::new(cfg.seed.value(), base.cell_size(), e.coast_warp_cells);
     let mut data = vec![0f64; res * res];
     data.par_chunks_mut(res).enumerate().for_each(|(j, row)| {
         let z = (j as f64 + 0.5) * fc;

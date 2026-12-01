@@ -365,11 +365,93 @@ impl HypsometryConfig {
     }
 }
 
+/// A world seed: any non-empty text, kept as typed, and its 64-bit value
+/// `blake3("nascio-seed" ‖ text)[..8]` (little endian), the only value the generator reads.
+/// Digits are text like any other: `"42"` is hashed too. Stored as a TOML string.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Seed {
+    text: String,
+    value: u64,
+}
+
+impl Seed {
+    /// The seed of `text` (exactly as given: no trimming, no Unicode normalisation).
+    pub fn new(text: impl Into<String>) -> anyhow::Result<Self> {
+        let text = text.into();
+        anyhow::ensure!(!text.is_empty(), "the seed is empty");
+        let mut h = blake3::Hasher::new();
+        h.update(b"nascio-seed");
+        h.update(text.as_bytes());
+        let b = h.finalize();
+        let value = u64::from_le_bytes(b.as_bytes()[..8].try_into().expect("8 bytes"));
+        Ok(Self { text, value })
+    }
+
+    /// The text typed.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The 64-bit value the generator derives everything from.
+    pub fn value(&self) -> u64 {
+        self.value
+    }
+
+    /// The text as a folder name part (`world-<this>`): letters, digits, `-` and `_` kept,
+    /// anything else replaced by `_`.
+    pub fn file_name(&self) -> String {
+        self.text
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    }
+}
+
+impl TryFrom<String> for Seed {
+    type Error = anyhow::Error;
+    fn try_from(text: String) -> anyhow::Result<Self> {
+        Self::new(text)
+    }
+}
+
+impl From<Seed> for String {
+    fn from(s: Seed) -> Self {
+        s.text
+    }
+}
+
+/// Tests and tools: the seed whose text is `t`.
+impl From<&str> for Seed {
+    fn from(t: &str) -> Self {
+        Self::new(t).expect("non-empty seed")
+    }
+}
+
+/// Tests and tools: the seed whose text is the decimal number (`42` is the text `"42"`).
+impl From<u64> for Seed {
+    fn from(n: u64) -> Self {
+        Self::new(n.to_string()).expect("non-empty seed")
+    }
+}
+
+impl std::fmt::Display for Seed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 /// Everything needed to regenerate a world (spec §6).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldConfig {
-    /// World seed (TOML integers are signed: keep it below 2⁶³).
-    pub seed: u64,
+    /// World seed (text, hashed to the generator's 64-bit value).
+    pub seed: Seed,
     pub generator_version: u32,
     pub scale: Scale,
     #[serde(default)]
@@ -394,9 +476,9 @@ pub struct WorldConfig {
 
 impl WorldConfig {
     /// Default configuration for a seed and scale.
-    pub fn new(seed: u64, scale: Scale) -> Self {
+    pub fn new(seed: impl Into<Seed>, scale: Scale) -> Self {
         Self {
-            seed,
+            seed: seed.into(),
             generator_version: GENERATOR_VERSION,
             scale,
             clock: GameClock::default(),
@@ -413,7 +495,6 @@ impl WorldConfig {
 
     /// Checks every section.
     pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.seed <= i64::MAX as u64, "seed must be below 2^63");
         self.astro.validate()?;
         self.atmosphere
             .validate()
@@ -477,7 +558,7 @@ mod tests {
     #[test]
     fn minimal_toml_uses_defaults() {
         let c = WorldConfig::from_toml(
-            "seed = 7\ngenerator_version = 1\nscale = 25\n[tectonics]\nplate_count = [9, 9]\n",
+            "seed = \"7\"\ngenerator_version = 1\nscale = 25\n[tectonics]\nplate_count = [9, 9]\n",
         )
         .unwrap();
         assert_eq!(c.tectonics.plate_count, [9, 9]);
@@ -487,13 +568,52 @@ mod tests {
 
     #[test]
     fn rejects_bad_values() {
-        assert!(WorldConfig::from_toml("seed = 7\ngenerator_version = 1\nscale = 4\n").is_err());
+        assert!(
+            WorldConfig::from_toml("seed = \"7\"\ngenerator_version = 1\nscale = 4\n").is_err()
+        );
         assert!(
             WorldConfig::from_toml(
-                "seed = 7\ngenerator_version = 1\nscale = 5\n[tectonics]\nridge_depth_m = -4000\n"
+                "seed = \"7\"\ngenerator_version = 1\nscale = 5\n[tectonics]\nridge_depth_m = -4000\n"
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn seeds_are_hashed_text() {
+        let a = Seed::new("nascio_dev_2026").unwrap();
+        assert_eq!(a.text(), "nascio_dev_2026");
+        assert_eq!(a, Seed::from("nascio_dev_2026"));
+        // Fixed mapping: a change here changes every world.
+        let mut h = blake3::Hasher::new();
+        h.update(b"nascio-seed");
+        h.update(b"nascio_dev_2026");
+        let want = u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
+        assert_eq!(a.value(), want);
+        // Digits are text: no special case.
+        assert_eq!(Seed::from(42), Seed::from("42"));
+        assert_ne!(Seed::from("42").value(), 42);
+        // Exact text: case and spaces matter.
+        assert_ne!(Seed::from("Nascio").value(), Seed::from("nascio").value());
+        assert_ne!(Seed::from("a").value(), Seed::from(" a").value());
+        assert!(Seed::new("").is_err());
+        assert!(
+            WorldConfig::from_toml("seed = \"\"\ngenerator_version = 1\nscale = 25\n").is_err()
+        );
+        assert_eq!(Seed::from("été / 2026?").file_name(), "été___2026_");
+    }
+
+    #[test]
+    fn seed_is_a_toml_string() {
+        let c = WorldConfig::new("Mon monde", Scale::TwentyFifth);
+        let s = c.to_toml().unwrap();
+        assert!(s.contains("seed = \"Mon monde\""));
+        assert_eq!(
+            WorldConfig::from_toml(&s).unwrap().seed.value(),
+            c.seed.value()
+        );
+        // An integer seed (old worlds) is refused.
+        assert!(WorldConfig::from_toml("seed = 7\ngenerator_version = 1\nscale = 25\n").is_err());
     }
 
     #[test]

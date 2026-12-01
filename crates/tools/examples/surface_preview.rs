@@ -1,6 +1,6 @@
 //! Hillshaded previews of the voxel surface at 1 m around the highest summit and a coast.
 //!
-//! `cargo run -p nascio-voxel --release --example surface_preview -- out/m2/world-42`
+//! `cargo run -p nascio-voxel --release --example surface_preview -- out/world-nascio_dev_2026`
 
 // Tool output (colours, statistics): platform maths is fine here.
 #![allow(clippy::disallowed_methods)]
@@ -13,7 +13,11 @@ use nascio_worldgen::world_io::World;
 const SIZE: usize = 1_024;
 
 fn main() -> anyhow::Result<()> {
-    let dir = PathBuf::from(std::env::args().nth(1).unwrap_or("out/m2/world-42".into()));
+    let dir = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .unwrap_or("out/world-nascio_dev_2026".into()),
+    );
     let world = World::load(&dir)?;
     let terrain = Terrain::from_world(&world, VoxelConfig::default())?;
     let elev = world

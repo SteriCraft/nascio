@@ -52,7 +52,8 @@ Décisions en vigueur, sous leur forme actuelle. Une décision remplacée est r�
 | 2026-11-17 | Mathématiques de la génération (`core`, `worldgen`, `voxel`, horizon, physique) sur `libm` via `nascio_core::fmath::DetMath`, imposé par clippy `disallowed-methods` ; rendu et outils exemptés | La libm du système diffère entre Windows et Linux (constaté) ; `libm` donne les mêmes bits partout |
 | 2026-11-17 | Bruit de Perlin : table de 256 gradients à angles réguliers | Rattrape le coût de `libm` |
 | 2026-11-17 | Empreinte de génération = blake3(`World::hash`, hachage de `[voxel]`) ; `[voxel]` = `VoxelConfig::default()` (non stockée), liée à `GENERATOR_VERSION` par un test ; tout changement de génération ou de `[voxel]` incrémente `generator_version` (actuelle : **20**) | La version couvre le code et la config ; les deltas sont rattachés à l'empreinte |
-| 2026-11-18 | Monde de référence : `out/server/world-42` (graine 42, échelle 1, v20), données `out/server/data` | Mesures et essais comparables |
+| 2026-12-01 | Graine = texte quelconque non vide, valeur `blake3("nascio-seed" ‖ texte)[..8]` (LE), chiffres compris (spec §6) ; `world.toml` garde le texte ; les mondes à graine entière ne se chargent plus | Graines lisibles ; les mondes passés ne servent plus de comparaison |
+| 2026-12-01 | Monde de développement : graine `nascio_dev_2026`, `out/world-nascio_dev_2026` (échelle 1) ; les tests gardent la graine `42` (texte) | Un seul monde de travail ; tests rapides et stables |
 | 2026-11-16 | Progression de la génération (fenêtre `--generate`, ligne de console) lue sur des compteurs | Sans effet sur le déterminisme |
 
 ## Tectonique et relief

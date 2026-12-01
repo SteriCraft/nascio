@@ -38,8 +38,8 @@ use crate::teleport::{Asker, Teleport};
 /// What every connection needs.
 pub struct Shared {
     pub cfg: ServerConfig,
-    /// Seed of the world served.
-    pub seed: u64,
+    /// Seed of the world served (its text).
+    pub seed: String,
     /// The world's clock (real time to game time).
     pub clock: nascio_core::GameClock,
     pub hello: ServerHello,

@@ -72,11 +72,11 @@ Sens des dépendances : `core` ← `chunk` ← `world` ← `worldgen` et `voxel`
 ```powershell
 cargo build --workspace
 cargo test --workspace
-cargo run -p nascio-worldgen --release -- generate --seed 42 --out out/world-42
+cargo run -p nascio-worldgen --release -- generate --seed nascio_dev_2026 --out out/world-nascio_dev_2026
 cargo run -p nascio-server --release            # boîte de démarrage : monde existant ou nouveau, options
-cargo run -p nascio-server --release -- out/server/world-42 --data out/server/data --open-registration --nogui
+cargo run -p nascio-server --release -- out/world-nascio_dev_2026 --data out/server/data --open-registration --nogui
 cargo run -p nascio-viewer --release
-cargo run -p nascio-viewer --release -- out/server/world-42 --fly
+cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly
 cargo run -p nascio-atelier --release           # atelier : essences et structures
 ```
 Le serveur ouvre sa fenêtre sur la boîte de démarrage (`--nogui` pour s'en passer, avec le dossier du monde) ; le client ouvre son menu et ne lit aucun monde : ciel, climat réduit et horizon viennent du serveur, gardés dans `client-cache/` (`--fly` : vol libre sur un monde local, sans serveur).

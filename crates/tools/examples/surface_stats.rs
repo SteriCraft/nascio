@@ -1,7 +1,7 @@
 //! Share of each surface block (top block, snow cover, sea and lake ice) over a regular sample
 //! of the world, every 200 m.
 //!
-//! `cargo run -p nascio-voxel --release --example surface_stats -- out/m6/world-42`
+//! `cargo run -p nascio-voxel --release --example surface_stats -- out/world-nascio_dev_2026`
 
 // Tool output (colours, statistics): platform maths is fine here.
 #![allow(clippy::disallowed_methods)]
@@ -15,7 +15,11 @@ use nascio_worldgen::world_io::World;
 const STEP: i32 = 200;
 
 fn main() -> anyhow::Result<()> {
-    let dir = PathBuf::from(std::env::args().nth(1).unwrap_or("out/m6/world-42".into()));
+    let dir = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .unwrap_or("out/world-nascio_dev_2026".into()),
+    );
     let world = World::load(&dir)?;
     let t = Terrain::from_world(&world, VoxelConfig::default())?;
     let blocks = t.blocks();
