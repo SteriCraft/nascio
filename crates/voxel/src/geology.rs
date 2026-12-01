@@ -64,6 +64,12 @@ pub struct ColumnGeo {
     pub laterite: bool,
     /// On a river bed (gravel).
     pub river: bool,
+    /// In the corridor of a river (channel, banks, valley) farther than `river_estuary_m`
+    /// from the sea: no beach sand there, even at sea level.
+    pub river_inland: bool,
+    /// Nearness to a river, 1 on its banks to 0 at `river_riparian_m` beyond them and
+    /// farther (riparian woods).
+    pub river_near: f32,
     /// Biome code ([`biomes::code`]) at the warped position.
     pub biome: u8,
     /// Surface climate (set by [`crate::Terrain::column_geo`]).
@@ -282,6 +288,8 @@ impl Geology {
             weathering: self.weathering.sample_bilinear(x, z).max(0.0) as f32,
             laterite: self.laterite.sample_bilinear(x, z) > 0.5,
             river: near(&self.rivers, x, z) > 0,
+            river_inland: false,
+            river_near: 0.0,
             biome: if biome {
                 self.biome_warped(x, z, wx, wz)
             } else {

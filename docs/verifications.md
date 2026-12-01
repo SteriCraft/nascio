@@ -167,5 +167,21 @@ Connecté, en marchant ou en volant en ligne droite (F3 pour le temps d'image).
 - [ ] Au changement de chunk (point C, 2026-12-01) : au plus un ou deux à-coups légers ; les colonnes nouvelles apparaissent au bord de la vue sur quelques images, sans trou visible près du joueur.
 - [ ] Serveur arrêté en jeu : la fenêtre « Déconnecté » apparaît avec le curseur libre, le bouton « Menu principal » se clique ; de même pour la mort et tout autre dialogue.
 
+## Rivières : largeur et méandres (2026-12-01)
+Monde 42 (`out/world-42`) ; vues de dessus avant et après dans `out/rivers-before/` et `out/rivers-after/` (mêmes sites), grandes vues de 2 km dans `out/rivers-wide/`. Vol local : `cargo run -p nascio-viewer --release -- out/world-42 --fly --pos 74600,31000`, puis `--pos 63800,91400` (forêt de plaine) et `--pos 47000,30000` (steppe en pente).
+- [ ] Plus aucun ruisseau : la plus petite rivière fait au moins 3 blocs d'eau, même en diagonale ; les grandes se traversent à la nage ou en bateau.
+- [ ] En plaine humide, les grandes rivières font de larges boucles de tailles inégales, certaines en Ω, penchées vers l'aval ; des tronçons plus calmes alternent avec des tronçons tortueux.
+- [ ] En pente, en steppe sèche ou en climat froid, les rivières serpentent peu ; les torrents ondulent à peine, sans ligne droite parfaite.
+- [ ] Aucune rivière ne se recoupe, deux rivières ne se chevauchent pas hors des confluences ; aux confluences, l'affluent arrive sans long segment droit.
+- [ ] Au sol, sur une boucle qui remonte la vallée : l'eau ne monte jamais vers l'aval (pas de marche d'eau à contre-pente), les berges et la vallée restent propres.
+
+## Rivières : confluences, embouchures, ripisylve, plages de galets (2026-12-01)
+Vues de dessus avant et après sur 7 sites fixes, numérotés pareil dans `out/rivers-before/` et `out/rivers-after/` : 0 petite embouchure sur une plage, 1 embouchure d'un fleuve (delta), 2 confluence qui entrait à contre-courant, 3 affluent qui traversait le cours principal, 4 méandres de plaine, 5 steppe, 6 rivière de plateau. Commande (même ordre des sites) : `cargo run -p nascio-tools --release --bin topview -- out/world-42 --out out/rivers-after --sites 0 --side 16 --at 74176,12192 --at 63200,91100 --at 62784,91392 --at 97590,7540 --at 74592,30976 --at 46300,30000 --at 80384,16576`. Vol local : `--fly --pos` aux mêmes coordonnées.
+- [ ] Embouchures (sites 0 et 1) : l'eau de la rivière rejoint la mer sans bande de sable sèche, en s'évasant ; plus de dernière boucle sur la plage ; les berges restent en herbe ou en gravier jusqu'à quelques dizaines de mètres de la mer, puis passent au sable par une lisière effilochée.
+- [ ] Fleuve (site 1) : deux bras qui atteignent tous deux la mer, une île basse entre eux ; rien de choquant au sol (marches d'eau, îles à l'eau).
+- [ ] Confluences (sites 2 et 3) : chaque affluent arrive en biais vers l'aval, de son côté, sans traverser le cours principal ni le longer en double chenal.
+- [ ] Ripisylve (sites 4 et 5) : une bande d'arbres plus dense le long de l'eau, qui s'éclaircit vers l'intérieur sur 25 m ; des saules dans les climats tempérés et froids, même en steppe ; rien en désert chaud.
+- [ ] Plages de galets : de temps en temps (une tous les 700 m environ en plaine), un croissant de gravier à l'intérieur d'une boucle serrée, qui descend sous l'eau côté chenal, sans arbre. Exemple : `--pos 74500,33000`.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

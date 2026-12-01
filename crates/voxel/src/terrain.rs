@@ -57,6 +57,24 @@ pub struct VoxelConfig {
     pub gravel_depth_m: i32,
     /// Rivers carry water from this width on, m.
     pub river_min_width_m: f64,
+    /// Gravel bars (pebble beaches on the inside of bends): on this share of the bends tighter
+    /// than `river_bar_radius` channel widths, as wide as the channel within
+    /// `river_bar_width_m`.
+    pub river_bar_share: f64,
+    pub river_bar_radius: f64,
+    pub river_bar_width_m: [f64; 2],
+    /// Riparian woods: plant density on the banks of a river (where the biome's is lower),
+    /// fading to the biome's at `river_riparian_m` beyond them. The extra plants are trees.
+    pub river_riparian_density: f64,
+    pub river_riparian_m: f64,
+    /// …of these species (the trees of the biome elsewhere), in these biomes, where they make
+    /// up this share of the plants on the banks (fading with the density).
+    pub river_riparian_species: Vec<String>,
+    pub river_riparian_biomes: Vec<String>,
+    pub river_riparian_share: f64,
+    /// River corridors (channel, banks, valley) closer to the sea than this, along the river,
+    /// follow the beach rule (sand at sea level); farther ones keep their gravel and soils, m.
+    pub river_estuary_m: f64,
     /// Banks levelled with the river surface on each side of the channel, m.
     pub river_bank_m: f64,
     /// Smoothing passes of the river trace.
@@ -70,13 +88,38 @@ pub struct VoxelConfig {
     pub river_order_width_m: Vec<f64>,
     /// Game gauge: depth at the channel centre by Strahler order, m.
     pub river_order_depth_m: Vec<f64>,
-    /// Meander wavelength, in channel widths.
-    pub river_meander_wavelength: f64,
-    /// Meanders: largest heading deviation of the sine-generated curve, degrees.
-    pub river_meander_angle_deg: f64,
-    /// Meander amplitude at most this many channel widths.
+    /// Meanders: valley wavelength in channel widths, drawn per pair of bends in this range.
+    pub river_meander_wavelength: [f64; 2],
+    /// Meanders: heading deviation at the inflection points, degrees, for a young (maturity 0,
+    /// and any steep reach) and a mature (maturity 1) river.
+    pub river_meander_angle_deg: [f64; 2],
+    /// Meanders: random spread of that angle per inflection point (fraction).
+    pub river_meander_jitter: f64,
+    /// Meanders: slow swing of that angle along the river, over several bends (fraction).
+    pub river_meander_swing: f64,
+    /// Meanders: Kinoshita skewness of the bends, at most.
+    pub river_meander_skew: f64,
+    /// Meanders: lateral offset of a bend at most this many channel widths.
     pub river_meander_max_amplitude: f64,
-    /// Full meanders below this river gradient, none above `river_meander_steep` (m/m).
+    /// Maturity share of the smallest rivers (full two Strahler orders above them).
+    pub river_meander_small: f64,
+    /// Maturity factors, each `[unfavourable, favourable, share kept]`: the factor goes from the
+    /// share kept to 1 between the two values. Uplift rate, mm/yr (young, incised relief).
+    pub river_meander_uplift_mm_yr: [f64; 3],
+    /// Age of the crust, Ma (old shields).
+    pub river_meander_crust_age_ma: [f64; 3],
+    /// Sediment thickness, m (alluvium against bedrock).
+    pub river_meander_sediment_m: [f64; 3],
+    /// Annual precipitation, mm (vegetation holding the banks).
+    pub river_meander_precip_mm: [f64; 3],
+    /// Warmest month at the surface, °C (tundra and glacial outwash).
+    pub river_meander_warm_c: [f64; 3],
+    /// Rise of the valley sides at `river_meander_confine_m` from the river, m/m (a confined
+    /// valley against a floodplain).
+    pub river_meander_confine: [f64; 3],
+    pub river_meander_confine_m: f64,
+    /// Meanders of maturity in full below this river gradient, gone above `river_meander_steep`
+    /// (m/m), leaving the wander of a young river.
     pub river_meander_flat: f64,
     pub river_meander_steep: f64,
     /// Beyond the banks the ground stays within this slope of the water level (m/m)…
@@ -252,15 +295,45 @@ impl Default for VoxelConfig {
             shelf_sand_m: -40,
             gravel_depth_m: 2,
             river_min_width_m: 1.5,
+            river_estuary_m: 40.0,
+            river_bar_share: 0.3,
+            river_bar_radius: 4.5,
+            river_bar_width_m: [4.0, 12.0],
+            river_riparian_density: 0.3,
+            river_riparian_m: 25.0,
+            river_riparian_species: vec!["willow".into()],
+            river_riparian_biomes: [
+                "tundra",
+                "boreal forest",
+                "temperate forest",
+                "mediterranean",
+                "steppe",
+                "cold desert",
+                "marsh",
+            ]
+            .map(String::from)
+            .to_vec(),
+            river_riparian_share: 0.5,
             river_bank_m: 2.0,
             river_smooth_passes: 2,
             river_gauge: Gauge::Game,
             river_min_order: 4,
-            river_order_width_m: vec![3.0, 6.0, 12.0, 24.0, 40.0],
-            river_order_depth_m: vec![1.0, 1.5, 2.5, 4.0, 5.0],
-            river_meander_wavelength: 12.0,
-            river_meander_angle_deg: 70.0,
-            river_meander_max_amplitude: 3.0,
+            river_order_width_m: vec![6.0, 10.0, 16.0, 26.0, 40.0],
+            river_order_depth_m: vec![1.5, 2.0, 3.0, 4.0, 5.0],
+            river_meander_wavelength: [12.0, 30.0],
+            river_meander_angle_deg: [10.0, 110.0],
+            river_meander_jitter: 0.3,
+            river_meander_swing: 0.5,
+            river_meander_skew: 0.03,
+            river_meander_max_amplitude: 10.0,
+            river_meander_small: 0.6,
+            river_meander_uplift_mm_yr: [0.15, 0.01, 0.3],
+            river_meander_crust_age_ma: [1_600.0, 2_000.0, 0.7],
+            river_meander_sediment_m: [5.0, 60.0, 0.5],
+            river_meander_precip_mm: [250.0, 700.0, 0.35],
+            river_meander_warm_c: [0.0, 8.0, 0.4],
+            river_meander_confine: [0.2, 0.04, 0.25],
+            river_meander_confine_m: 96.0,
             river_meander_flat: 0.015,
             river_meander_steep: 0.08,
             river_valley_slope: 0.6,
@@ -315,9 +388,16 @@ impl VoxelConfig {
             order_depth_m: self.river_order_depth_m.clone(),
             meander_wavelength: self.river_meander_wavelength,
             meander_angle_deg: self.river_meander_angle_deg,
+            meander_jitter: self.river_meander_jitter,
+            meander_swing: self.river_meander_swing,
+            meander_skew: self.river_meander_skew,
             meander_max_amplitude: self.river_meander_max_amplitude,
+            meander_small: self.river_meander_small,
             meander_flat: self.river_meander_flat,
             meander_steep: self.river_meander_steep,
+            bar_share: self.river_bar_share,
+            bar_radius: self.river_bar_radius,
+            bar_width_m: self.river_bar_width_m,
             valley_slope: self.river_valley_slope,
             valley_height_m: self.river_valley_height_m,
         }
@@ -408,6 +488,8 @@ pub struct Terrain {
     species: Vec<SpeciesModels>,
     /// Plants by biome code: density and species.
     plants: [(f64, Vec<u16>); biomes::code::COUNT],
+    /// Riparian species, and the biomes where they grow on the banks.
+    riparian: (Vec<u16>, [bool; biomes::code::COUNT]),
     /// Widest trunk, and farthest block from a trunk, blocks.
     plant_reach: i32,
     /// Hash salt of the vegetation cells.
@@ -535,6 +617,40 @@ impl Terrain {
                 .map(|k| d.data.get_f64(k) as u8)
                 .collect(),
         );
+        // Layers of the meander maturity; a missing one is neutral.
+        let optional = |name: &str| world.layer(name).map(grid_f32);
+        let (uplift, crust_age, sediment) = (
+            optional("uplift_rate"),
+            optional("crust_age"),
+            optional("sediment_thickness"),
+        );
+        let maturity = |k: usize| {
+            let (x, z) = elevation.cell_center(k % elevation.width(), k / elevation.width());
+            let h = f64::from(elevation.data()[k]);
+            let col = climate.column(x, z);
+            let warm = f64::from(col.t_warm_sl) - climate.lapse * h.max(0.0);
+            let r = cfg.river_meander_confine_m;
+            let rise = (0..8)
+                .map(|d| {
+                    let (s, c) = (f64::from(d) * std::f64::consts::FRAC_PI_4).det_sin_cos();
+                    elevation.sample_bilinear(x + r * c, z + r * s) - h
+                })
+                .fold(0.0f64, f64::max)
+                / r;
+            let factor = |[bad, good, kept]: [f64; 3], v: f64| {
+                kept + (1.0 - kept) * smoothstep(bad, good, v)
+            };
+            let layer_factor = |f: [f64; 3], g: &Option<PeriodicGrid<f32>>| {
+                g.as_ref()
+                    .map_or(1.0, |g| factor(f, g.sample_bilinear(x, z)))
+            };
+            layer_factor(cfg.river_meander_uplift_mm_yr, &uplift)
+                * layer_factor(cfg.river_meander_crust_age_ma, &crust_age)
+                * layer_factor(cfg.river_meander_sediment_m, &sediment)
+                * factor(cfg.river_meander_precip_mm, f64::from(col.precip))
+                * factor(cfg.river_meander_warm_c, warm)
+                * factor(cfg.river_meander_confine, rise)
+        };
         let rivers = Rivers::new(
             &dir,
             &grid_f32(layer("river_width")?),
@@ -542,6 +658,7 @@ impl Terrain {
             &elevation,
             &lake_level,
             &frozen,
+            &maturity,
             &cfg.river_params(),
         );
         let seed = world.config.seed;
@@ -556,6 +673,18 @@ impl Terrain {
             detail: Detail::new(seed, &world.config.erosion),
             soils: resolve_soils(&cfg, &blocks),
             plants: resolve_plants(&cfg, &species),
+            riparian: (
+                cfg.river_riparian_species
+                    .iter()
+                    .filter_map(|n| species.iter().position(|s| s.name == *n))
+                    .map(|k| k as u16)
+                    .collect(),
+                std::array::from_fn(|b| {
+                    cfg.river_riparian_biomes
+                        .iter()
+                        .any(|n| n == biomes::NAMES[b])
+                }),
+            ),
             plant_reach: species.iter().map(SpeciesModels::reach).max().unwrap_or(0),
             species,
             plant_salt: nascio_world::rng::stage_u64(seed, "vegetation"),
@@ -607,19 +736,71 @@ impl Terrain {
             let u = |s: u32| ((h >> s) & 0xFFFF) as f64 / 65_536.0;
             c.biome = g.biome(x + r * (u(0) + u(16) - 1.0), z + r * (u(32) + u(48) - 1.0));
         }
+        let hit = self.river_sea(x, z);
         c.river = matches!(
-            self.river(x, z),
-            Some(RiverHit::Channel { .. } | RiverHit::Bank { .. })
+            hit,
+            Some((
+                RiverHit::Channel { .. } | RiverHit::Bank { .. } | RiverHit::Bar { .. },
+                _
+            ))
         );
+        // A ragged edge: the valley turns to beach between a quarter of its width and its
+        // edge, and the estuary between half and one and a half `river_estuary_m`.
+        let u = {
+            let (i, k) = (
+                crate::geology::wrap(x.floor() as i32),
+                crate::geology::wrap(z.floor() as i32),
+            );
+            let h = nascio_world::rng::mix64(0x0E57_0A21 ^ (((i as u64) << 32) | k as u64));
+            (h >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let valley_r = self.cfg.river_valley_height_m / self.cfg.river_valley_slope.max(1e-6);
+        c.river_near = match hit {
+            Some((RiverHit::Valley { d, .. }, _)) => {
+                1.0 - smoothstep(0.0, self.cfg.river_riparian_m.max(1e-6), d) as f32
+            }
+            Some(_) => 1.0,
+            None => 0.0,
+        };
+        c.river_inland = hit.is_some_and(|(h, sea)| {
+            sea > self.cfg.river_estuary_m * (0.5 + u)
+                && match h {
+                    RiverHit::Valley { d, .. } => d < valley_r * (0.25 + 0.75 * u),
+                    _ => true,
+                }
+        });
         c
     }
 
-    /// The river at `(x, z)` (column centre), if any: none where the ground is already under
-    /// the sea or a lake (the trace ends at the shore).
+    /// The river at `(x, z)` (column centre), if any.
     #[inline]
     pub fn river(&self, x: f64, z: f64) -> Option<RiverHit> {
-        let hit = self.rivers.at(x, z)?;
-        (self.height_lod(x, z, 0.0) >= self.water_level(x, z) + 0.5).then_some(hit)
+        self.river_sea(x, z).map(|h| h.0)
+    }
+
+    /// [`Self::river`] with the distance along the river to the sea, m. Where the ground is
+    /// already under the sea or a lake, only a channel whose surface does not rise above that
+    /// water is kept: the mouth runs on into the sea (decision of 2026-12-01), without banks
+    /// built up on the sea floor.
+    #[inline]
+    pub fn river_sea(&self, x: f64, z: f64) -> Option<(RiverHit, f64)> {
+        let hit = self.rivers.at_sea(x, z)?;
+        let still = self.water_level(x, z);
+        if self.height_lod(x, z, 0.0) >= still + 0.5 {
+            return Some(hit);
+        }
+        match hit.0 {
+            RiverHit::Channel { water_top, .. } if f64::from(water_top) <= still.round() => {
+                Some(hit)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a column whose top solid block is at `top` is beach (or shallow sea floor):
+    /// sand, no plants. Not in the corridor of a river away from the sea.
+    fn beach(&self, col: &ColumnGeo, top: i32) -> bool {
+        top <= self.cfg.beach_high_m && !col.river_inland
     }
 
     /// Surface climate at `(x, z)`.
@@ -759,7 +940,7 @@ impl Terrain {
         let h = self.height_lod(x, z, 0.0);
         match self.river(x, z) {
             Some(RiverHit::Channel { bed, .. }) => h.min(f64::from(bed) + 0.5),
-            Some(RiverHit::Bank { top }) => f64::from(top) + 0.5,
+            Some(RiverHit::Bank { top } | RiverHit::Bar { top, .. }) => f64::from(top) + 0.5,
             Some(RiverHit::Valley { top, d }) => {
                 let (b, s) = (f64::from(top) + 0.5, self.cfg.river_valley_slope);
                 h.clamp(b - s * d, b + s * d)
@@ -810,7 +991,9 @@ impl Terrain {
     pub fn water_top(&self, x: f64, z: f64) -> i32 {
         let still = self.water_level(x, z).round() as i32;
         match self.river(x, z) {
-            Some(RiverHit::Channel { water_top, .. }) => still.max(water_top),
+            Some(RiverHit::Channel { water_top, .. } | RiverHit::Bar { water_top, .. }) => {
+                still.max(water_top)
+            }
             _ => still,
         }
     }
@@ -825,7 +1008,7 @@ impl Terrain {
             depth,
             class: Class::Loose,
         };
-        if top <= c.beach_high_m {
+        if self.beach(col, top) {
             // Beaches and shallow sea floors: quartz sand; deep sea floors: bare sediment.
             return if top > c.shelf_sand_m {
                 sand(c.sand_depth_m)
@@ -1013,11 +1196,37 @@ impl Terrain {
         let (ox, oz) = d.offset(cell, gap, 1);
         let col = self.column_geo(f64::from(cx + ox) + 0.5, f64::from(cz + oz) + 0.5);
         let biome = col.biome;
-        let (density, kinds) = &self.plants[usize::from(biome).min(biomes::code::COUNT - 1)];
-        if d.u >= *density || kinds.is_empty() {
+        let b = usize::from(biome).min(biomes::code::COUNT - 1);
+        let (density, kinds) = &self.plants[b];
+        let near = f64::from(col.river_near);
+        let riparian = self.cfg.river_riparian_density * near;
+        if d.u >= density.max(riparian) || kinds.is_empty() {
             return None;
         }
-        let species = kinds[((d.pick * kinds.len() as f64) as usize).min(kinds.len() - 1)];
+        // On the banks: riparian species where they grow, a share of the plants (all the
+        // extra ones); the extra plants elsewhere are the trees of the biome.
+        let (rip, rip_biome) = (&self.riparian.0, self.riparian.1[b]);
+        let extra = d.u >= *density;
+        let second = (d.pick * 1_024.0).fract();
+        let pick = |list: &[u16]| list[((d.pick * list.len() as f64) as usize).min(list.len() - 1)];
+        let species = if rip_biome
+            && !rip.is_empty()
+            && (extra || second < self.cfg.river_riparian_share * near)
+        {
+            pick(rip)
+        } else if extra {
+            let trees: Vec<u16> = kinds
+                .iter()
+                .copied()
+                .filter(|&k| self.species[usize::from(k)].is_tree())
+                .collect();
+            if trees.is_empty() {
+                return None;
+            }
+            pick(&trees)
+        } else {
+            pick(kinds)
+        };
         let kind = &self.species[usize::from(species)];
         let (ox, oz) = d.offset(cell, gap, kind.trunk_width);
         let (x, z) = (cx + ox, cz + oz);
@@ -1031,7 +1240,7 @@ impl Terrain {
             return None;
         }
         let top = self.height(fx, fz).floor() as i32;
-        if top <= self.cfg.beach_high_m || self.water_top(fx, fz) > top + 1 {
+        if self.beach(&col, top) || self.water_top(fx, fz) > top + 1 {
             return None;
         }
         // Same slope as the chunk columns.
@@ -1095,10 +1304,11 @@ impl Terrain {
     fn canopy(&self, col: &ColumnGeo, x: f64, z: f64, top: i32, slope: f64) -> (f64, [f32; 3]) {
         let none = (0.0, [0.0; 3]);
         let (density, kinds) = &self.plants[usize::from(col.biome).min(biomes::code::COUNT - 1)];
+        let density = &density.max(self.cfg.river_riparian_density * f64::from(col.river_near));
         if *density <= 0.0 || kinds.is_empty() || col.river {
             return none;
         }
-        if top <= self.cfg.beach_high_m || self.water_top(x, z) > top + 1 {
+        if self.beach(col, top) || self.water_top(x, z) > top + 1 {
             return none;
         }
         if slope > self.cfg.plant_max_slope || self.glacier(col, top, slope).is_some() {
