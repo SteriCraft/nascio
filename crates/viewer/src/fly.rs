@@ -714,6 +714,9 @@ impl Streamer {
 /// Column meshing jobs queued per worker at most.
 const MESH_JOBS_PER_WORKER: usize = 8;
 
+/// Time a frame spends at most taking finished columns (their entities and meshes), ms.
+const RESULTS_BUDGET_MS: f64 = 2.0;
+
 /// Margin around the level-of-detail distances before a column changes level, m.
 const LOD_HYSTERESIS_M: f64 = 32.0;
 
@@ -1119,8 +1122,16 @@ pub fn stream_chunks(
     // of edited columns replace the old ones. A column of a region still drawn stays hidden
     // (held) until the region goes; one in the ring of the regions keeps its meshes for the
     // region's first merge.
-    let results: Vec<ColumnResult> = s.rx.lock().expect("channel").try_iter().collect();
-    for r in results {
+    // Within a time budget: the columns arrive in bursts after a chunk crossing, and their
+    // entities and meshes cost the frame (the rest waits for the next frames).
+    let budget = std::time::Instant::now();
+    loop {
+        if budget.elapsed().as_secs_f64() * 1000.0 > RESULTS_BUDGET_MS {
+            break;
+        }
+        let Ok(r) = s.rx.lock().expect("channel").try_recv() else {
+            break;
+        };
         s.in_flight -= 1;
         s.recheck.push(r.key);
         s.vis_keys.push(r.key);
@@ -1426,6 +1437,10 @@ pub fn stream_chunks(
     let mut missing_near = 0;
     let near = (NEAR_LOADED_M / CHUNK_SIZE as f32).ceil() as i32;
     let mut ready = 0;
+    // Connected: the mirror is locked once for the whole scan (the network and the meshing
+    // workers hold it too; locked per column, the frame waited 10 to 40 ms after a chunk
+    // crossing).
+    let mut mirror = None;
     for i in 0..s.offsets.len() {
         let (dx, dz) = s.offsets[i];
         let is_near = dx * dx + dz * dz <= near * near;
@@ -1442,28 +1457,33 @@ pub fn stream_chunks(
             None => {
                 missing += 1;
                 missing_near += usize::from(is_near);
-                if remote.as_ref().is_some_and(|r| !r.can_mesh(key)) {
+                if s.in_flight >= max_in_flight {
                     continue;
                 }
-                if s.in_flight < max_in_flight {
-                    s.in_flight += 1;
-                    s.requests += 1;
-                    let request = s.requests;
-                    s.slots.insert(key, Slot::Pending(request));
-                    let mode = s.detail(key, None);
-                    let keep = s.region_in_ring(region_of(key), 1);
-                    spawn_column(
-                        &workers,
-                        &jobs,
-                        false,
-                        source.clone(),
-                        s.tx.clone(),
-                        key,
-                        request,
-                        mode,
-                        keep,
-                    );
+                if let Some(r) = &remote {
+                    let m = mirror
+                        .get_or_insert_with(|| r.mirror.lock().unwrap_or_else(|e| e.into_inner()));
+                    if m.get_far(key.0, key.1).is_none() && !m.can_mesh(key.0, key.1) {
+                        continue;
+                    }
                 }
+                s.in_flight += 1;
+                s.requests += 1;
+                let request = s.requests;
+                s.slots.insert(key, Slot::Pending(request));
+                let mode = s.detail(key, None);
+                let keep = s.region_in_ring(region_of(key), 1);
+                spawn_column(
+                    &workers,
+                    &jobs,
+                    false,
+                    source.clone(),
+                    s.tx.clone(),
+                    key,
+                    request,
+                    mode,
+                    keep,
+                );
             }
         }
     }

@@ -164,7 +164,7 @@ Connecté à un serveur local, avec un `client-cache/` vide (le mettre de côté
 Connecté, en marchant ou en volant en ligne droite (F3 pour le temps d'image).
 - [ ] Tous les 512 m (recalage de l'horizon), plus de gel d'une demi-seconde : au pire un léger à-coup ; l'horizon change d'un coup, sans niveau manquant ni trou un instant.
 - [ ] Près d'une côte ou d'un lac : les vagues côtières restent justes en avançant (pas de vagues sur la terre, pas de rivage en retard) ; loin de l'eau, plus de saccade périodique.
-- [ ] Il reste un petit à-coup à chaque changement de chunk (20 à 30 ms) : prévu pour la suite.
+- [ ] Au changement de chunk (point C, 2026-12-01) : au plus un ou deux à-coups légers ; les colonnes nouvelles apparaissent au bord de la vue sur quelques images, sans trou visible près du joueur.
 - [ ] Serveur arrêté en jeu : la fenêtre « Déconnecté » apparaît avec le curseur libre, le bouton « Menu principal » se clique ; de même pour la mort et tout autre dialogue.
 
 ## Vérifications plus anciennes encore ouvertes

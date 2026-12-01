@@ -487,19 +487,12 @@ impl Remote {
         std::thread::sleep(Duration::from_millis(250));
     }
 
-    /// Whether column `key` can be meshed: a far column, or a full one with its neighbours
-    /// held (full or far).
-    pub fn can_mesh(&self, key: (i32, i32)) -> bool {
-        let m = lock(&self.mirror);
-        m.get_far(key.0, key.1).is_some() || m.can_mesh(key.0, key.1)
-    }
-
     /// Meshes a column from the mirror with the server's block table: `None` while a
     /// neighbour of a full column is missing. A full column is meshed with the foliage and
     /// detail `mode` says; a far one at its own level (its cells, opaque foliage). Returns
     /// how it was meshed, whether from a far column, and the meshes.
     pub fn mesh_column(&self, key: (i32, i32), mode: MeshDetail) -> Option<MeshedColumn> {
-        let (padded, tint) = {
+        let (range, tint) = {
             let m = lock(&self.mirror);
             if let Some(far) = m.get_far(key.0, key.1) {
                 let far = far.clone();
@@ -525,20 +518,23 @@ impl Remote {
                 return None;
             }
             let col = m.get(key.0, key.1)?;
-            let top = col.cy_min + col.chunks.len() as i32;
-            let padded: Vec<_> = (col.cy_min..top)
-                .filter_map(|cy| Some((cy, m.padded_chunk(ChunkPos::new(key.0, cy, key.1))?)))
-                .collect();
-            (padded, col.tint)
+            (col.cy_min..col.cy_min + col.chunks.len() as i32, col.tint)
         };
+        // The mirror is locked for one chunk's copy at a time, and the meshing done without
+        // it: the network and the frame (physics, edits, the streamer) lock it too, and
+        // waited for a whole column's copy, several times per frame after a chunk crossing.
+        // A column changed meanwhile is meshed again (it is dirty).
+        let meshes = range
+            .filter_map(|cy| {
+                let p = lock(&self.mirror).padded_chunk(ChunkPos::new(key.0, cy, key.1))?;
+                let mesh = mesh_chunk_detail(&p, &self.blocks, &tint, mode);
+                (!mesh.is_empty()).then_some((cy, mesh))
+            })
+            .collect();
         Some(MeshedColumn {
             mode,
             far: false,
-            meshes: padded
-                .into_iter()
-                .map(|(cy, p)| (cy, mesh_chunk_detail(&p, &self.blocks, &tint, mode)))
-                .filter(|(_, m)| !m.is_empty())
-                .collect(),
+            meshes,
         })
     }
 }
