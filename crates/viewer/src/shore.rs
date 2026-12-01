@@ -1000,7 +1000,7 @@ mod tests {
             .map(|k| (k * 7919 + k / w * 31) % 97 == 0)
             .collect();
         let d = distance_sq(&source, w);
-        for k in 0..w * w {
+        for (k, &dk) in d.iter().enumerate() {
             let (i, j) = ((k % w) as f32, (k / w) as f32);
             let best = (0..w * w)
                 .filter(|&s| source[s])
@@ -1009,13 +1009,9 @@ mod tests {
                     x * x + y * y
                 })
                 .fold(f32::INFINITY, f32::min);
-            assert_eq!(d[k], best, "cell {k}");
+            assert_eq!(dk, best, "cell {k}");
         }
-        assert!(
-            distance_sq(&vec![false; 16], 4)
-                .iter()
-                .all(|v| v.is_infinite())
-        );
+        assert!(distance_sq(&[false; 16], 4).iter().all(|v| v.is_infinite()));
     }
 
     /// A straight shore: half a block either side of it, then one more per block; the zero
@@ -1089,7 +1085,7 @@ mod tests {
             assert!(row[i + 1] - row[i] < 0.5, "no step at {i}: {row:?}");
         }
         assert!(row[0] < 1e-6, "land far from the water stays 0");
-        let none = smoothed_depth(&vec![None; 16], 4, 1);
+        let none = smoothed_depth(&[None; 16], 4, 1);
         assert!(none.iter().all(|&d| d == f32::from(UNKNOWN)));
     }
 

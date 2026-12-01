@@ -64,7 +64,7 @@ Sens des dépendances : `core` ← `chunk` ← `world` ← `worldgen` et `voxel`
 - Pour toute tâche non triviale : proposer d'abord un plan court, puis implémenter.
 - **Vérifier visuellement.** Chaque étape de génération exporte des PNG dans `out/`, à basse résolution pour aller vite. Ouvre-les et regarde-les (tu peux lire des images) avant de déclarer une étape terminée. Décris ce que tu vois et ce qui est incohérent.
 - Les tests unitaires sont obligatoires pour `core` (tore, temps, astronomie). On ajoute aussi des tests de propriétés (`proptest`) pour la couture et un test de déterminisme qui compare les hachages d'un petit monde généré deux fois.
-- Avant de rendre la main : `cargo fmt`, `cargo clippy --workspace -- -D warnings`, `cargo test --workspace`.
+- Avant de rendre la main : `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` (comme la CI : le code des tests est aussi vérifié), `cargo test --workspace`.
 - Toute décision structurante va dans `docs/decisions.md` (date, décision, raison). Si la spec doit changer, propose la modification à l'auteur au lieu de diverger en silence.
 - Garde tous les paramètres ajustables (tailles de bandes, constantes climatiques…) dans des structures de configuration sérialisables (TOML), plutôt qu'en dur dans le code.
 
