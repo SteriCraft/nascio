@@ -73,6 +73,9 @@ enum Cmd {
         sites: u64,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// Horizon quality: 0 low (cells of 16 m), 1 high (8 m), 2 ultra (8 m, colours at 4 m).
+        #[arg(long, default_value_t = 0)]
+        quality: u8,
     },
     /// Columns as the server builds them (generation, codec v2, zstd) over the disc it
     /// streams around a point: bytes and build time per column, by biome and by distance.
@@ -659,16 +662,29 @@ fn wal(dir: PathBuf, seconds: f64, interval_ms: u64, rate: u64) -> anyhow::Resul
     Ok(())
 }
 
-/// Tiles of the client's horizon around `center` (the viewer's layout: 5 levels of 192 cells
-/// from 16 m, centre a multiple of 512 m; see `crates/viewer/src/horizon.rs`).
-fn horizon_tiles(center: (i64, i64)) -> std::collections::BTreeSet<TileKey> {
+/// Tiles of the client's horizon around `center` at quality `quality` (the viewer's layout
+/// with a view of 2 048 m, centre a multiple of 512 m; see `crates/viewer/src/horizon.rs`):
+/// 5 levels of `292 · 2^q` cells from `16 / 2^q` m (`q` 0 low, 1 high), tile levels `2 − q` to
+/// `6 − q`; the ultra quality (2) takes the high one's tiles and, for its colour textures,
+/// those one level finer.
+fn horizon_tiles(center: (i64, i64), quality: u8) -> std::collections::BTreeSet<TileKey> {
+    let mut set = lattice_tiles(center, quality.min(1));
+    if quality == 2 {
+        set.extend(lattice_tiles(center, 2));
+    }
+    set
+}
+
+/// Tiles of 5 levels of `292 · 2^q` cells from `16 / 2^q` m around `center`.
+fn lattice_tiles(center: (i64, i64), q: u8) -> std::collections::BTreeSet<TileKey> {
     let mut set = std::collections::BTreeSet::new();
-    for level in 0..5u8 {
+    let n = 292i64 << q;
+    for level in (2 - q)..(7 - q) {
         let s = spacing(level) as i64;
-        let half = 96 * s;
+        let half = n / 2 * s;
         let (oi, oj) = ((center.0 - half) / s, (center.1 - half) / s);
         let (a, _) = TileKey::containing(level, oi - 1, oj - 1);
-        let (b, _) = TileKey::containing(level, oi + 193, oj + 193);
+        let (b, _) = TileKey::containing(level, oi + n + 1, oj + n + 1);
         for j in a.j..=b.j {
             for i in a.i..=b.i {
                 set.insert(TileKey { level, i, j });
@@ -678,7 +694,8 @@ fn horizon_tiles(center: (i64, i64)) -> std::collections::BTreeSet<TileKey> {
     set
 }
 
-fn horizon(dir: PathBuf, sites: u64, seed: u64) -> anyhow::Result<()> {
+fn horizon(dir: PathBuf, sites: u64, seed: u64, quality: u8) -> anyhow::Result<()> {
+    anyhow::ensure!(quality <= 2, "quality 0, 1 or 2");
     let world = World::load(&dir)?;
     let terrain = Terrain::from_world(&world, GenConfig::standard().voxel)?;
     println!(
@@ -709,8 +726,8 @@ fn horizon(dir: PathBuf, sites: u64, seed: u64) -> anyhow::Result<()> {
             ((h % size as u64) as i64 / snap) * snap,
             (((h >> 32) % size as u64) as i64 / snap) * snap,
         );
-        let here = horizon_tiles(c);
-        let there = horizon_tiles((c.0 + snap, c.1));
+        let here = horizon_tiles(c, quality);
+        let there = horizon_tiles((c.0 + snap, c.1), quality);
         let encode = |key: TileKey| -> anyhow::Result<(usize, usize)> {
             let tile = nascio_voxel::horizon::horizon_tile(&terrain, key);
             let bytes = nascio_protocol::horizon::encode_tile(&tile)?;
@@ -1205,7 +1222,12 @@ fn main() -> anyhow::Result<()> {
             test,
             at,
         } => dict(world, train, test, &at),
-        Cmd::Horizon { world, sites, seed } => horizon(world, sites, seed),
+        Cmd::Horizon {
+            world,
+            sites,
+            seed,
+            quality,
+        } => horizon(world, sites, seed, quality),
         Cmd::Columns {
             world,
             at,

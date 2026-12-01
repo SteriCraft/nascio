@@ -14,9 +14,10 @@ use serde::{Deserialize, Serialize};
 
 /// Vertices per side of a tile.
 pub const TILE: usize = 32;
-/// Vertex spacing of level 0, m.
-pub const BASE_SPACING_M: f64 = 16.0;
-/// Levels a tile may belong to (the client uses 5).
+/// Vertex spacing of level 0, m (the finest horizon quality's first level; the client's
+/// lowest quality starts at level 2, 16 m).
+pub const BASE_SPACING_M: f64 = 4.0;
+/// Levels a tile may belong to (the client uses up to 5, from level 0 to level 6).
 pub const MAX_LEVELS: u8 = 8;
 /// Heights are kept in steps of 1/`HEIGHT_STEPS` m.
 pub const HEIGHT_STEPS: f64 = 16.0;

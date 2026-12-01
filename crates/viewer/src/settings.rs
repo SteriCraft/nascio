@@ -1,7 +1,8 @@
 //! The client's settings, kept in `client-settings.toml` next to the executable: the account
 //! (name and secret, saved after a successful connection), the last server address, and the
-//! display settings of the "Paramètres" window (view distance, horizon, transparency and its
-//! distance, shadows, their distance and alpha shadows, ambient light, vsync, fullscreen, faintest star,
+//! display settings of the "Paramètres" window (view distance, horizon and its quality, transparency and its
+//! distance, shadows, their distance and alpha shadows, ambient light, vsync, fullscreen,
+//! anti-aliasing, faintest star,
 //! field of view) and of the game (automatic jump). The display curvature is fixed (`curvature::DEFAULT_RADIUS_M`;
 //! `--curvature-radius` or `--render-config` for development).
 //!
@@ -21,6 +22,73 @@ use crate::fly::{FlySettings, VIEW_MAX, VIEW_MIN};
 /// File name, next to the executable.
 const FILE: &str = "client-settings.toml";
 
+/// Anti-aliasing of the 3D view ("Anticrénelage"), in the order of the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AntiAliasing {
+    Off,
+    /// Post-process on the final image: cheapest, a little blur.
+    Fxaa,
+    /// Post-process detecting edges: sharper than FXAA, a little dearer.
+    Smaa,
+    Msaa2,
+    /// Bevy's default, the one of the viewer until 2026-12-01.
+    #[default]
+    Msaa4,
+    Msaa8,
+}
+
+impl AntiAliasing {
+    pub const ALL: [Self; 6] = [
+        Self::Off,
+        Self::Fxaa,
+        Self::Smaa,
+        Self::Msaa2,
+        Self::Msaa4,
+        Self::Msaa8,
+    ];
+
+    /// Name in the settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Désactivé",
+            Self::Fxaa => "FXAA",
+            Self::Smaa => "SMAA",
+            Self::Msaa2 => "MSAA 2x",
+            Self::Msaa4 => "MSAA 4x",
+            Self::Msaa8 => "MSAA 8x",
+        }
+    }
+
+    /// Multisampling samples (1: none).
+    pub fn samples(self) -> u32 {
+        match self {
+            Self::Msaa2 => 2,
+            Self::Msaa4 => 4,
+            Self::Msaa8 => 8,
+            _ => 1,
+        }
+    }
+}
+
+impl std::str::FromStr for AntiAliasing {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "off" => Ok(Self::Off),
+            "fxaa" => Ok(Self::Fxaa),
+            "smaa" => Ok(Self::Smaa),
+            "msaa2" => Ok(Self::Msaa2),
+            "msaa4" => Ok(Self::Msaa4),
+            "msaa8" => Ok(Self::Msaa8),
+            _ => Err(format!(
+                "anti-aliasing {s:?}: off, fxaa, smaa, msaa2, msaa4 or msaa8"
+            )),
+        }
+    }
+}
+
 #[derive(Resource, Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -32,6 +100,8 @@ pub struct Saved {
     pub address: String,
     pub view_distance_m: f32,
     pub horizon: bool,
+    /// Resolution of the horizon ("Qualité de l'horizon").
+    pub horizon_quality: crate::horizon::HorizonQuality,
     /// See-through foliage near the camera ("Transparence"), within this distance, m.
     pub transparency: bool,
     pub transparency_distance_m: f32,
@@ -44,6 +114,8 @@ pub struct Saved {
     pub ambient_light: bool,
     pub vsync: bool,
     pub fullscreen: bool,
+    /// "Anticrénelage".
+    pub anti_aliasing: AntiAliasing,
     pub star_mag_limit: f64,
     /// Vertical field of view, degrees (1.3 times wider running or flying).
     pub fov_deg: f32,
@@ -66,6 +138,7 @@ impl Default for Saved {
             // 512 m at the first launch (author's decision); up to VIEW_MAX in the settings.
             view_distance_m: 512.0,
             horizon: fly.horizon,
+            horizon_quality: fly.horizon_quality,
             transparency: fly.foliage_cutout_chunks >= 0,
             transparency_distance_m: (fly.foliage_cutout_chunks.max(1) * CHUNK_SIZE) as f32,
             shadows: fly.shadows,
@@ -74,6 +147,7 @@ impl Default for Saved {
             ambient_light: fly.night_floor,
             vsync: fly.vsync,
             fullscreen: false,
+            anti_aliasing: fly.anti_aliasing,
             star_mag_limit: fly.star_mag_limit,
             fov_deg: crate::player::FOV_DEFAULT_DEG,
             auto_jump: false,
@@ -119,6 +193,7 @@ impl Saved {
     pub fn apply(&self, s: &mut FlySettings) {
         s.view_distance_m = self.view_distance_m.clamp(VIEW_MIN, VIEW_MAX);
         s.horizon = self.horizon;
+        s.horizon_quality = self.horizon_quality;
         s.foliage_cutout_chunks = if self.transparency {
             cutout_chunks(self.transparency_distance_m)
         } else {
@@ -132,6 +207,7 @@ impl Saved {
         s.night_floor = self.ambient_light;
         s.vsync = self.vsync;
         s.fullscreen = self.fullscreen;
+        s.anti_aliasing = self.anti_aliasing;
         s.star_mag_limit = self.star_mag_limit;
     }
 }
@@ -227,12 +303,49 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                 changed |= ui.checkbox(&mut saved.horizon, "").changed();
                 ui.end_row();
 
+                ui.label("Qualité de l'horizon");
+                ui.add_enabled_ui(saved.horizon, |ui| {
+                    egui::ComboBox::from_id_salt("horizon_quality")
+                        .selected_text(saved.horizon_quality.label())
+                        .show_ui(ui, |ui| {
+                            for q in crate::horizon::HorizonQuality::ALL {
+                                changed |= ui
+                                    .selectable_value(&mut saved.horizon_quality, q, q.label())
+                                    .changed();
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Finesse du relief au-delà de la distance de vue ; Haute et Élevée \
+                             demandent 4 et 16 fois plus de tuiles, de mémoire et de triangles",
+                        );
+                });
+                ui.end_row();
+
                 ui.label("Plein écran");
                 changed |= ui.checkbox(&mut saved.fullscreen, "").changed();
                 ui.end_row();
 
                 ui.label("Synchronisation verticale");
                 changed |= ui.checkbox(&mut saved.vsync, "").changed();
+                ui.end_row();
+
+                ui.label("Anticrénelage");
+                egui::ComboBox::from_id_salt("anti_aliasing")
+                    .selected_text(saved.anti_aliasing.label())
+                    .show_ui(ui, |ui| {
+                        for a in AntiAliasing::ALL {
+                            changed |= ui
+                                .selectable_value(&mut saved.anti_aliasing, a, a.label())
+                                .changed();
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "FXAA et SMAA lissent l'image finie (peu coûteux, un peu de flou) ; \
+                         le MSAA lisse les bords des faces, d'autant plus cher qu'il a \
+                         d'échantillons (8x ramené à 4x si la carte ne le permet pas)",
+                    );
                 ui.end_row();
 
                 ui.label("Champ de vision");

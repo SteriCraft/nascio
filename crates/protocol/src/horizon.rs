@@ -13,7 +13,7 @@ use nascio_chunk::horizon::{
 use crate::varint::{Reader, put_i};
 
 /// Version of the tile encoding (part of the client's cache paths).
-pub const TILE_FORMAT: u32 = 2;
+pub const TILE_FORMAT: u32 = 3;
 /// Largest compressed or decompressed tile accepted.
 pub const MAX_TILE_BYTES: usize = 64 << 10;
 /// Tiles a client may ask in one message.

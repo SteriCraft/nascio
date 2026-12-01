@@ -91,6 +91,10 @@ struct Curved {
 @group(constants::MATERIAL_BIND_GROUP) @binding(110) var fetch_smp: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(111) var fetch_world_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(112) var fetch_world_smp: sampler;
+// Colour texture of a horizon level (ultra quality, `horizon::color_texture`), at UV_1 where
+// the material channel `y` is -2 (`horizon::HORIZON_TEXTURE`); a white texel elsewhere.
+@group(constants::MATERIAL_BIND_GROUP) @binding(113) var horizon_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(114) var horizon_smp: sampler;
 
 const WORLD: f32 = 100000.0;
 const LIGHT_FADE: f32 = 0.17453292; // 10°
@@ -653,6 +657,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let layer = i32(max(material.y, 0.0) + 0.5);
     let texel = textureSample(block_tex, block_smp, tex_uv, layer);
     albedo *= select(vec3<f32>(1.0), texel.rgb, material.y >= 0.0);
+    // Horizon levels of the ultra quality: the colour of their texture (the vertex colour
+    // keeps the skirts' shade).
+    let horizon_texel = textureSample(horizon_tex, horizon_smp, tex_uv);
+    albedo *= select(vec3<f32>(1.0), horizon_texel.rgb, material.y < -1.5);
     // Near foliage is cut out by its texture's alpha (alpha-mask material; the prepass does
     // the same for the shadows). Other faces, far foliage included, stay opaque.
     if is_cut && material.y >= 0.0 && texel.a < FOLIAGE_CUTOFF {

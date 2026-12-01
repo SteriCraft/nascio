@@ -1,19 +1,23 @@
 //! Horizon: nested height-mesh levels beyond the chunks (spec §7).
 //!
-//! Level `L` is a grid of `cells × cells` quads of `base_spacing · 2^(first_level + L)` metres,
-//! the first level chosen so that level 0 covers the view distance ([`HorizonConfig::for_view`]:
-//! cells of 16 m up to 2 048 m of view, of 32 m beyond), the last one always of 256 m. All
-//! levels share
-//! one centre, snapped to twice the coarsest spacing, so each level's hole is exactly the square
-//! covered by the level inside it, and all levels are rebuilt and swapped together. Level 0 also
-//! has a hole for every chunk column that is meshed and within the view distance; the streamer
-//! shows a column only once the displayed level 0 has a hole for it, and keeps it until the
-//! horizon covers it again. Skirts hide the cracks between levels and along the chunk boundary.
+//! Level `L` is a grid of `cells × cells` quads of `16 · 2^(first_level + L) / 2^q` metres, `q`
+//! the geometry of the quality ([`HorizonQuality`]: 0 low, 1 high and ultra) and
+//! `cells = 292 · 2^q`: each level covers the same square whatever the quality, in cells 2^q
+//! times finer. The ultra quality has the high one's geometry, coloured by a texture per level
+//! twice finer than its vertices, with mipmaps (no shimmer far away). The first level is
+//! chosen so that level 0 covers the view distance ([`HorizonConfig::for_view`]: cells of
+//! 16 m / 2^q up to 2 048 m of view, of 32 m / 2^q beyond), the last one always of 256 m / 2^q
+//! (about 37 km of reach). All levels share one centre, snapped to 512 m whatever the quality,
+//! so each level's hole is exactly the square covered by the level inside it, and all levels
+//! are rebuilt and swapped together. Level 0 also has a hole for every chunk column that is
+//! meshed and within the view distance; the streamer shows a column only once the displayed
+//! level 0 has a hole for it, and keeps it until the horizon covers it again. Skirts hide the
+//! cracks between levels and along the chunk boundary.
 //!
-//! The vertices come from horizon tiles ([`crate::tiles`]): level `L` lies on the fixed lattice
-//! of spacing `16 · 2^L` m (the shared centre is a multiple of every spacing, never wrapped), so
-//! a tile serves every centre that covers it. Under water (sea or lake) the mesh is flattened to
-//! the water surface and coloured by depth (opaque distant water).
+//! The vertices come from horizon tiles ([`crate::tiles`]): a level of spacing `s` lies on the
+//! fixed lattice of tile level `log2(s / 4)` (the shared centre is a multiple of every spacing,
+//! never wrapped), so a tile serves every centre that covers it. Under water (sea or lake) the
+//! mesh is flattened to the water surface and coloured by depth (opaque distant water).
 
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -21,7 +25,7 @@ use std::sync::{Arc, Mutex};
 
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::prelude::*;
-use nascio_chunk::horizon::{BASE_SPACING_M, HorizonVertex, Surface, TileKey, water_color};
+use nascio_chunk::horizon::{HorizonVertex, Surface, TileKey, water_color};
 use nascio_core::consts::{CHUNK_SIZE, CHUNKS_PER_AXIS, WORLD_SIZE_F64};
 use nascio_core::torus::wrap_f64;
 use nascio_voxel::mesh::{MATERIAL_GROUND, MATERIAL_WATER, MeshData, NO_TEXTURE};
@@ -30,14 +34,73 @@ use crate::curvature::{CurvedMaterial, visible_range};
 use crate::fly::{Anchor, FlyCam, FlySettings, Streamer, Workers, to_bevy_mesh};
 use crate::tiles::TileStore;
 
+/// Resolution of the horizon ("Qualité de l'horizon"): cells 2^q times finer than the low
+/// quality's, on every level, for the same reach; the ultra quality adds a colour texture
+/// twice finer than its cells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HorizonQuality {
+    /// Cells of 16 m to 256 m ("Basse").
+    #[default]
+    Low,
+    /// Twice finer: 8 m to 128 m ("Haute").
+    High,
+    /// The high quality's cells, coloured by a texture of 4 m to 64 m ("Élevée").
+    Ultra,
+}
+
+impl HorizonQuality {
+    pub const ALL: [Self; 3] = [Self::Low, Self::High, Self::Ultra];
+
+    /// `q`: cells `2^q` times finer than the low quality's.
+    pub fn shift(self) -> usize {
+        match self {
+            Self::Low => 0,
+            Self::High | Self::Ultra => 1,
+        }
+    }
+
+    /// Whether the levels are coloured by a texture twice finer than their cells (from the
+    /// tiles one level finer) instead of their vertices.
+    pub fn color_texture(self) -> bool {
+        self == Self::Ultra
+    }
+
+    /// Name in the settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Basse",
+            Self::High => "Haute",
+            Self::Ultra => "Élevée",
+        }
+    }
+}
+
+impl std::str::FromStr for HorizonQuality {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "low" => Ok(Self::Low),
+            "high" => Ok(Self::High),
+            "ultra" => Ok(Self::Ultra),
+            _ => Err(format!("horizon quality {s:?}: low, high or ultra")),
+        }
+    }
+}
+
+/// Quads per side of each level at the low quality (even).
+const LOW_CELLS: usize = 292;
+/// Spacing of the low quality's finest level, m.
+const LOW_SPACING_M: f64 = 16.0;
+
 /// Horizon layout.
 #[derive(Clone, Debug)]
 pub struct HorizonConfig {
-    /// Vertex spacing of level 0, m (a divisor of the chunk size).
-    pub base_spacing_m: f64,
-    /// Quads per side of each level (even).
+    pub quality: HorizonQuality,
+    /// Quads per side of each level (even): `LOW_CELLS · 2^q`.
     pub cells: usize,
-    /// Tile level of level 0 (its spacing is `base_spacing_m · 2^first_level`).
+    /// Level 0 has cells of `16 · 2^first_level / 2^q` m.
     pub first_level: usize,
     pub levels: usize,
     /// Minimum delay between two rebuilds of level 0's hole, s.
@@ -46,34 +109,38 @@ pub struct HorizonConfig {
 
 impl Default for HorizonConfig {
     fn default() -> Self {
+        Self::with_quality(HorizonQuality::Low)
+    }
+}
+
+/// Coarsest horizon level, counted from cells of 16 m / 2^q (cells of 256 m / 2^q: about
+/// 37 km of reach).
+const TOP_LEVEL: usize = 4;
+
+impl HorizonConfig {
+    /// Every level from the finest, at `quality`.
+    pub fn with_quality(quality: HorizonQuality) -> Self {
         Self {
-            base_spacing_m: 16.0,
-            cells: 292,
+            quality,
+            cells: LOW_CELLS << quality.shift(),
             first_level: 0,
             levels: TOP_LEVEL + 1,
             mask_interval_s: 0.1,
         }
     }
-}
 
-/// Tile level of the coarsest horizon level (cells of 256 m: about 37 km of reach).
-const TOP_LEVEL: usize = 4;
-
-impl HorizonConfig {
     /// The layout for a view distance: the finest first level whose level 0 covers it.
-    pub fn for_view(view_m: f32) -> Self {
+    pub fn for_view(view_m: f32, quality: HorizonQuality) -> Self {
+        let base = Self::with_quality(quality);
+        let at = |first: usize| Self {
+            first_level: first,
+            levels: TOP_LEVEL + 1 - first,
+            ..base.clone()
+        };
         (0..=TOP_LEVEL)
-            .map(|first| Self {
-                first_level: first,
-                levels: TOP_LEVEL + 1 - first,
-                ..Self::default()
-            })
+            .map(at)
             .find(|c| c.reach() >= f64::from(view_m))
-            .unwrap_or_else(|| Self {
-                first_level: TOP_LEVEL,
-                levels: 1,
-                ..Self::default()
-            })
+            .unwrap_or_else(|| at(TOP_LEVEL))
     }
 
     /// Farthest chunk column level 0 leaves room for, whatever the camera's place between
@@ -82,13 +149,22 @@ impl HorizonConfig {
         self.half_extent(0) - self.snap() / 2.0 - f64::from(CHUNK_SIZE)
     }
 
-    /// Tile level of horizon level `level`.
+    /// Tile level of horizon level `level` (tile level 0: cells of
+    /// [`nascio_chunk::horizon::BASE_SPACING_M`]).
     fn tile_level(&self, level: usize) -> u8 {
-        (self.first_level + level) as u8
+        (self.first_level + level + 2 - self.quality.shift()) as u8
+    }
+
+    /// Tile level of the colour texture of horizon level `level`, if the quality has one.
+    fn color_tile_level(&self, level: usize) -> Option<u8> {
+        self.quality
+            .color_texture()
+            .then(|| self.tile_level(level) - 1)
     }
 
     pub fn spacing(&self, level: usize) -> f64 {
-        self.base_spacing_m * f64::from(1u32 << (self.first_level + level))
+        LOW_SPACING_M * f64::from(1u32 << (self.first_level + level))
+            / f64::from(1u32 << self.quality.shift())
     }
 
     pub fn half_extent(&self, level: usize) -> f64 {
@@ -100,9 +176,10 @@ impl HorizonConfig {
         self.half_extent(self.levels - 1)
     }
 
-    /// Grid the shared centre snaps to.
+    /// Grid the shared centre snaps to: 512 m whatever the quality and the view (twice the
+    /// low quality's coarsest spacing), so that the horizon is rebuilt as often.
     fn snap(&self) -> f64 {
-        2.0 * self.spacing(self.levels - 1)
+        2.0 * LOW_SPACING_M * f64::from(1u32 << TOP_LEVEL)
     }
 
     /// Chunk columns along one side of level 0.
@@ -131,6 +208,9 @@ struct Heights {
     v: Vec<HorizonVertex>,
     /// Highest vertex, m.
     max: f32,
+    /// Ultra quality: the vertices of the lattice twice finer, without margin
+    /// (`(2 · cells + 1)²`, row-major in z), for the colour texture.
+    fine: Option<Vec<HorizonVertex>>,
 }
 
 impl Heights {
@@ -175,6 +255,8 @@ struct LevelResult {
     level: usize,
     center: (i32, i32),
     mesh: MeshData,
+    /// Colour texture of the level (ultra quality, full builds only).
+    texture: Option<Image>,
     heights: Arc<Heights>,
     hole: Arc<BTreeSet<(i32, i32)>>,
 }
@@ -300,11 +382,16 @@ impl Horizon {
         let tx = self.tx.clone();
         workers.pool.spawn(move || {
             let mesh = build_level(&cfg, colors, level, center, &heights, &hole);
+            let texture = match (&kind, &heights.fine) {
+                (Kind::Full(_), Some(fine)) => Some(color_texture(colors, fine, 2 * cfg.cells + 1)),
+                _ => None,
+            };
             let _ = tx.send(LevelResult {
                 kind,
                 level,
                 center,
                 mesh,
+                texture,
                 heights,
                 hole,
             });
@@ -332,18 +419,24 @@ fn level_origin(cfg: &HorizonConfig, level: usize, center: (i32, i32)) -> (i64, 
 fn tiles_for(cfg: &HorizonConfig, center: (i32, i32)) -> BTreeSet<TileKey> {
     let n = cfg.cells as i64;
     let mut set = BTreeSet::new();
-    for level in 0..cfg.levels {
-        let (oi, oj) = level_origin(cfg, level, center);
-        let (a, _) = TileKey::containing(cfg.tile_level(level), oi - 1, oj - 1);
-        let (b, _) = TileKey::containing(cfg.tile_level(level), oi + n + 1, oj + n + 1);
+    let mut cover = |level: u8, lo: (i64, i64), hi: (i64, i64)| {
+        let (a, _) = TileKey::containing(level, lo.0, lo.1);
+        let (b, _) = TileKey::containing(level, hi.0, hi.1);
         for j in a.j..=b.j {
             for i in a.i..=b.i {
-                set.insert(TileKey {
-                    level: cfg.tile_level(level),
-                    i,
-                    j,
-                });
+                set.insert(TileKey { level, i, j });
             }
+        }
+    };
+    for level in 0..cfg.levels {
+        let (oi, oj) = level_origin(cfg, level, center);
+        cover(
+            cfg.tile_level(level),
+            (oi - 1, oj - 1),
+            (oi + n + 1, oj + n + 1),
+        );
+        if let Some(fine) = cfg.color_tile_level(level) {
+            cover(fine, (2 * oi, 2 * oj), (2 * (oi + n), 2 * (oj + n)));
         }
     }
     set
@@ -370,10 +463,116 @@ fn level_heights(
         .iter()
         .map(HorizonVertex::top)
         .fold(f32::NEG_INFINITY, f32::max);
-    Some(Heights { side, v, max })
+    let fine = match cfg.color_tile_level(level) {
+        Some(fine_level) => {
+            let m = 2 * n;
+            let mut f = Vec::with_capacity(((m + 1) * (m + 1)) as usize);
+            for j in 0..=m {
+                for i in 0..=m {
+                    let (key, k) = TileKey::containing(fine_level, 2 * oi + i, 2 * oj + j);
+                    f.push(*tiles.get(&key)?.vertices.get(k)?);
+                }
+            }
+            Some(f)
+        }
+        None => None,
+    };
+    Some(Heights { side, v, max, fine })
 }
 
-/// Mesh of one level, vertices relative to the shared centre.
+/// Material channel `y` of the ultra quality's vertices: their colour comes from the level's
+/// texture, sampled at UV_1 (`curvature.wesl`).
+pub const HORIZON_TEXTURE: f32 = -2.0;
+
+/// Linear colour and material kind drawn at a horizon vertex.
+fn vertex_color(colors: WaterColors, vx: &HorizonVertex) -> ([f32; 3], f32) {
+    let linear = |c: [u8; 3]| c.map(|c| nascio_chunk::block::srgb_to_linear(f32::from(c) / 255.0));
+    match vx.surface {
+        Surface::Ice => (colors.ice, MATERIAL_GROUND),
+        // Opaque water: its colour lays the water over the bottom's by depth.
+        Surface::Water => (
+            water_color(
+                colors.water,
+                linear(vx.color),
+                f64::from(vx.water - vx.height),
+            ),
+            MATERIAL_WATER,
+        ),
+        Surface::Ground => (linear(vx.color), MATERIAL_GROUND),
+    }
+}
+
+/// Colour texture of a level (ultra quality): one texel per vertex of the lattice twice finer
+/// (`side²`, texel centres on the vertices), sRGB, with every mip level averaged in linear
+/// space, sampled with linear and anisotropic filtering: far away a pixel reads the mean
+/// colour of the cells it covers instead of one of them.
+fn color_texture(colors: WaterColors, fine: &[HorizonVertex], side: usize) -> Image {
+    // Linear to sRGB bytes by a table of 4 096 steps (rendering only: no exact maths needed;
+    // the exact `powf` of every texel cost a quarter of a second per level).
+    static SRGB: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let table = SRGB.get_or_init(|| {
+        (0..4096)
+            .map(|k| nascio_chunk::horizon::linear_to_srgb8(k as f32 / 4095.0))
+            .collect()
+    });
+    let srgb = |c: f32| table[(c.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+    let mut level: Vec<[f32; 3]> = fine.iter().map(|v| vertex_color(colors, v).0).collect();
+    let (mut w, mut h) = (side, side);
+    let mut data = Vec::new();
+    let mut mips = 0;
+    loop {
+        for c in &level {
+            let [r, g, b] = c.map(srgb);
+            data.extend_from_slice(&[r, g, b, 255]);
+        }
+        mips += 1;
+        if w == 1 && h == 1 {
+            break;
+        }
+        // Next level: (w / 2) × (h / 2), each texel the mean of the 2 × 2 (the last row or
+        // column of an odd size folded in by clamping).
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let mut next = Vec::with_capacity(nw * nh);
+        for y in 0..nh {
+            for x in 0..nw {
+                let mut sum = [0.0f32; 3];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let c = level[(2 * x + dx).min(w - 1) + w * (2 * y + dy).min(h - 1)];
+                    for k in 0..3 {
+                        sum[k] += c[k];
+                    }
+                }
+                next.push(sum.map(|v| v / 4.0));
+            }
+        }
+        (level, w, h) = (next, nw, nh);
+    }
+    let mut image = Image::new_uninit(
+        bevy::render::render_resource::Extent3d {
+            width: side as u32,
+            height: side as u32,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = mips;
+    image.data = Some(data);
+    image.sampler = bevy::image::ImageSampler::Descriptor(bevy::image::ImageSamplerDescriptor {
+        address_mode_u: bevy::image::ImageAddressMode::ClampToEdge,
+        address_mode_v: bevy::image::ImageAddressMode::ClampToEdge,
+        mag_filter: bevy::image::ImageFilterMode::Linear,
+        min_filter: bevy::image::ImageFilterMode::Linear,
+        mipmap_filter: bevy::image::ImageFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..Default::default()
+    });
+    image
+}
+
+/// Mesh of one level, vertices relative to the shared centre. Only the vertices of the quads
+/// drawn are emitted: none in the square of the inner level, nor in level 0's chunk hole.
 fn build_level(
     cfg: &HorizonConfig,
     colors: WaterColors,
@@ -383,78 +582,93 @@ fn build_level(
     hole: &BTreeSet<(i32, i32)>,
 ) -> MeshData {
     let n = cfg.cells as i64;
+    let nu = cfg.cells;
     let s = cfg.spacing(level);
     let half = cfg.half_extent(level);
     let inner = half / 2.0;
-    let emitted = |i: i64, j: i64| -> bool {
-        if i < 0 || j < 0 || i >= n || j >= n {
-            return false;
+    // Quads drawn, row-major in z. Level 0's quads lie each in one chunk column (the centre
+    // and the level's corner are multiples of the chunk size, a multiple of the spacing): the
+    // hole is looked up once per column.
+    let mut drawn = vec![true; nu * nu];
+    if level == 0 {
+        let per = (f64::from(CHUNK_SIZE) / s).round() as usize;
+        let cols = nu.div_ceil(per);
+        let first = |c: i32| f64::from(c) - half;
+        let key = |k: usize, c: i32| {
+            let m = wrap_f64(first(c) + (k as f64 + 0.5) * f64::from(CHUNK_SIZE));
+            (m / f64::from(CHUNK_SIZE)) as i32 % CHUNKS_PER_AXIS
+        };
+        let holed: Vec<bool> = (0..cols * cols)
+            .map(|k| hole.contains(&(key(k % cols, center.0), key(k / cols, center.1))))
+            .collect();
+        for j in 0..nu {
+            for i in 0..nu {
+                drawn[i + nu * j] = !holed[i / per + cols * (j / per)];
+            }
         }
-        let (rx, rz) = (-half + i as f64 * s, -half + j as f64 * s);
-        if level > 0 && rx >= -inner && rx + s <= inner && rz >= -inner && rz + s <= inner {
-            return false;
-        }
-        if level == 0 {
-            let cx = wrap_f64(f64::from(center.0) + rx + 0.5 * s);
-            let cz = wrap_f64(f64::from(center.1) + rz + 0.5 * s);
-            let key = (
-                (cx / f64::from(CHUNK_SIZE)) as i32 % CHUNKS_PER_AXIS,
-                (cz / f64::from(CHUNK_SIZE)) as i32 % CHUNKS_PER_AXIS,
-            );
-            return !hole.contains(&key);
-        }
-        true
-    };
-
-    let water = colors.water;
-    let mut m = MeshData::default();
-    let side = (n + 1) as usize;
-    let mut normals = Vec::with_capacity(side * side);
-    for j in 0..=n {
-        for i in 0..=n {
-            let vx = h.vertex(i, j);
-            let dx = f64::from(h.surf(i + 1, j) - h.surf(i - 1, j)) / (2.0 * s);
-            let dz = f64::from(h.surf(i, j + 1) - h.surf(i, j - 1)) / (2.0 * s);
-            let len = (dx * dx + 1.0 + dz * dz).sqrt();
-            let normal = [(-dx / len) as f32, (1.0 / len) as f32, (-dz / len) as f32];
-            let mut material = [MATERIAL_GROUND, NO_TEXTURE];
-            let color = match vx.surface {
-                Surface::Ice => [colors.ice[0], colors.ice[1], colors.ice[2], 1.0],
-                Surface::Water => {
-                    // Opaque water: its colour lays the water over the bottom's by depth.
-                    let bed = vx
-                        .color
-                        .map(|c| nascio_chunk::block::srgb_to_linear(f32::from(c) / 255.0));
-                    let c = water_color(water, bed, f64::from(vx.water - vx.height));
-                    material = [MATERIAL_WATER, NO_TEXTURE];
-                    [c[0], c[1], c[2], 1.0]
+    } else {
+        for j in 0..nu {
+            for i in 0..nu {
+                let (rx, rz) = (-half + i as f64 * s, -half + j as f64 * s);
+                if rx >= -inner && rx + s <= inner && rz >= -inner && rz + s <= inner {
+                    drawn[i + nu * j] = false;
                 }
-                Surface::Ground => {
-                    let c = vx
-                        .color
-                        .map(|c| nascio_chunk::block::srgb_to_linear(f32::from(c) / 255.0));
-                    [c[0], c[1], c[2], 1.0]
-                }
-            };
-            m.positions.push([
-                (-half + i as f64 * s) as f32,
-                h.surf(i, j),
-                (-half + j as f64 * s) as f32,
-            ]);
-            m.normals.push(normal);
-            normals.push(normal);
-            m.colors.push(color);
-            m.material.push(material);
+            }
         }
     }
-    let v = |i: i64, j: i64| (i + j * (n + 1)) as u32;
+    let emitted = |i: i64, j: i64| -> bool {
+        i >= 0 && j >= 0 && i < n && j < n && drawn[i as usize + nu * j as usize]
+    };
+
+    let textured = h.fine.is_some();
+    // Texture coordinate of lattice index `i` (the texel of the fine vertex `2i`).
+    let tex = |i: i64| ((2 * i) as f32 + 0.5) / (2 * nu + 1) as f32;
+    let mut m = MeshData::default();
+    // Index of each lattice vertex in the mesh, once a drawn quad uses it.
+    let side = nu + 1;
+    let mut index = vec![u32::MAX; side * side];
+    let mut vertex = |m: &mut MeshData, i: i64, j: i64| -> u32 {
+        let slot = &mut index[i as usize + side * j as usize];
+        if *slot != u32::MAX {
+            return *slot;
+        }
+        *slot = m.positions.len() as u32;
+        let vx = h.vertex(i, j);
+        let dx = f64::from(h.surf(i + 1, j) - h.surf(i - 1, j)) / (2.0 * s);
+        let dz = f64::from(h.surf(i, j + 1) - h.surf(i, j - 1)) / (2.0 * s);
+        let len = (dx * dx + 1.0 + dz * dz).sqrt();
+        let normal = [(-dx / len) as f32, (1.0 / len) as f32, (-dz / len) as f32];
+        let (c, kind) = vertex_color(colors, vx);
+        let (color, material) = if textured {
+            ([1.0; 4], [kind, HORIZON_TEXTURE])
+        } else {
+            ([c[0], c[1], c[2], 1.0], [kind, NO_TEXTURE])
+        };
+        if textured {
+            m.uv.push([tex(i), tex(j)]);
+        }
+        m.positions.push([
+            (-half + i as f64 * s) as f32,
+            h.surf(i, j),
+            (-half + j as f64 * s) as f32,
+        ]);
+        m.normals.push(normal);
+        m.colors.push(color);
+        m.material.push(material);
+        *slot
+    };
     let skirt = (4.0 * s + 20.0) as f32;
     for j in 0..n {
         for i in 0..n {
             if !emitted(i, j) {
                 continue;
             }
-            let (a, b, c, d) = (v(i, j), v(i + 1, j), v(i, j + 1), v(i + 1, j + 1));
+            let (a, b, c, d) = (
+                vertex(&mut m, i, j),
+                vertex(&mut m, i + 1, j),
+                vertex(&mut m, i, j + 1),
+                vertex(&mut m, i + 1, j + 1),
+            );
             m.indices.extend_from_slice(&[a, c, b, b, c, d]);
             // Skirts along edges with no neighbour quad.
             for (ni, nj, e0, e1) in [
@@ -474,9 +688,14 @@ fn build_level(
                     let p = m.positions[e as usize];
                     let col = m.colors[e as usize];
                     let material = m.material[e as usize];
+                    let normal = m.normals[e as usize];
+                    if textured {
+                        let uv = m.uv[e as usize];
+                        m.uv.push(uv);
+                    }
                     m.positions.push([p[0], p[1] - skirt, p[2]]);
                     m.material.push(material);
-                    m.normals.push(normals[e as usize]);
+                    m.normals.push(normal);
                     m.colors
                         .push([col[0] * 0.7, col[1] * 0.7, col[2] * 0.7, col[3]]);
                 }
@@ -507,6 +726,8 @@ pub fn update_horizon(
     material: Res<HorizonMaterial>,
     time: Res<Time<Real>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<CurvedMaterial>>,
     mut vis: Query<&mut Visibility>,
 ) {
     // Network mode: no tiles before the connection.
@@ -514,8 +735,8 @@ pub fn update_horizon(
     let h = &mut *horizon;
     let now = time.elapsed_secs_f64();
     // The layout follows the view distance (level 0 covers it).
-    let wanted = HorizonConfig::for_view(settings.view_distance_m);
-    if wanted.first_level != h.cfg.first_level {
+    let wanted = HorizonConfig::for_view(settings.view_distance_m, settings.horizon_quality);
+    if (wanted.first_level, wanted.quality) != (h.cfg.first_level, h.cfg.quality) {
         h.reconfigure(wanted, &mut commands);
     }
 
@@ -559,15 +780,26 @@ pub fn update_horizon(
             anchor,
             Transform::from_translation(origin.translation(anchor.x, 0, anchor.z)),
         );
+        // Ultra quality: a material of the level's own, with its new colour texture (swapped
+        // with the mesh; the old ones go with their last handle).
+        let textured = r.texture.and_then(|image| {
+            let mut m = materials.get(&material.0)?.clone();
+            m.extension.horizon = Some(images.add(image));
+            Some(MeshMaterial3d(materials.add(m)))
+        });
         match h.entities[r.level] {
             Some(e) => {
-                commands.entity(e).insert(bundle);
+                let mut entity = commands.entity(e);
+                entity.insert(bundle);
+                if let Some(m) = textured {
+                    entity.insert(m);
+                }
             }
             None => {
                 let e = commands
                     .spawn((
                         bundle,
-                        MeshMaterial3d(material.0.clone()),
+                        textured.unwrap_or_else(|| MeshMaterial3d(material.0.clone())),
                         Visibility::Inherited,
                         // Lowered by the display curvature: the flat bounds are wrong, and the
                         // levels surround the camera anyway.
@@ -692,7 +924,7 @@ pub fn update_horizon(
 /// The level-0 hole must contain every chunk the view distance can show; the levels must lie
 /// on the tiles' lattice.
 pub fn check_layout(cfg: &HorizonConfig) {
-    let reach = HorizonConfig::for_view(crate::fly::VIEW_MAX).reach();
+    let reach = HorizonConfig::for_view(crate::fly::VIEW_MAX, cfg.quality).reach();
     assert!(
         reach >= f64::from(crate::fly::VIEW_MAX),
         "horizon level 0 ({reach} m) must cover the maximum view distance"
@@ -701,12 +933,17 @@ pub fn check_layout(cfg: &HorizonConfig) {
         2.0 * cfg.extent() < WORLD_SIZE_F64,
         "horizon wraps around the torus"
     );
-    assert_eq!(
-        cfg.base_spacing_m, BASE_SPACING_M,
-        "horizon tiles start at 16 m"
-    );
     for level in 0..cfg.levels {
         let s = cfg.spacing(level);
+        assert_eq!(
+            s,
+            nascio_chunk::horizon::spacing(cfg.tile_level(level)),
+            "level {level} and its tiles"
+        );
+        assert!(
+            u32::from(cfg.tile_level(level)) < u32::from(nascio_chunk::horizon::MAX_LEVELS),
+            "level {level}: no such tile level"
+        );
         assert!(
             cfg.snap() % s == 0.0 && cfg.half_extent(level) % s == 0.0,
             "level {level} is off the tiles' lattice"
@@ -718,21 +955,121 @@ pub fn check_layout(cfg: &HorizonConfig) {
 mod tests {
     use super::*;
 
-    /// Level 0 covers the view distance: cells of 16 m up to 2 048 m, of 32 m up to 4 096 m;
-    /// the coarsest level stays of 256 m, and every layout is valid.
+    /// Level 0 covers the view distance: cells of 16 m / 2^q up to 2 048 m, of 32 m / 2^q up
+    /// to 4 096 m; the coarsest level stays of 256 m / 2^q, each level covers the same square
+    /// whatever the quality, and every layout is valid.
     #[test]
-    fn the_layout_follows_the_view_distance() {
-        for (view, first, levels) in [
-            (128.0, 0, 5),
-            (2_048.0, 0, 5),
-            (2_049.0, 1, 4),
-            (4_096.0, 1, 4),
-        ] {
-            let c = HorizonConfig::for_view(view);
-            assert_eq!((c.first_level, c.levels), (first, levels), "{view} m");
-            assert!(c.reach() >= f64::from(view), "{view} m: {}", c.reach());
-            assert_eq!(c.spacing(c.levels - 1), 256.0);
-            check_layout(&c);
+    fn the_layout_follows_the_view_distance_and_the_quality() {
+        for quality in HorizonQuality::ALL {
+            let k = f64::from(1u32 << quality.shift());
+            for (view, first, levels) in [
+                (128.0, 0, 5),
+                (2_048.0, 0, 5),
+                (2_049.0, 1, 4),
+                (4_096.0, 1, 4),
+            ] {
+                let c = HorizonConfig::for_view(view, quality);
+                let low = HorizonConfig::for_view(view, HorizonQuality::Low);
+                assert_eq!((c.first_level, c.levels), (first, levels), "{view} m");
+                assert!(c.reach() >= f64::from(view), "{view} m: {}", c.reach());
+                assert_eq!(c.spacing(c.levels - 1), 256.0 / k);
+                assert_eq!(
+                    c.color_tile_level(0).map(nascio_chunk::horizon::spacing),
+                    quality.color_texture().then(|| c.spacing(0) / 2.0)
+                );
+                assert_eq!(c.spacing(0), low.spacing(0) / k);
+                for level in 0..c.levels {
+                    assert_eq!(c.half_extent(level), low.half_extent(level));
+                }
+                check_layout(&c);
+            }
+        }
+    }
+
+    #[test]
+    fn qualities_read_from_the_settings_file() {
+        #[derive(serde::Deserialize)]
+        struct S {
+            q: HorizonQuality,
+        }
+        let s: S = toml::from_str("q = \"ultra\"").unwrap();
+        assert_eq!(s.q, HorizonQuality::Ultra);
+        assert_eq!("high".parse::<HorizonQuality>(), Ok(HorizonQuality::High));
+    }
+
+    /// Time and size of every level's mesh at each quality, on a synthetic relief with the
+    /// level-0 hole of a 2 048 m view (`cargo test -p nascio-viewer --release -- --ignored
+    /// --nocapture mesh_cost`).
+    #[test]
+    #[ignore]
+    fn mesh_cost() {
+        let colors = WaterColors {
+            water: [0.1, 0.2, 0.4],
+            ice: [0.9, 0.9, 0.9],
+        };
+        for quality in HorizonQuality::ALL {
+            let cfg = HorizonConfig::for_view(2_048.0, quality);
+            let center = (51_200, 51_200);
+            let r = 2_048 / CHUNK_SIZE;
+            let c = (center.0 / CHUNK_SIZE, center.1 / CHUNK_SIZE);
+            let hole: BTreeSet<(i32, i32)> = (-r..=r)
+                .flat_map(|dz| (-r..=r).map(move |dx| (dx, dz)))
+                .filter(|(dx, dz)| dx * dx + dz * dz <= r * r)
+                .map(|(dx, dz)| (c.0 + dx, c.1 + dz))
+                .collect();
+            let (mut ms, mut tris, mut verts, mut texture_bytes) = (Vec::new(), 0, 0, 0);
+            for level in 0..cfg.levels {
+                let side = cfg.cells + 3;
+                let v = (0..side * side)
+                    .map(|k| {
+                        let (i, j) = ((k % side) as f32, (k / side) as f32);
+                        let h = 300.0 + 80.0 * (i * 0.05).sin() * (j * 0.07).cos();
+                        HorizonVertex {
+                            height: h,
+                            water: 0.0,
+                            surface: Surface::Ground,
+                            color: [90, 120, 60],
+                        }
+                    })
+                    .collect();
+                let fine = quality.color_texture().then(|| {
+                    let fs = 2 * cfg.cells + 1;
+                    (0..fs * fs)
+                        .map(|k| HorizonVertex {
+                            height: 300.0,
+                            water: 0.0,
+                            surface: Surface::Ground,
+                            color: [(k % 251) as u8, 120, 60],
+                        })
+                        .collect()
+                });
+                let h = Heights {
+                    side,
+                    v,
+                    max: 380.0,
+                    fine,
+                };
+                let t = std::time::Instant::now();
+                let m = build_level(&cfg, colors, level, center, &h, &hole);
+                if let Some(fine) = &h.fine {
+                    let img = color_texture(colors, fine, 2 * cfg.cells + 1);
+                    texture_bytes += img.data.as_ref().map_or(0, Vec::len);
+                }
+                ms.push(t.elapsed().as_secs_f64() * 1e3);
+                tris += m.indices.len() / 3;
+                verts += m.positions.len();
+            }
+            let uv = if quality.color_texture() { 8 } else { 0 };
+            let bytes = verts * (12 + 12 + 16 + 8 + uv);
+            println!(
+                "{quality:?}: {} cells, levels {:?} ms, {} k triangles, {} k vertices, about {} MB of vertices, {} MB of textures",
+                cfg.cells,
+                ms.iter().map(|m| m.round() as i64).collect::<Vec<_>>(),
+                tris / 1000,
+                verts / 1000,
+                bytes >> 20,
+                texture_bytes >> 20
+            );
         }
     }
 }

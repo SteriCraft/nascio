@@ -290,6 +290,11 @@ pub struct Curvature {
     #[texture(111)]
     #[sampler(112)]
     pub fetch_world: Handle<Image>,
+    /// Colour texture of a horizon level (ultra quality, `crate::horizon`), sampled at UV_1
+    /// where the material channel `y` is `horizon::HORIZON_TEXTURE`; none elsewhere.
+    #[texture(113)]
+    #[sampler(114)]
+    pub horizon: Option<Handle<Image>>,
 }
 
 impl MaterialExtension for Curvature {
@@ -380,6 +385,7 @@ pub fn material(
             shore,
             fetch_window,
             fetch_world,
+            horizon: None,
         },
     }
 }

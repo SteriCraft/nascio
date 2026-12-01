@@ -89,6 +89,14 @@ struct Args {
     /// Disable the horizon.
     #[arg(long)]
     no_horizon: bool,
+    /// Horizon resolution: low (cells of 16 m), high (8 m) or ultra (4 m) (default: the saved
+    /// setting, else low).
+    #[arg(long)]
+    horizon_quality: Option<horizon::HorizonQuality>,
+    /// Anti-aliasing: off, fxaa, smaa, msaa2, msaa4 or msaa8 (default: the saved setting, else
+    /// msaa4).
+    #[arg(long)]
+    anti_aliasing: Option<settings::AntiAliasing>,
     /// Force the weather cloud cover everywhere, 0 to 1 (captures; default: the climate).
     #[arg(long)]
     clouds: Option<f64>,
@@ -205,6 +213,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         args.no_vsync = true;
         args.no_horizon = false;
         args.view_distance = Some(b.view_distance_m.unwrap_or(fly::VIEW_MAX));
+        if b.horizon_quality.is_some() {
+            args.horizon_quality = b.horizon_quality;
+        }
         args.hour = Some(b.hour.unwrap_or(10.0));
         if b.day.is_some() {
             args.day = b.day;
@@ -293,6 +304,12 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         }
     }
     settings.horizon &= !args.no_horizon;
+    if let Some(q) = args.horizon_quality {
+        settings.horizon_quality = q;
+    }
+    if let Some(a) = args.anti_aliasing {
+        settings.anti_aliasing = a;
+    }
     settings.shadows &= !args.no_shadows;
     settings.vsync &= !args.no_vsync;
     settings.fullscreen |= args.fullscreen;
@@ -330,9 +347,12 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         None => None,
     };
 
-    let horizon_cfg = horizon::HorizonConfig::for_view(settings.view_distance_m);
-    horizon::check_layout(&horizon_cfg);
-    horizon::check_layout(&horizon::HorizonConfig::for_view(fly::VIEW_MAX));
+    let horizon_cfg =
+        horizon::HorizonConfig::for_view(settings.view_distance_m, settings.horizon_quality);
+    for q in horizon::HorizonQuality::ALL {
+        horizon::check_layout(&horizon::HorizonConfig::for_view(fly::VIEW_MAX, q));
+        horizon::check_layout(&horizon::HorizonConfig::for_view(fly::VIEW_MIN, q));
+    }
 
     let mut window = Window {
         title: match &args.connect {
@@ -463,6 +483,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         Update,
         (
             fly::apply_window,
+            fly::apply_anti_aliasing,
             (
                 pause::pause_input,
                 fly::fly_input,
@@ -526,8 +547,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     if let Some(file) = bench_file {
         let opt = |v: Option<f64>| v.map_or_else(|| "real".to_owned(), |v| format!("{v}"));
         let settings = format!(
-            "view {} m, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m, lod {:?} m or {:?} of the view, cells of 8 from {} m, regions from {} m",
+            "view {} m, horizon {:?}, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m, lod {:?} m or {:?} of the view, cells of 8 from {} m, regions from {} m",
             args.view_distance.unwrap_or(fly::VIEW_MAX),
+            args.horizon_quality.unwrap_or_default(),
             opt(args.hour),
             opt(args.day),
             args.clouds
@@ -866,7 +888,7 @@ struct AutoScreenshot {
 /// Frames the scene must stay fully loaded before the capture.
 const SETTLE_FRAMES: u32 = 20;
 /// Capture anyway after this many frames.
-const MAX_SCREENSHOT_FRAMES: u32 = 3_000;
+const MAX_SCREENSHOT_FRAMES: u32 = 30_000;
 
 fn auto_screenshot(
     mut commands: Commands,

@@ -139,5 +139,20 @@ Monde 42 à l'échelle 1 : avant dans `out/erosion-baseline-42/`, après dans `o
 - [x] `elevation.png`, `sediment_thickness.png` et `river_order.png` avant et après : mêmes côtes, mêmes rivières, plateaux continentaux de même allure.
 - [ ] Un monde neuf (`generator_version` 26) au serveur : les deltas d'un monde 25 se chargent avec un avertissement, rien d'anormal sur le plateau près d'un delta.
 
+## Qualité de l'horizon (2026-12-01)
+Monde 42 à l'échelle 1 (`out/world-42`). Captures dans `out/horizon-q/` : `near-<qualité>.png` (versant à 2 200 m, `--fly --pos 58500,27500 --yaw 300 --pitch -10 --hour 10 --day 172 --clouds 0 --view-distance 512 --horizon-quality low|high|ultra`), `<qualité>.png` (plaine, chaîne à 15–20 km : `--pos 70600,31400 --yaw 285 --pitch -4`) ; l'Élevée à texture dans `near-ultra2.png` et `ultra2.png` ; `compare-near2.png` et `compare-mountain2.png` (Basse, Haute, Élevée de haut en bas).
+- [ ] « Paramètres » : liste « Qualité de l'horizon » (Basse, Haute, Élevée) sous « Horizon lointain », grisée sans horizon ; le changement reconstruit l'horizon (court trou pendant le calcul), et le choix est gardé à la relance.
+- [ ] Près de la vue (1 à 5 km), Haute puis Élevée prolongent les strates de roche des chunks au lieu des taches de la Basse ; l'Élevée les montre les plus nettes.
+- [ ] Loin (15 à 20 km), l'Élevée montre strates et névés à l'échelle du pixel (texels de 32 m) : à juger en mouvement, scintillement ou non.
+- [ ] Élevée et Haute : même nombre de triangles (2,7 M au F3) ; aucune différence de relief, seulement de couleurs.
+- [ ] Chargement en vol local sur le versant : une dizaine de secondes en Élevée (1 min 40 avant la correction de `far_ground`).
+- [ ] Connecté au serveur, en Élevée et dans un lieu jamais vu : temps d'arrivée de l'horizon (environ 7 500 tuiles, 9 Mo) ; les chunks proches s'affichent sans l'attendre.
+
+## Anticrénelage (2026-12-01)
+Même versant : `--anti-aliasing off|fxaa|smaa|msaa2|msaa4|msaa8` ; captures `out/horizon-q/aa-<mode>.png` (MSAA 4x : `near-low.png`), détail dans `compare-aa.png`.
+- [ ] « Paramètres » : liste « Anticrénelage » sous « Synchronisation verticale » (Désactivé, FXAA, SMAA, MSAA 2x, 4x, 8x ; MSAA 4x par défaut) ; le changement s'applique tout de suite et est gardé à la relance.
+- [ ] Chaque mode, y compris sous l'eau et avec les aurores : rien de cassé (bords d'eau, ombres, feuillage ajouré).
+- [ ] Coût de chaque mode sur ta carte (F3, GPU), à comparer.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

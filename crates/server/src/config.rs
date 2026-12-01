@@ -97,9 +97,11 @@ pub struct ServerConfig {
     /// (where they will be in `prefetch_ahead_s`), m/s (0: none).
     pub prefetch_speed: f64,
     pub prefetch_ahead_s: f64,
-    /// Compressed horizon tiles kept in memory (about 3 KB each).
+    /// Compressed horizon tiles kept in memory (1 to 2 KB each; a horizon of the highest
+    /// quality is about 9 000 tiles).
     pub cache_tiles: usize,
-    /// Horizon tiles a client may have waiting; more requests are dropped.
+    /// Horizon tiles a client may have waiting; more requests are dropped (a whole horizon
+    /// of the highest quality must fit).
     pub max_queued_tiles: usize,
     /// Threads generating columns (0: all cores but two).
     pub generation_threads: usize,
@@ -213,8 +215,8 @@ impl Default for ServerConfig {
             prefetch_spawn_m: 1_024,
             prefetch_speed: 8.0,
             prefetch_ahead_s: 8.0,
-            cache_tiles: 8_192,
-            max_queued_tiles: 1_024,
+            cache_tiles: 32_768,
+            max_queued_tiles: 16_384,
             generation_threads: 0,
             max_players: 1_000,
             spawn_xz: None,

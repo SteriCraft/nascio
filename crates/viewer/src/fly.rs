@@ -71,10 +71,14 @@ pub struct FlySettings {
     /// Dim night light so the relief stays readable (dev viewer).
     pub night_floor: bool,
     pub horizon: bool,
+    /// Resolution of the horizon ("Qualité de l'horizon").
+    pub horizon_quality: crate::horizon::HorizonQuality,
     /// Display curvature radius `R_vis`, m (`None`: flat). Render only.
     pub curvature_radius_m: Option<f64>,
     /// Faintest star shown (visual magnitude).
     pub star_mag_limit: f64,
+    /// Anti-aliasing of the 3D view ([`apply_anti_aliasing`]).
+    pub anti_aliasing: crate::settings::AntiAliasing,
     /// Vertical sync of the window (`--no-vsync` turns it off at start).
     pub vsync: bool,
     /// Borderless fullscreen.
@@ -136,6 +140,8 @@ impl Default for FlySettings {
             shadows: true,
             night_floor: true,
             horizon: true,
+            horizon_quality: crate::horizon::HorizonQuality::default(),
+            anti_aliasing: crate::settings::AntiAliasing::default(),
             curvature_radius_m: crate::curvature::RenderConfig::default().radius(),
             star_mag_limit: crate::stars::DEFAULT_LIMIT,
             vsync: true,
@@ -2131,6 +2137,74 @@ pub fn apply_window(
         }
         if w.mode != mode {
             w.mode = mode;
+        }
+    }
+}
+
+/// The anti-aliasing components of a camera.
+type AntiAliasingState = (
+    Entity,
+    Option<&'static Msaa>,
+    Has<bevy::anti_alias::fxaa::Fxaa>,
+    Has<bevy::anti_alias::smaa::Smaa>,
+);
+
+/// Applies the anti-aliasing setting to the 3D camera: multisampling, or FXAA or SMAA on a
+/// camera without it. MSAA 8x falls back to 4x where the colour or depth format does not
+/// allow it.
+pub fn apply_anti_aliasing(
+    mut commands: Commands,
+    settings: Res<FlySettings>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapter>>,
+    cams: Query<AntiAliasingState, With<FlyCamera>>,
+    mut warned: Local<bool>,
+) {
+    use crate::settings::AntiAliasing;
+    use bevy::render::render_resource::TextureFormat;
+    let mut samples = settings.anti_aliasing.samples();
+    if samples == 8 {
+        let ok = adapter.as_deref().is_some_and(|a| {
+            // The main image (8-bit or HDR, whichever Bevy picks) and the depth.
+            [
+                TextureFormat::Rgba8UnormSrgb,
+                TextureFormat::Rgba16Float,
+                TextureFormat::Depth32Float,
+            ]
+            .iter()
+            .all(|&f| {
+                a.get_texture_format_features(f)
+                    .flags
+                    .sample_count_supported(8)
+            })
+        });
+        if !ok {
+            if !std::mem::replace(&mut *warned, true) {
+                warn!("MSAA 8x not supported by this graphics card: 4x");
+            }
+            samples = 4;
+        }
+    }
+    let msaa = Msaa::from_samples(samples);
+    let fxaa = settings.anti_aliasing == AntiAliasing::Fxaa;
+    let smaa = settings.anti_aliasing == AntiAliasing::Smaa;
+    for (e, current, has_fxaa, has_smaa) in &cams {
+        let mut c = commands.entity(e);
+        if current != Some(&msaa) {
+            c.insert(msaa);
+        }
+        if fxaa != has_fxaa {
+            if fxaa {
+                c.insert(bevy::anti_alias::fxaa::Fxaa::default());
+            } else {
+                c.remove::<bevy::anti_alias::fxaa::Fxaa>();
+            }
+        }
+        if smaa != has_smaa {
+            if smaa {
+                c.insert(bevy::anti_alias::smaa::Smaa::default());
+            } else {
+                c.remove::<bevy::anti_alias::smaa::Smaa>();
+            }
         }
     }
 }
