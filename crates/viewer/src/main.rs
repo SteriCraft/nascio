@@ -26,6 +26,7 @@ mod menu;
 mod pause;
 mod perf;
 mod player;
+mod precip;
 mod remote;
 mod sea;
 mod settings;
@@ -101,6 +102,12 @@ struct Args {
     /// Force the weather cloud cover everywhere, 0 to 1 (captures; default: the climate).
     #[arg(long)]
     clouds: Option<f64>,
+    /// Force the precipitation everywhere, mm per game day (captures; default: the weather).
+    #[arg(long)]
+    rain: Option<f64>,
+    /// With `--rain`: share falling as snow, 0 to 1 (default 0).
+    #[arg(long)]
+    snow: Option<f64>,
     /// Force the wind over the water, `speed,towards`: m/s, and degrees from north towards
     /// east (default 5 m/s towards 60°; the F3 panel changes it).
     #[arg(long, value_delimiter = ',')]
@@ -284,6 +291,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         fixed_hour: args.hour,
         fixed_day: args.day,
         fixed_clouds: args.clouds.map(|c| c.clamp(0.0, 1.0)),
+        fixed_precip: args
+            .rain
+            .map(|p| (p.max(0.0), args.snow.unwrap_or(0.0).clamp(0.0, 1.0))),
         ..default()
     };
     saved.apply(&mut settings);
@@ -386,6 +396,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         Some([speed, towards]) => {
             wind.speed_m_s = speed.clamp(0.0, sea::WIND_MAX_M_S);
             wind.towards_deg = towards.rem_euclid(360.0);
+            wind.from_weather = false;
         }
         Some(_) => anyhow::bail!("--wind takes speed,towards (m/s, degrees)"),
     }
@@ -412,6 +423,8 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     .add_plugins(underwater::UnderwaterPlugin)
     .insert_resource(render_cfg.underwater)
     .insert_resource(render_cfg.sea)
+    .insert_resource(render_cfg.precipitation)
+    .add_plugins(precip::PrecipPlugin)
     .insert_resource(wind)
     .insert_resource(sea::SeaState::new(&render_cfg.sea, &wind))
     .insert_resource(shore::InitialDebug(shore_debug))
@@ -461,7 +474,10 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     })
     .init_resource::<horizon::HorizonStats>()
     .init_resource::<loading::Loading>()
-    .add_systems(Startup, (setup, sky::setup_sky).chain())
+    .add_systems(
+        Startup,
+        (setup, sky::setup_sky, precip::setup_precip).chain(),
+    )
     .add_systems(
         EguiPrimaryContextPass,
         (
@@ -502,7 +518,11 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 player::field_of_view,
                 remote::draw_players,
                 (weather::update_weather_map, sky::update_sky_state),
-                sky::update_light_and_clear,
+                (
+                    sky::update_light_and_clear,
+                    precip::update_precip,
+                    sea::follow_weather_wind,
+                ),
                 sky::update_sky,
                 sky::update_aurora_camera,
                 sky::update_star_limit,
@@ -796,6 +816,7 @@ fn setup(
         blocks: block_array.clone(),
         shore: shore_handle.clone(),
         weather: weather_map.texture.clone(),
+        wet: weather_map.wet.clone(),
     };
     commands.insert_resource(weather_map);
     let frame = curvature::CurvedFrame::new(&mut buffers);

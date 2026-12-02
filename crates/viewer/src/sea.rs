@@ -16,8 +16,9 @@
 //! - The slopes too short to be drawn (beyond the waves, or waves shorter than a few pixels
 //!   far away) widen the sun's glint: Cox and Munk's slope variance for the wind.
 //!
-//! The wind is forced for now (F3 panel, `--wind`): the climate's wind and the weather come
-//! later.
+//! The wind is the weather's at the camera ([`follow_weather_wind`]): its speed by small
+//! steps, its direction by steps of [`crate::precip::PrecipConfig::sea_wind_step_deg`] (turning
+//! the waves redraws their pattern). It can be forced for checks (F3 panel, `--wind`).
 
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -92,13 +93,15 @@ impl Default for SeaConfig {
     }
 }
 
-/// The wind over the water, forced for now (F3 panel, `--wind`).
+/// The wind over the water: the weather's at the camera, or forced (F3 panel, `--wind`).
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct SeaWind {
     /// Speed 10 m above the water, m/s.
     pub speed_m_s: f64,
     /// Direction the wind blows towards, degrees from north (−z) towards east (+x).
     pub towards_deg: f64,
+    /// Follows the weather ([`follow_weather_wind`]); off, the wind stays as forced.
+    pub from_weather: bool,
 }
 
 impl Default for SeaWind {
@@ -106,7 +109,63 @@ impl Default for SeaWind {
         Self {
             speed_m_s: 5.0,
             towards_deg: 60.0,
+            from_weather: true,
         }
+    }
+}
+
+/// Direction a wind `(u, v)` (towards +x and +z) blows towards, degrees from north (−z)
+/// towards east (+x), in [0, 360).
+pub fn towards_deg(u: f64, v: f64) -> f64 {
+    u.atan2(-v).to_degrees().rem_euclid(360.0)
+}
+
+/// The sea's wind following the weather's `(speed, towards)` by steps: the speed by steps of
+/// `speed_step` m/s, the direction by steps of `dir_step` degrees once it is more than three
+/// quarters of a step away (a wind turning back and forth around a step's middle does not
+/// redraw the waves every time). `None`: no change.
+pub fn stepped_wind(
+    current: &SeaWind,
+    speed: f64,
+    towards: f64,
+    speed_step: f64,
+    dir_step: f64,
+) -> Option<(f64, f64)> {
+    let mut s = current.speed_m_s;
+    let mut d = current.towards_deg;
+    let speed = speed.clamp(0.0, WIND_MAX_M_S);
+    if speed_step > 0.0 && (speed - s).abs() >= speed_step {
+        s = (speed / speed_step).round() * speed_step;
+    }
+    let off = (towards - d + 540.0).rem_euclid(360.0) - 180.0;
+    if dir_step > 0.0 && off.abs() > 0.75 * dir_step {
+        d = ((towards / dir_step).round() * dir_step).rem_euclid(360.0);
+    }
+    (s != current.speed_m_s || d != current.towards_deg).then_some((s, d))
+}
+
+/// The sea follows the weather's wind at the camera, unless forced.
+pub fn follow_weather_wind(
+    cfg: Res<crate::precip::PrecipConfig>,
+    map: Res<crate::weather::WeatherMap>,
+    mut wind: ResMut<SeaWind>,
+) {
+    if !wind.from_weather {
+        return;
+    }
+    let Some(w) = &map.here else {
+        return;
+    };
+    let (u, v) = w.wind;
+    if let Some((s, d)) = stepped_wind(
+        &wind,
+        u.hypot(v),
+        towards_deg(u, v),
+        cfg.sea_wind_speed_step_m_s,
+        cfg.sea_wind_step_deg,
+    ) {
+        wind.speed_m_s = s;
+        wind.towards_deg = d;
     }
 }
 
@@ -378,13 +437,20 @@ pub fn sea_ui(
         return Ok(());
     }
     let ctx = contexts.ctx_mut()?;
-    let (mut speed, mut dir) = (wind.speed_m_s, wind.towards_deg);
-    egui::Window::new("Mer (vent forcé)")
+    let (mut speed, mut dir, mut weather) = (wind.speed_m_s, wind.towards_deg, wind.from_weather);
+    egui::Window::new("Mer")
         .default_pos([10.0, 420.0])
         .resizable(false)
         .show(ctx, |ui| {
-            ui.add(egui::Slider::new(&mut speed, 0.0..=WIND_MAX_M_S).text("vent (m/s)"));
-            ui.add(egui::Slider::new(&mut dir, 0.0..=360.0).text("vers (°, depuis le nord)"));
+            ui.checkbox(&mut weather, "vent de la météo");
+            ui.add_enabled(
+                !weather,
+                egui::Slider::new(&mut speed, 0.0..=WIND_MAX_M_S).text("vent (m/s)"),
+            );
+            ui.add_enabled(
+                !weather,
+                egui::Slider::new(&mut dir, 0.0..=360.0).text("vers (°, depuis le nord)"),
+            );
             ui.monospace(format!(
                 "Beaufort {} · Hs {:4.2} m · écume {:4.2} %",
                 beaufort(speed),
@@ -393,9 +459,10 @@ pub fn sea_ui(
             ));
             crate::shore::shore_ui(ui, &mut shore);
         });
-    if speed != wind.speed_m_s || dir != wind.towards_deg {
+    if speed != wind.speed_m_s || dir != wind.towards_deg || weather != wind.from_weather {
         wind.speed_m_s = speed;
         wind.towards_deg = dir;
+        wind.from_weather = weather;
     }
     capture.0 |= ctx.egui_wants_pointer_input() || ctx.is_pointer_over_egui();
     Ok(())
@@ -419,6 +486,7 @@ mod tests {
             &SeaWind {
                 speed_m_s: u,
                 towards_deg: 60.0,
+                from_weather: false,
             },
         )
     }
@@ -498,6 +566,35 @@ mod tests {
         let src = include_str!("curvature.wesl");
         assert!(src.contains(&format!("const WAVES: u32 = {WAVES}u;")));
         assert!(src.contains(&format!("waves: array<vec4<f32>, {}>,", 2 * WAVES)));
+    }
+
+    #[test]
+    fn wind_direction() {
+        assert!((towards_deg(0.0, -1.0) - 0.0).abs() < 1e-9);
+        assert!((towards_deg(1.0, 0.0) - 90.0).abs() < 1e-9);
+        assert!((towards_deg(0.0, 1.0) - 180.0).abs() < 1e-9);
+        assert!((towards_deg(-1.0, 0.0) - 270.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_sea_follows_the_weather_by_steps() {
+        let w = SeaWind {
+            speed_m_s: 5.0,
+            towards_deg: 60.0,
+            from_weather: true,
+        };
+        // Small changes: nothing.
+        assert_eq!(stepped_wind(&w, 5.3, 68.0, 0.5, 15.0), None);
+        // The speed by steps.
+        assert_eq!(stepped_wind(&w, 6.2, 60.0, 0.5, 15.0), Some((6.0, 60.0)));
+        // The direction once three quarters of a step away, to the nearest step; across north.
+        assert_eq!(stepped_wind(&w, 5.0, 72.0, 0.5, 15.0), Some((5.0, 75.0)));
+        let n = SeaWind {
+            towards_deg: 0.0,
+            ..w
+        };
+        assert_eq!(stepped_wind(&n, 5.0, 352.0, 0.5, 15.0), None);
+        assert_eq!(stepped_wind(&n, 5.0, 347.0, 0.5, 15.0), Some((5.0, 345.0)));
     }
 
     #[test]

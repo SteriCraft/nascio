@@ -17,7 +17,7 @@ import bevy_pbr::render::{
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
 import nascio_viewer::atmosphere::{Air, air_density, air_ground_hit, atmosphere};
 import nascio_viewer::aurora::Sky;
-import nascio_viewer::clouds::clouds_over;
+import nascio_viewer::clouds::{clouds_over, rain_over};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sky: Sky;
 // Moon albedo map, equirectangular, longitude 0 in the middle, east to the right.
@@ -67,7 +67,7 @@ fn finish(col: vec3<f32>) -> vec4<f32> {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let d = normalize(in.world_position.xyz - view.world_position.xyz);
     let e = sky.sun.w;
-    let air = Air(sky.sun.xyz, e, sky.sun_geo.w, sky.cam.z, sky.cam.w, sky.cam.x, sky.cam.y, sky.time.x, sky.time.y, sky.seam);
+    let air = Air(sky.sun.xyz, e, sky.sun_geo.w, sky.cam.z, sky.cam.w, sky.cam.x, sky.cam.y, sky.time.x, sky.time.y, sky.seam, sky.rain);
     let day_k = smoothstep(-2.0 * DEG, 15.0 * DEG, e);
     var col = atmosphere(air, d, ground_tex, ground_smp, weather_tex, weather_smp);
     let x_ground = air_ground_hit(air, d.y / max(length(d.xz), 1e-5));
@@ -75,13 +75,15 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // Angular size of a pixel, for the filtering of the clouds' detail.
     let pix = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
     let clouds = clouds_over(air, d, limit, pix, col, weather_tex, weather_smp, sky.clouds.xy);
-    col = clouds.rgb;
-    // The planet hides the sun, the Moon and the aurorae below the limb; the clouds, what
-    // they cover.
+    // The rain in front of both.
+    let rain = rain_over(air, d, limit, clouds.rgb, weather_tex, weather_smp);
+    col = rain.rgb;
+    // The planet hides the sun, the Moon and the aurorae below the limb; the clouds and the
+    // rain, what they cover.
     if x_ground >= 0.0 {
         return finish(col);
     }
-    let clear = clouds.a;
+    let clear = clouds.a * rain.a;
 
     // Sun disc and halo.
     let cs = dot(d, sky.sun.xyz);

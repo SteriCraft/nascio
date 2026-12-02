@@ -49,6 +49,10 @@ struct Air {
     dec: f32,
     // S_FADE, S_DARK, S_LIGHT, S_CLEAR (m), as `local_sun` takes them.
     seam: vec4<f32>,
+    // The rain (`precip::rain_gpu`): x extinction at the camera (1/m); y light lost at the
+    // camera; z extinction coefficient for the weather map (1/m per (mm/h)^0.63); w height
+    // under which the rain falls (m).
+    rain: vec4<f32>,
 }
 
 fn air_density(h: f32) -> f32 {
@@ -103,7 +107,8 @@ fn air_colour_lit(a: Air, d: vec3<f32>, up: f32, e: f32, sun: vec3<f32>) -> vec3
     // (§2.7: grey day, black night); the clouds are drawn by `clouds.wesl`, and the gaps of a
     // broken sky stay blue.
     let sky_light = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, e);
-    let grey = vec3<f32>(0.5, 0.52, 0.56) * (0.012 + 0.988 * sky_light);
+    // Under rain, the deck is darker.
+    let grey = vec3<f32>(0.5, 0.52, 0.56) * (0.012 + 0.988 * sky_light) * (1.0 - a.rain.y);
     return mix(col, grey, 0.85 * smoothstep(0.5, 1.0, air_cloud(a)));
 }
 

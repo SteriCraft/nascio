@@ -85,6 +85,12 @@ pub struct FlySettings {
     pub fullscreen: bool,
     /// Weather cloud cover forced everywhere (`--clouds`, captures); `None` follows the climate.
     pub fixed_clouds: Option<f64>,
+    /// Precipitation forced everywhere (`--rain`, `--snow`, captures): mm/day and snow share;
+    /// `None` follows the weather.
+    pub fixed_precip: Option<(f64, f64)>,
+    /// Rain and snow drawn around the camera ("Précipitations"); the dimmed light, the
+    /// shorter view and the wet ground stay.
+    pub precipitation: bool,
     /// Radius of the cut-out foliage, chunk columns ("Distance de transparence", or
     /// `[render] foliage_cutout_chunks`); negative: no transparency, all foliage opaque.
     pub foliage_cutout_chunks: i32,
@@ -147,6 +153,8 @@ impl Default for FlySettings {
             vsync: true,
             fullscreen: false,
             fixed_clouds: None,
+            fixed_precip: None,
+            precipitation: true,
             foliage_cutout_chunks: crate::curvature::DEFAULT_FOLIAGE_CUTOUT_CHUNKS,
             alpha_shadows: true,
             shadow_distance_m: SHADOW_MAX,
@@ -2337,7 +2345,15 @@ fn clock(
     // Under water, the air is the one at the surface above.
     let air_h = p.y + water_depth.unwrap_or(0.0);
     // The weather at the camera (spec §4.7): its pressure anomaly scales the air's pressure.
-    let w = weather.map(|m| m.point(t_days, p.x, p.z));
+    let w = weather.map(|m| {
+        let mut w = m.point(t_days, p.x, p.z);
+        // Forced precipitation (`--rain`), as drawn.
+        if let Some((mm, snow)) = settings.fixed_precip {
+            w.precip_mm_day = mm;
+            w.snow_share = snow;
+        }
+        w
+    });
     let anomaly = w.map_or(1.0, |w| w.pressure_hpa / info.atmosphere.sea_level_hpa);
     let air = climate
         .and_then(|c| c.surface_at(p.x, p.z, day, ground, info.lapse_rate_c_per_m))

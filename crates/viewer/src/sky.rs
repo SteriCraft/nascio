@@ -539,6 +539,8 @@ pub struct SkyUniform {
     pub pole: Vec4,
     /// xy: drift of the clouds' detail, m.
     pub clouds: Vec4,
+    /// The rain, as `Air.rain` in the shaders ([`crate::precip::rain_gpu`]).
+    pub rain: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -955,6 +957,7 @@ pub fn update_sky(
     settings: Res<FlySettings>,
     cam: Res<FlyCam>,
     weather: Res<crate::weather::WeatherMap>,
+    precip: Res<crate::precip::PrecipConfig>,
     camera: CameraQuery,
     mut dome: DomeQuery,
     mut aurora_dome: AuroraDomeQuery,
@@ -1011,6 +1014,10 @@ pub fn update_sky(
         ))
         .extend(0.0),
         clouds: Vec4::new(weather.drift[0] as f32, weather.drift[1] as f32, 0.0, 0.0),
+        rain: {
+            let [r, top] = crate::precip::rain_gpu(&precip, &weather);
+            r.truncate().extend(top.x)
+        },
     };
     if let Ok((mut t, m)) = dome.single_mut() {
         t.translation = cam_t.translation;

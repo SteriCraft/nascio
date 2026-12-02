@@ -113,6 +113,8 @@ pub struct Saved {
     pub alpha_shadows: bool,
     /// A floor of light that keeps the relief readable at night ("Lumière ambiante").
     pub ambient_light: bool,
+    /// Rain and snow drawn around the camera ("Précipitations").
+    pub precipitation: bool,
     pub vsync: bool,
     pub fullscreen: bool,
     /// "Anticrénelage".
@@ -146,6 +148,7 @@ impl Default for Saved {
             shadow_distance_m: fly.shadow_distance_m,
             alpha_shadows: fly.alpha_shadows,
             ambient_light: fly.night_floor,
+            precipitation: fly.precipitation,
             vsync: fly.vsync,
             fullscreen: false,
             anti_aliasing: fly.anti_aliasing,
@@ -206,6 +209,7 @@ impl Saved {
             .clamp(crate::fly::SHADOW_MIN, crate::fly::SHADOW_MAX);
         s.alpha_shadows = self.alpha_shadows;
         s.night_floor = self.ambient_light;
+        s.precipitation = self.precipitation;
         s.vsync = self.vsync;
         s.fullscreen = self.fullscreen;
         s.anti_aliasing = self.anti_aliasing;
@@ -424,6 +428,15 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                     )
                     .on_hover_text(
                         "Désactivées, le feuillage ajouré projette des ombres pleines (plus rapide)",
+                    )
+                    .changed();
+                ui.end_row();
+
+                ui.label("Précipitations");
+                changed |= ui
+                    .checkbox(&mut saved.precipitation, "")
+                    .on_hover_text(
+                        "Pluie et neige autour de la caméra ; le ciel sombre et le sol mouillé restent",
                     )
                     .changed();
                 ui.end_row();

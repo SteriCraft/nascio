@@ -91,6 +91,8 @@ pub struct RenderConfig {
     pub underwater: crate::underwater::UnderwaterConfig,
     /// The water's surface seen from above (`[render.sea]`).
     pub sea: crate::sea::SeaConfig,
+    /// Rain, snow and wet ground (`[render.precipitation]`).
+    pub precipitation: crate::precip::PrecipConfig,
 }
 
 /// Default of [`RenderConfig::lod_distances_m`] (author's choice).
@@ -146,6 +148,7 @@ impl Default for RenderConfig {
             ahead: nascio_core::ahead::Ahead::default(),
             underwater: crate::underwater::UnderwaterConfig::default(),
             sea: crate::sea::SeaConfig::default(),
+            precipitation: crate::precip::PrecipConfig::default(),
         }
     }
 }
@@ -207,6 +210,11 @@ pub struct CurvedUniform {
     pub haze: Vec4,
     /// xy: drift of the clouds' detail (m, [`crate::weather::WeatherMap::drift`]); zw: unused.
     pub clouds: Vec4,
+    /// The rain ([`crate::precip::rain_gpu`]): x extinction at the camera (1/m), y light lost
+    /// at the camera, z extinction coefficient for the map, w wet ground strength; then x the
+    /// height under which it rains (m), y the light lost under the heaviest rain, z the map
+    /// alpha of that rain.
+    pub rain: [Vec4; 2],
     /// The sea (`sea::SeaState::gpu`): x: waves on; y, z: Jacobians of full and no foam;
     /// w: slope variance of the ripples; then x: whitecap cover.
     pub sea: [Vec4; 2],
@@ -229,6 +237,7 @@ impl Default for CurvedUniform {
             air: Vec4::ZERO,
             haze: Vec4::ZERO,
             clouds: Vec4::ZERO,
+            rain: [Vec4::ZERO; 2],
             sea: [Vec4::ZERO; 2],
             waves: [Vec4::ZERO; 2 * crate::sea::WAVES],
             shore: [Vec4::ZERO; 4],
@@ -249,6 +258,7 @@ impl CurvedUniform {
             self.clouds,
         ]
         .iter()
+        .chain(&self.rain)
         .chain(&self.sea)
         .chain(&self.waves)
         .chain(&self.shore)
@@ -309,6 +319,10 @@ pub struct Curvature {
     #[texture(115)]
     #[sampler(116)]
     pub weather: Handle<Image>,
+    /// The wet ground ([`crate::weather::WeatherMap::wet`]).
+    #[texture(117)]
+    #[sampler(118)]
+    pub wet: Handle<Image>,
 }
 
 impl MaterialExtension for Curvature {
@@ -388,6 +402,7 @@ pub struct CurvedTextures {
     /// The shore field, window fetch and world fetch.
     pub shore: [Handle<Image>; 3],
     pub weather: Handle<Image>,
+    pub wet: Handle<Image>,
 }
 
 /// A curved material for `base`, reading `frame` and sampling `textures`.
@@ -402,6 +417,7 @@ pub fn material(
         blocks,
         shore,
         weather,
+        wet,
     } = textures;
     let [shore, fetch_window, fetch_world] = shore;
     CurvedMaterial {
@@ -416,6 +432,7 @@ pub fn material(
             fetch_world,
             horizon: None,
             weather,
+            wet,
         },
     }
 }
@@ -497,6 +514,7 @@ pub fn sync_curved(
     sea_cfg: Res<crate::sea::SeaConfig>,
     shore: Res<crate::shore::Shore>,
     weather: Res<crate::weather::WeatherMap>,
+    precip: Res<crate::precip::PrecipConfig>,
     frame: Res<CurvedFrame>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
@@ -550,6 +568,12 @@ pub fn sync_curved(
         ),
         haze: Vec4::new(sky.cloud as f32, end * 0.8, end, 0.0),
         clouds: Vec4::new(weather.drift[0] as f32, weather.drift[1] as f32, 0.0, 0.0),
+        rain: {
+            let [r, mut top] = crate::precip::rain_gpu(&precip, &weather);
+            top.y = precip.darken as f32;
+            top.z = (precip.darken_full_mm_day / crate::weather::MAP_PRECIP_MM_DAY) as f32;
+            [r, top]
+        },
         sea,
         waves,
         shore: shore.gpu(&sea_cfg, sea_state, cam.pos.x, cam.pos.z, t_utc),

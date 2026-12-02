@@ -31,7 +31,7 @@ import bevy_pbr::render::{
     shadows,
 };
 import nascio_viewer::atmosphere::{Air, air_colour, air_haze, air_seam_without_band, atmosphere};
-import nascio_viewer::clouds::{cloud_cover, cloud_shadow, clouds_over};
+import nascio_viewer::clouds::{cloud_cover, cloud_shadow, clouds_over, rain_over};
 import nascio_viewer::sun::{LocalSun, local_sun};
 @if(PACKED_VERTEX) import nascio_viewer::packed::unpack;
 
@@ -54,6 +54,11 @@ struct Curved {
     haze: vec4<f32>,
     // xy: drift of the clouds' detail (m, `clouds.wesl`); zw: unused.
     clouds: vec4<f32>,
+    // The rain (`precip::rain_gpu`): [0] x extinction at the camera (1/m); y light lost at the
+    // camera; z extinction coefficient for the weather map; w wet ground strength; [1] x
+    // height under which it rains (m); y light lost under the heaviest rain; z map alpha of
+    // that rain.
+    rain: array<vec4<f32>, 2>,
     // The sea (`sea::SeaState::gpu`): [0] x: waves on; y, z: Jacobians of full and no foam;
     // w: slope variance of the ripples shorter than the waves; [1] x: whitecap cover.
     sea: array<vec4<f32>, 2>,
@@ -103,6 +108,10 @@ struct Curved {
 // The weather map (`weather::WeatherMap`, repeat sampler): the cloud layers and their shadows.
 @group(constants::MATERIAL_BIND_GROUP) @binding(115) var weather_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(116) var weather_smp: sampler;
+// The wet ground (`weather::WeatherMap::wet`, repeat sampler): r wetness left by the recent
+// rain, g snow share of the precipitation now.
+@group(constants::MATERIAL_BIND_GROUP) @binding(117) var wet_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(118) var wet_smp: sampler;
 
 const WORLD: f32 = 100000.0;
 const LIGHT_FADE: f32 = 0.17453292; // 10°
@@ -693,7 +702,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let climate = textureSample(climate_tex, climate_smp, vec2<f32>(wx, wz) / WORLD);
     // Low cover over the fragment (c_min of the seam included in the map; forced by
     // `--clouds`), for the sky light.
-    let cloud = cloud_cover(textureSampleLevel(weather_tex, weather_smp, vec2<f32>(wx, wz) / WORLD, 0.0));
+    let wmap = textureSampleLevel(weather_tex, weather_smp, vec2<f32>(wx, wz) / WORLD, 0.0);
+    let cloud = cloud_cover(wmap);
+    // Under the rain the light dims (the rain of the point, from the map).
+    let rain_dark = curved.rain[1].y * smoothstep(0.0, max(curved.rain[1].z, 1e-3), wmap.a);
+    // Wet ground: the rain of the last hours (none on the water, nor under snow).
+    let wet_map = textureSampleLevel(wet_tex, wet_smp, vec2<f32>(wx, wz) / WORLD, 0.0);
+    var wet = 0.0;
 
     // Seasonal snow: a thin layer on the upward faces of land blocks (not on water), never on
     // their sides or undersides (author's decision). Foliage keeps a hint of green on top.
@@ -703,6 +718,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let facing = smoothstep(0.5, 0.9, n.y) * select(1.0, 0.9, is_foliage);
         let snow = smoothstep(0.15, 0.6, snow_cover(climate, hf)) * facing;
         albedo = mix(albedo, vec3<f32>(0.86, 0.89, 0.93), snow);
+        // Wet faces are darker (the sides less, foliage less); the tops shine below.
+        wet = wet_map.r * curved.rain[0].w * (1.0 - snow);
+        let side = mix(0.5, 1.0, smoothstep(0.3, 0.9, n.y));
+        albedo *= 1.0 - wet * side * select(0.4, 0.2, is_foliage);
     }
     // The swash on the beach: wet sand darker, under a sheet of water and its foam.
     var swash = Swash(0.0, 0.0, 0.0);
@@ -712,13 +731,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     let shade = cloud_shadow(vec2<f32>(wx, wz), hf, sun.dir, footprint, weather_tex, weather_smp, curved.clouds.xy);
-    let direct = smoothstep(0.0, LIGHT_FADE, sun.e_vis) * curved.light.y * shade;
+    let direct = smoothstep(0.0, LIGHT_FADE, sun.e_vis) * curved.light.y * shade * (1.0 - 0.5 * rain_dark);
     let sky = smoothstep(SKY_LOW, LIGHT_FADE, sun.e_vis);
     let warm = smoothstep(0.0, 0.35, sun.e_vis);
     let sun_color = mix(vec3<f32>(1.0, 0.6, 0.35), vec3<f32>(1.0, 0.96, 0.9), warm);
     let sky_color = mix(vec3<f32>(0.42, 0.47, 0.56), vec3<f32>(0.5, 0.52, 0.55), cloud);
     let night = vec3<f32>(0.035, 0.045, 0.08) * curved.light.w;
-    var ambient = night + sky_color * sky * curved.light.z;
+    var ambient = night + sky_color * sky * curved.light.z * (1.0 - rain_dark);
 
     var shadow = 1.0;
     if curved.light.x > 0.5 && lights.n_directional_lights > 0u {
@@ -728,10 +747,19 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             shadow = shadows::fetch_directional_shadow(0u, in.world_position, pbr_input.world_normal, view_z, in.position.xy);
         }
     }
-    let air = Air(curved.air.xyz, curved.air.w, curved.haze.x, curved.snow.x, curved.drop.x, curved.sun.x, curved.sun.y, curved.sun.z, curved.sun.w, curved.seam);
+    let air = Air(curved.air.xyz, curved.air.w, curved.haze.x, curved.snow.x, curved.drop.x, curved.sun.x, curved.sun.y, curved.sun.z, curved.sun.w, curved.seam, vec4<f32>(curved.rain[0].xyz, curved.rain[1].x));
     let lambert = max(dot(n, sun.dir), 0.0);
     var color = albedo * (ambient + sun_color * direct * lambert * shadow);
 
+    if wet > 0.0 && !is_foliage && n.y > 0.5 {
+        // A wet top mirrors a little of the sky.
+        let v = pbr_input.V;
+        let up_n = vec3<f32>(0.0, 1.0, 0.0);
+        var r = reflect(-v, up_n);
+        r.y = abs(r.y);
+        let f = water_fresnel(dot(up_n, v));
+        color = mix(color, air_colour(air, r, r.y) * (1.0 - rain_dark), f * wet * 0.8);
+    }
     if swash.film > 0.0 || swash.foam > 0.0 {
         // A sheet of water on the sand: the sky it mirrors, then its foam.
         let v = pbr_input.V;
@@ -796,6 +824,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // The cloud layers between the camera and the relief.
     let pix = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
     color = clouds_over(air, d, length(rel), pix, color, weather_tex, weather_smp, curved.clouds.xy).rgb;
+    // The rain in front of all.
+    color = rain_over(air, d, length(rel), color, weather_tex, weather_smp).rgb;
 
     if curved.shore[1].y > 0.5 && n.y > 0.5 {
         color = shore_debug(rel, max(footprint, 0.05), curved.shore[1].y);

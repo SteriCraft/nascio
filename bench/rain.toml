@@ -1,0 +1,35 @@
+# Low flight through a lowland forest under heavy rain (spec §4.7, rendering step b): run it
+# with `--rain 40` (rain particles, rain haze, wet ground) and with `--rain 0` (the reference:
+# the same path, dry) to get the cost of the precipitation.
+#   cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --bench bench/rain.toml --rain 40 --bench-out out/rain-40.csv --fullscreen
+view_distance_m = 1024.0
+hour = 12.0
+day = 100.0
+
+[[waypoint]]
+x = 33500.0
+z = 38500.0
+agl = 25.0
+pitch = -5.0
+shot = "out/rain-start.png"
+
+[[waypoint]]
+x = 33500.0
+z = 37900.0
+agl = 25.0
+speed = 20.0
+pitch = -5.0
+
+[[waypoint]]
+x = 34100.0
+z = 37300.0
+agl = 25.0
+speed = 20.0
+pitch = -5.0
+
+[[waypoint]]
+x = 34700.0
+z = 36900.0
+agl = 25.0
+speed = 20.0
+pitch = -5.0

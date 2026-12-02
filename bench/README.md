@@ -44,6 +44,7 @@ Le mode benchmark impose :
 | `night.toml` | Témoin de `aurora.toml` : même vol de nuit, loin de l'anneau |
 | `forest.toml` | Feuillage ajouré en forêt dense (L17), à lancer avec `--render-config render-cutout-4.toml`, `-3` ou `-off` |
 | `river.toml` | Vol bas (25 m) le long d'une rivière de plaine sur 1 km : ripisylve, plages de galets (`docs/reports/rivieres-banc.md`) |
+| `rain.toml` | Vol bas sous une forte pluie : à lancer avec `--rain 40` puis `--rain 0` (témoin) pour le coût des précipitations (spec §4.7, L32) |
 | `profile-forest.toml` | Profil CPU : 20 s de vol en forêt à 2 048 m, avec un visualiseur compilé avec `--features trace` (trace Chrome `trace-*.json` d'environ 4 Go dans le dossier courant ; `docs/reports/lointain-mesures.md`) |
 | `profile-forest-4096.toml` | Le même vol avec la vue de 4 096 m (en vol local, le chargement des 51 000 colonnes prend environ une minute avant la mesure) |
 

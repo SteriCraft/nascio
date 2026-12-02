@@ -30,10 +30,12 @@ struct Sky {
     pole: vec4<f32>,
     // xy: drift of the clouds' detail (m, `clouds.wesl`); zw: unused.
     clouds: vec4<f32>,
+    // The rain, as `Air.rain` (`precip::rain_gpu`).
+    rain: vec4<f32>,
 }
 
 fn sky_air(sky: Sky) -> Air {
-    return Air(sky.sun.xyz, sky.sun.w, sky.sun_geo.w, sky.cam.z, sky.cam.w, sky.cam.x, sky.cam.y, sky.time.x, sky.time.y, sky.seam);
+    return Air(sky.sun.xyz, sky.sun.w, sky.sun_geo.w, sky.cam.z, sky.cam.w, sky.cam.x, sky.cam.y, sky.time.x, sky.time.y, sky.seam, sky.rain);
 }
 
 fn hash(p: vec2<f32>) -> f32 {

@@ -6,6 +6,10 @@
 // drifting with the wind. The sky dome, the stars and the relief see the same layers, and
 // the relief gets their shadows.
 //
+// The rain under the low layer shortens the view (`rain_over`): its extinction is summed
+// along the ray, from the rain at the camera near it and from the weather map farther, so
+// distant showers show as grey curtains.
+//
 // One module imported by sky.wesl, stars.wesl and curvature.wesl (audit R2).
 
 import nascio_viewer::atmosphere::{Air, air_haze, air_sun_at};
@@ -26,6 +30,11 @@ const CLOUD_DEG: f32 = 0.017453292;
 // How much longer the layers keep the sun than the ground, degrees of elevation.
 const CLOUD_DIP_LOW: f32 = 2.5;
 const CLOUD_DIP_HIGH: f32 = 5.0;
+// Precipitation of a full alpha in the weather map, mm/day: `weather::MAP_PRECIP_MM_DAY`
+// (checked by a test).
+const CLOUD_MAP_PRECIP: f32 = 20.0;
+// Exponent of the rain rate (mm/h) in its extinction: `precip::RAIN_FOG_EXP` (checked by a test).
+const RAIN_FOG_EXP: f32 = 0.63;
 
 fn cloud_hash(x: i32, y: i32, salt: u32) -> f32 {
     var h = (u32(x) * 0x8da6b343u) ^ (u32(y) * 0xd8163841u) ^ (salt * 0xcb1ab31fu);
@@ -91,7 +100,9 @@ fn cloud_low(w: vec4<f32>, p: vec2<f32>, drift: vec2<f32>, fp: f32, edge: f32) -
     let e = cloud_edge(edge, slope, fp);
     let thr = mix(0.78, 0.22, cover);
     var dens = smoothstep(thr - e, thr + e, n);
-    dens = max(dens, smoothstep(0.85, 0.97, cover)) * smoothstep(0.02, 0.12, cover);
+    // A full deck, and an unbroken one where it rains.
+    dens = max(dens, max(smoothstep(0.85, 0.97, cover), smoothstep(0.1, 0.5, w.a)));
+    dens *= smoothstep(0.02, 0.12, cover);
     let alpha = dens * mix(0.75, 0.97, cover);
     let thick = clamp(dens * cover + w.a, 0.0, 1.0);
     return vec2<f32>(alpha, thick);
@@ -150,7 +161,7 @@ fn cloud_colour(sun: vec4<f32>, thick: f32, rain: f32, above: bool, high: bool) 
     let lit = smoothstep(-2.0 * CLOUD_DEG, 6.0 * CLOUD_DEG, e);
     let warm = smoothstep(1.0 * CLOUD_DEG, 18.0 * CLOUD_DEG, e);
     let tint = mix(vec3<f32>(1.0, 0.42, 0.22), vec3<f32>(1.0, 0.98, 0.95), warm);
-    var shade = mix(1.25, 0.48, thick) * (1.0 - 0.35 * rain);
+    var shade = mix(1.25, 0.48, thick) * (1.0 - 0.5 * rain);
     shade = mix(shade, 1.0, 0.6 * (1.0 - warm) * lit);
     if above || high {
         shade = 1.2;
@@ -246,4 +257,43 @@ fn cloud_shadow(p: vec2<f32>, hf: f32, sun_dir: vec3<f32>, fp: f32, tex: texture
         light *= 1.0 - CLOUD_HIGH_SHADOW * cloud_high(cloud_map(tex, smp, q), q, drift, fp);
     }
     return light;
+}
+
+// The rain along `d` from the camera, up to the horizontal distance `limit`, over `back`:
+// colour, and the share of `back` left. The rain falls under the height `a.rain.w`; its
+// extinction is the camera's near it (`a.rain.x`) and the weather map's farther (`a.rain.z`
+// times the rate to the power RAIN_FOG_EXP), summed over segments that lengthen with the
+// distance (the last one, 21 km, is `precip::RAIN_REACH_M`). The rain is lit by the grey light of the sky, dimmed under the rain.
+fn rain_over(a: Air, d: vec3<f32>, limit: f32, back: vec3<f32>, tex: texture_2d<f32>, smp: sampler) -> vec4<f32> {
+    // No rain near the camera (`precip::rain_gpu`): nothing to do.
+    if a.rain.z <= 0.0 {
+        return vec4<f32>(back, 1.0);
+    }
+    let horiz = max(length(d.xz), 1e-5);
+    let dir = d.xz / horiz;
+    let t = d.y / horiz;
+    let stretch = sqrt(1.0 + t * t);
+    let cam = vec2<f32>(a.wx, a.wz);
+    var edges = array<f32, 10>(0.0, 300.0, 800.0, 1600.0, 2800.0, 4600.0, 7200.0, 11000.0, 16000.0, 21000.0);
+    var tau = 0.0;
+    for (var i = 1; i < 10; i++) {
+        // Past the point seen, above the rain on the way up, or opaque already: done.
+        let x0 = edges[i - 1];
+        if x0 >= limit || (t > 0.0 && a.h + t * x0 > a.rain.w) || tau > 7.0 {
+            break;
+        }
+        let x1 = min(edges[i], limit);
+        let xm = 0.5 * (x0 + x1);
+        // World height of the ray there (the display lowers the ground by k x²).
+        let h = a.h + t * xm + a.k * xm * xm;
+        let inside = 1.0 - smoothstep(a.rain.w - 600.0, a.rain.w, h);
+        let rate = cloud_map(tex, smp, cam + dir * xm).a * CLOUD_MAP_PRECIP / 24.0;
+        let far = a.rain.z * pow(max(rate, 1e-6), RAIN_FOG_EXP);
+        let sigma = mix(a.rain.x, far, smoothstep(300.0, 1500.0, xm));
+        tau += sigma * inside * (x1 - x0) * stretch;
+    }
+    let trans = exp(-tau);
+    let sky = smoothstep(-6.0 * CLOUD_DEG, 10.0 * CLOUD_DEG, a.e);
+    let col = vec3<f32>(0.46, 0.48, 0.52) * (0.012 + 0.988 * sky) * (1.0 - a.rain.y);
+    return vec4<f32>(mix(col, back, trans), trans);
 }
