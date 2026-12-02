@@ -216,10 +216,11 @@ Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --
 
 ## Météo : pluie, neige, sol mouillé, vent de la mer (2026-12-02)
 Commandes : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly --pos 33500,37500 --hour 12 --day 100` (forte pluie le jour 100 de l'année de jeu 22 ; l'année change toutes les deux semaines réelles environ), `--pos 32500,5500` (neige), `--pos 33500,400,47000 --pitch -3` (averse vue de loin), ou n'importe où avec `--rain 20` (`--snow 1` pour de la neige). Captures dans `out/rain/`.
-- [ ] Sous la pluie : des traînées fines inclinées par le vent, qui ne « nagent » pas quand on se déplace ou tourne la tête et ne scintillent pas au loin ; le ciel est gris sombre et la vue raccourcie (quelques km sous une forte pluie).
-- [ ] Sous la neige : des flocons lents qui ondulent ; en forte neige, la vue tombe sous le kilomètre.
+- [x] Sous la pluie (validé le 2026-12-02) : des traînées fines inclinées par le vent, qui ne « nagent » pas quand on se déplace ou tourne la tête et ne scintillent pas au loin ; le ciel est gris sombre et la vue raccourcie (quelques km sous une forte pluie).
+- [x] Sous la neige : des flocons lents qui ondulent ; en forte neige, la vue tombe sous le kilomètre (validé le 2026-12-02).
+- [ ] Par grand vent, la neige tombe à 60° de la verticale au plus (corrigé le 2026-12-02 : elle tombait presque à l'horizontale).
 - [ ] Sous un toit ou sous l'eau, plus de particules (en sortant, elles reviennent en un tiers de seconde).
-- [ ] Vues de loin, les averses font des rideaux gris sous les nuages, qui rejoignent leur base ; quelques bords verticaux légers peuvent rester (L32).
+- [x] Vues de loin (validé le 2026-12-02), les averses font des rideaux gris sous les nuages, qui rejoignent leur base ; quelques bords verticaux légers peuvent rester (L32).
 - [ ] Après la pluie, le sol reste plus sombre et un peu brillant quelques heures de jeu, puis sèche ; la neige n'est pas « mouillée ».
 - [ ] La fenêtre « Mer » (F3) coche « vent de la météo » : la mer suit le vent du HUD, sa direction par pas de 15° ; décochée, les curseurs forcent le vent.
 - [ ] L'interrupteur « Précipitations » des Paramètres retire les particules, pas le ciel sombre ni le sol mouillé.

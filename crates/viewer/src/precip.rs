@@ -54,6 +54,9 @@ pub struct PrecipConfig {
     /// Fall speed of the drops and of the flakes, m/s.
     pub rain_speed_m_s: f64,
     pub snow_speed_m_s: f64,
+    /// Flakes fall at most this far from the vertical, degrees: a strong wind carries them no
+    /// faster sideways than `fall · tan(angle)` (author's choice: 60°).
+    pub snow_max_angle_deg: f64,
     /// A drop is drawn as the streak it makes in this time, s.
     pub streak_s: f64,
     /// Width of a drop's streak and side of a flake, m (widened to a pixel far away, and made
@@ -100,6 +103,7 @@ impl Default for PrecipConfig {
             full_mm_day: 60.0,
             rain_speed_m_s: 8.0,
             snow_speed_m_s: 1.2,
+            snow_max_angle_deg: 60.0,
             streak_s: 0.035,
             drop_width_m: 0.012,
             flake_size_m: 0.035,
@@ -129,6 +133,16 @@ impl PrecipConfig {
             .round()
             .max(1.0);
         WORLD_SIZE_F64 / n
+    }
+
+    /// Velocity of the flakes in a wind `(u, v)` (m/s, towards +x and +z): carried by the wind,
+    /// but never more than [`Self::snow_max_angle_deg`] from the vertical.
+    pub fn snow_velocity(&self, wind: (f64, f64)) -> [f64; 3] {
+        let fall = self.snow_speed_m_s;
+        let max = fall * self.snow_max_angle_deg.clamp(0.0, 89.0).to_radians().tan();
+        let speed = wind.0.hypot(wind.1);
+        let k = if speed > max { max / speed } else { 1.0 };
+        [wind.0 * k, -fall, wind.1 * k]
     }
 
     pub fn wet_params(&self) -> WetParams {
@@ -412,7 +426,7 @@ pub fn update_precip(
     let height = cfg.height_m.max(1.0);
     let size = [side, height, side];
     let rain_v = [wind.0, -cfg.rain_speed_m_s, wind.1];
-    let snow_v = [wind.0, -cfg.snow_speed_m_s, wind.1];
+    let snow_v = cfg.snow_velocity(wind);
     for i in 0..3 {
         state.rain[i] = (state.rain[i] + rain_v[i] * dt).rem_euclid(size[i]);
         state.snow[i] = (state.snow[i] + snow_v[i] * dt).rem_euclid(size[i]);
@@ -510,6 +524,19 @@ mod tests {
         assert!(c.darkening(0.0) == 0.0 && (c.darkening(1e3) - c.darken).abs() < 1e-12);
         assert!(c.density(0.0) == 0.0 && c.density(1e3) == 1.0);
         assert!(c.density(5.0) > 5.0 / c.full_mm_day);
+    }
+
+    #[test]
+    fn snow_falls_at_most_sixty_degrees_from_the_vertical() {
+        let c = PrecipConfig::default();
+        let angle = |v: [f64; 3]| v[0].hypot(v[2]).atan2(-v[1]).to_degrees();
+        // A gale: capped at 60°, still blowing the wind's way.
+        let v = c.snow_velocity((-12.0, 5.0));
+        assert!((angle(v) - 60.0).abs() < 1e-9, "{}", angle(v));
+        assert!(v[0] < 0.0 && v[2] > 0.0 && (v[0] / v[2] + 12.0 / 5.0).abs() < 1e-9);
+        // A breeze is left as it is.
+        let v = c.snow_velocity((0.5, 0.0));
+        assert_eq!(v, [0.5, -c.snow_speed_m_s, 0.0]);
     }
 
     #[test]
