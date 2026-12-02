@@ -24,7 +24,8 @@ tokio.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 rayon.workspace = true
-image.workspace = true
+image = { workspace = true, features = ["gif"] }
+nascio-weather.workspace = true
 zstd.workspace = true
 lz4_flex.workspace = true
 

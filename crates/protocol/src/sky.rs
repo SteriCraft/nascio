@@ -4,11 +4,15 @@
 //! - The world's clock, astronomy, lapse rate and atmosphere (no seed: it would let a client
 //!   generate the world, geology included).
 //! - The reduced climate: on [`CLIMATE_RES`]² cells of 800 m, the annual harmonics of the cloud
-//!   cover, snow fraction, surface temperature and humidity, as cartesian components
+//!   cover, snow fraction, surface temperature and humidity, precipitation and wind (the
+//!   weather's inputs, spec §4.7), as cartesian components
 //!   `(X0, A1·cos, A1·sin, A2·cos, A2·sin)` (they average and quantize without a wrap of the
 //!   phase), the daily temperature range and the mean cell height. Each field is quantized on
 //!   16 bits over its own range.
 //! - The colours of the surface seen from far, [`GROUND_RES`]² RGB.
+//! - The weather's key (derived from the seed, it does not give the seed back), settings and
+//!   calibration (spec §4.7): with the reduced climate, the client computes the same weather
+//!   as the server.
 //!
 //! Nothing else: no geology, no relief beyond the mean height of an 800 m cell.
 
@@ -18,18 +22,27 @@ use nascio_core::astro::AstroConfig;
 use nascio_core::climate::Harmonics;
 use nascio_core::fmath::DetMath;
 use nascio_core::time::GameClock;
+use nascio_weather::{Calibration, WeatherConfig, WeatherModel};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// Side of the reduced climate grid, cells (800 m each).
 pub const CLIMATE_RES: usize = 125;
 /// Side of the far ground texture, texels (195 m each).
 pub const GROUND_RES: usize = 512;
 /// Quantities carried as annual harmonics, in order.
-pub const HARMONIC_QUANTITIES: [&str; 4] =
-    ["cloud_cover", "snow_fraction", "temperature", "humidity"];
+pub const HARMONIC_QUANTITIES: [&str; 7] = [
+    "cloud_cover",
+    "snow_fraction",
+    "temperature",
+    "humidity",
+    "precipitation",
+    "wind_u",
+    "wind_v",
+];
 /// Fields of [`ReducedClimate::fields`], in order: five components per harmonic quantity,
 /// then the daily range and the mean cell height.
-pub const FIELDS: [&str; 22] = [
+pub const FIELDS: [&str; 37] = [
     "cloud_cover_x0",
     "cloud_cover_c1",
     "cloud_cover_s1",
@@ -50,6 +63,21 @@ pub const FIELDS: [&str; 22] = [
     "humidity_s1",
     "humidity_c2",
     "humidity_s2",
+    "precipitation_x0",
+    "precipitation_c1",
+    "precipitation_s1",
+    "precipitation_c2",
+    "precipitation_s2",
+    "wind_u_x0",
+    "wind_u_c1",
+    "wind_u_s1",
+    "wind_u_c2",
+    "wind_u_s2",
+    "wind_v_x0",
+    "wind_v_c1",
+    "wind_v_s1",
+    "wind_v_c2",
+    "wind_v_s2",
     "diurnal_range",
     "cell_height",
 ];
@@ -182,9 +210,33 @@ impl ReducedClimate {
             .collect();
         Ok(Climate {
             harmonics,
-            diurnal_range: values[20].clone(),
-            cell_height: values[21].clone(),
+            diurnal_range: values[5 * HARMONIC_QUANTITIES.len()].clone(),
+            cell_height: values[5 * HARMONIC_QUANTITIES.len() + 1].clone(),
         })
+    }
+}
+
+impl Climate {
+    /// The climate grid the weather modulates (spec §4.7).
+    pub fn weather_grid(&self) -> nascio_weather::ClimateGrid {
+        let h = |name: &str| {
+            let q = HARMONIC_QUANTITIES
+                .iter()
+                .position(|&n| n == name)
+                .expect("known quantity");
+            self.harmonics[q].clone()
+        };
+        nascio_weather::ClimateGrid {
+            res: CLIMATE_RES,
+            cloud_cover: h("cloud_cover"),
+            temperature: h("temperature"),
+            humidity: h("humidity"),
+            precipitation: h("precipitation"),
+            wind_u: h("wind_u"),
+            wind_v: h("wind_v"),
+            diurnal_range: self.diurnal_range.clone(),
+            cell_height: self.cell_height.clone(),
+        }
     }
 }
 
@@ -194,11 +246,123 @@ pub struct GroundColors {
     pub rgb: Vec<u8>,
 }
 
+/// The weather's own inputs (spec §4.7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WeatherSky {
+    /// Weather key, `blake3("nascio-weather" ‖ seed)[..8]`.
+    pub key: u64,
+    pub config: WeatherConfig,
+    pub calibration: Calibration,
+}
+
+/// Name of the calibration cache in a world's folder.
+pub const WEATHER_CACHE: &str = "weather-calibration.bin";
+
+/// The weather model of a world (without calibration if `calibration` is `None`).
+fn weather_model(
+    world: &SkyWorld,
+    climate: &ReducedClimate,
+    key: u64,
+    config: &WeatherConfig,
+    calibration: Option<Calibration>,
+) -> anyhow::Result<WeatherModel> {
+    let model = WeatherModel {
+        config: config.clone(),
+        key,
+        climate: climate.decode()?.weather_grid(),
+        astro: world.astro,
+        atmosphere: world.atmosphere,
+        lapse_rate_c_per_m: world.lapse_rate_c_per_m,
+        calibration,
+    };
+    model.validate().map_err(anyhow::Error::msg)?;
+    Ok(model)
+}
+
+/// A fingerprint of the calibration's inputs (cache key).
+fn inputs_fingerprint(
+    world: &SkyWorld,
+    climate: &ReducedClimate,
+    key: u64,
+    config: &WeatherConfig,
+) -> anyhow::Result<u64> {
+    let bytes = postcard::to_stdvec(&(world, climate, key, config))?;
+    let mut h = nascio_weather::noise::mix(bytes.len() as u64);
+    for chunk in bytes.chunks(8) {
+        let mut b = [0u8; 8];
+        b[..chunk.len()].copy_from_slice(chunk);
+        h = nascio_weather::noise::mix(h ^ u64::from_le_bytes(b));
+    }
+    Ok(h)
+}
+
+impl WeatherSky {
+    /// The weather model of a world whose settings are `world` and reduced climate `climate`.
+    pub fn model(
+        &self,
+        world: &SkyWorld,
+        climate: &ReducedClimate,
+    ) -> anyhow::Result<WeatherModel> {
+        weather_model(
+            world,
+            climate,
+            self.key,
+            &self.config,
+            Some(self.calibration.clone()),
+        )
+    }
+
+    /// Calibrates the weather of a world (about a second).
+    pub fn compute(
+        world: &SkyWorld,
+        climate: &ReducedClimate,
+        key: u64,
+        config: &WeatherConfig,
+    ) -> anyhow::Result<Self> {
+        let model = weather_model(world, climate, key, config, None)?;
+        Ok(Self {
+            key,
+            config: config.clone(),
+            calibration: Calibration::compute(&model),
+        })
+    }
+
+    /// [`Self::compute`], kept in `dir/`[`WEATHER_CACHE`] with the fingerprint of its inputs:
+    /// read back while they do not change. A cache that cannot be written is only skipped.
+    pub fn load_or_compute(
+        dir: &Path,
+        world: &SkyWorld,
+        climate: &ReducedClimate,
+        key: u64,
+        config: &WeatherConfig,
+    ) -> anyhow::Result<Self> {
+        let fingerprint = inputs_fingerprint(world, climate, key, config)?;
+        let path = dir.join(WEATHER_CACHE);
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok((f, calibration)) = postcard::from_bytes::<(u64, Calibration)>(&bytes)
+            && f == fingerprint
+        {
+            return Ok(Self {
+                key,
+                config: config.clone(),
+                calibration,
+            });
+        }
+        let sky = Self::compute(world, climate, key, config)?;
+        if let Ok(bytes) = postcard::to_stdvec(&(fingerprint, &sky.calibration)) {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(&path, bytes);
+        }
+        Ok(sky)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldSky {
     pub world: SkyWorld,
     pub climate: ReducedClimate,
     pub ground: GroundColors,
+    pub weather: WeatherSky,
 }
 
 impl WorldSky {
@@ -218,7 +382,100 @@ impl WorldSky {
             "far ground of {} bytes",
             sky.ground.rgb.len()
         );
+        let c = &sky.weather.calibration;
+        ensure!(
+            c.rows == CLIMATE_RES
+                && c.seasons > 0
+                && c.quantiles >= 2
+                && c.table.len() == c.rows * c.seasons * c.quantiles,
+            "weather calibration of the wrong size"
+        );
+        sky.weather
+            .config
+            .validate()
+            .map_err(|e| anyhow::anyhow!("weather: {e}"))?;
         Ok(sky)
+    }
+
+    /// The weather model: the same weather as the server's (spec §4.7).
+    pub fn weather_model(&self) -> anyhow::Result<WeatherModel> {
+        self.weather.model(&self.world, &self.climate)
+    }
+}
+
+/// Values of a layer of `width × height` averaged (or sampled, if its side is not a multiple)
+/// on `res²` cells.
+pub fn reduce(width: usize, height: usize, res: usize, f: impl Fn(usize) -> f64) -> Vec<f64> {
+    let (w, h) = (width, height);
+    let mut out = Vec::with_capacity(res * res);
+    for j in 0..res {
+        for i in 0..res {
+            if w % res == 0 && h % res == 0 {
+                let (rx, rz) = (w / res, h / res);
+                let mut sum = 0.0;
+                for fj in j * rz..(j + 1) * rz {
+                    for fi in i * rx..(i + 1) * rx {
+                        sum += f(fj * w + fi);
+                    }
+                }
+                out.push(sum / (rx * rz) as f64);
+            } else {
+                let fi = ((i as f64 + 0.5) * w as f64 / res as f64) as usize;
+                let fj = ((j as f64 + 0.5) * h as f64 / res as f64) as usize;
+                out.push(f(fj.min(h - 1) * w + fi.min(w - 1)));
+            }
+        }
+    }
+    out
+}
+
+/// A world layer as the reduction reads it: width, height and values.
+pub struct LayerValues {
+    pub width: usize,
+    pub height: usize,
+    pub values: Vec<f64>,
+}
+
+impl ReducedClimate {
+    /// The [`FIELDS`] on [`CLIMATE_RES`]² cells from a world's climate layers, read by
+    /// `layer(name)` (the server's world, or a local world in free flight).
+    pub fn from_layers(
+        layer: impl Fn(&str) -> anyhow::Result<LayerValues>,
+    ) -> anyhow::Result<Self> {
+        let mut fields = Vec::new();
+        for q in HARMONIC_QUANTITIES {
+            let parts = ["x0", "a1", "p1", "a2", "p2"]
+                .map(|s| layer(&format!("{q}_{s}")))
+                .into_iter()
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let (w, h) = (parts[0].width, parts[0].height);
+            ensure!(
+                parts.iter().all(|l| l.width == w && l.height == h),
+                "{q}: harmonics of different sizes"
+            );
+            let harmonic = |k: usize| Harmonics {
+                x0: parts[0].values[k],
+                a1: parts[1].values[k],
+                p1: parts[2].values[k],
+                a2: parts[3].values[k],
+                p2: parts[4].values[k],
+            };
+            // Averaged as cartesian components: the phases wrap, their components do not.
+            for c in 0..5 {
+                let v = reduce(w, h, CLIMATE_RES, |k| components(&harmonic(k))[c]);
+                fields.push(Field::new(&v));
+            }
+        }
+        let d = layer("diurnal_range")?;
+        fields.push(Field::new(&reduce(d.width, d.height, CLIMATE_RES, |k| {
+            d.values[k]
+        })));
+        // Mean height of the cell, the sea counted as 0 m (the climate's own cell height).
+        let e = layer("elevation")?;
+        fields.push(Field::new(&reduce(e.width, e.height, CLIMATE_RES, |k| {
+            e.values[k].max(0.0)
+        })));
+        Ok(Self { fields })
     }
 }
 

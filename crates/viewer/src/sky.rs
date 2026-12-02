@@ -8,10 +8,11 @@
 //!   temperature, alpha: mean height of the climate cell, for the snow line), sampled per pixel
 //!   by the curved materials (`curvature.wesl`) and refreshed every few game hours.
 //! - The sky dome (`sky.wesl`): the air seen from the camera (shared with the relief's haze,
-//!   see [`AIR_H`]), sun and Moon discs, aurorae, overcast deck.
+//!   see [`AIR_H`]), the cloud layers of the weather (`clouds.wesl`, from
+//!   [`crate::weather::WeatherMap`]), sun and Moon discs, aurorae.
 //! - The stars (`stars.wesl`): one mesh of small quads in equatorial coordinates, rotated to
-//!   the local sky every frame (§2.8), faded by daylight (thinned with height) and clouds,
-//!   hidden below the limb.
+//!   the local sky every frame (§2.8), faded by daylight (thinned with height), hidden below
+//!   the limb and behind the cloud layers.
 //! - The directional light only casts shadows near the camera (the curved materials light
 //!   every pixel with its own sun); the clear colour follows the sky at the camera. There is
 //!   no distance fog: the curved materials add the haze of the same air as the dome.
@@ -39,7 +40,7 @@ use nascio_core::astro::{
 use nascio_core::atmosphere::SurfaceClimate;
 use nascio_core::climate::Harmonics;
 use nascio_core::consts::WORLD_SIZE_F64;
-use nascio_core::geo::{latitude, seam_distance};
+use nascio_core::geo::latitude;
 use nascio_worldgen::world_io::World;
 
 use crate::fly::{FlyCam, FlyCamera, FlySettings, Sun, WorldInfo};
@@ -62,9 +63,9 @@ const DOME_GROWTH: f32 = 2.5;
 pub const AIR_H: f64 = 8_000.0;
 /// Optical depth of the vertical column of air at sea level (`AIR_TAU`).
 pub const AIR_TAU: f64 = 0.3;
-/// The camera leaves the cloud deck between these heights, m (`AIR_CLOUD_LOW`, `_HIGH`).
-pub const AIR_CLOUD_LOW: f64 = 3_000.0;
-pub const AIR_CLOUD_HIGH: f64 = 6_000.0;
+/// The camera leaves the low cloud layer between these heights, m (`AIR_CLOUD_LOW`, `_HIGH`).
+pub const AIR_CLOUD_LOW: f64 = 2_000.0;
+pub const AIR_CLOUD_HIGH: f64 = 2_600.0;
 
 /// Relative density of the air at height `h`.
 pub fn air_density(h: f64) -> f64 {
@@ -83,16 +84,16 @@ pub fn zenith_glow(h: f64, k: f64) -> f64 {
     (1.0 - (-AIR_TAU * air_density(h) * m).exp()) / (1.0 - (-AIR_TAU * m).exp())
 }
 
-/// Cloud cover seen from height `h`: none above the cloud deck.
+/// Cloud cover seen from height `h`: none above the low cloud layer.
 pub fn cloud_seen(cloud: f64, h: f64) -> f64 {
     cloud * (1.0 - nascio_core::math::smoothstep(AIR_CLOUD_LOW, AIR_CLOUD_HIGH, h))
 }
 
 /// Visibility of the stars: at night, or by day once the air above the camera is thin enough
-/// (they fade in between about 10 and 30 km), never through the clouds.
-pub fn star_visibility(night: f64, h: f64, k: f64, cloud: f64) -> f64 {
+/// (they fade in between about 10 and 30 km). The clouds hide them per pixel (`stars.wesl`).
+pub fn star_visibility(night: f64, h: f64, k: f64) -> f64 {
     let space = 1.0 - nascio_core::math::smoothstep(0.02, 0.3, zenith_glow(h, k));
-    night.max(space) * (1.0 - cloud_seen(cloud, h))
+    night.max(space)
 }
 /// Climate texture refresh, game days.
 const CLIMATE_REFRESH_DAYS: f64 = 0.05;
@@ -124,7 +125,7 @@ pub struct SkyState {
     pub declination: f64,
     /// Sun at the camera.
     pub sun: Option<SunPosition>,
-    /// Cloud cover at the camera, `max(c_min(s), weather)`.
+    /// Low cloud cover at the camera, `max(c_min(s), weather)` ([`crate::weather::WeatherMap`]).
     pub cloud: f64,
     /// Local sidereal angle at the camera, rad.
     pub sidereal: f64,
@@ -305,16 +306,6 @@ impl ClimateMaps {
         (self.res, self.height_m.iter().map(|h| *h <= 1.0).collect())
     }
 
-    /// Weather cloud cover at a world position (nearest cell).
-    pub fn cloud_at(&self, x: f64, z: f64, day: f64) -> f64 {
-        let cell = WORLD_SIZE_F64 / self.res as f64;
-        let i = ((nascio_core::torus::wrap_f64(x) / cell) as usize).min(self.res - 1);
-        let j = ((nascio_core::torus::wrap_f64(z) / cell) as usize).min(self.res - 1);
-        self.cloud
-            .get(j * self.res + i)
-            .map_or(0.0, |h| h.eval(day).clamp(0.0, 1.0))
-    }
-
     /// Surface climate at a world position (bilinear between cell centres, periodic) on day
     /// `day`, brought from the cell's mean height to the ground height `ground` with the lapse
     /// rate. `None` for a world without temperature or humidity.
@@ -428,6 +419,7 @@ pub fn update_sky_state(
     cam: Res<FlyCam>,
     mut sky: ResMut<SkyState>,
     mut maps: ResMut<ClimateMaps>,
+    weather: Res<crate::weather::WeatherMap>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let astro: AstroConfig = info.astro;
@@ -448,12 +440,7 @@ pub fn update_sky_state(
         hour_angle: h,
         declination: nascio_core::astro::declination(day),
         sun: Some(sun),
-        cloud: astro.cloud_cover(
-            seam_distance(z),
-            settings
-                .fixed_clouds
-                .unwrap_or_else(|| maps.cloud_at(cam.pos.x, z, day)),
-        ),
+        cloud: weather.cover_here(&astro, z, settings.fixed_clouds),
         sidereal,
         moon_dir,
         moon_lit: moon_illumination(elongation),
@@ -508,9 +495,12 @@ pub fn update_light_and_clear(
         With<Sun>,
     >,
     mut clear: ResMut<ClearColor>,
+    cam: Res<FlyCam>,
     mut shadow_distance: Local<f32>,
 ) {
     let p = sky.sun();
+    // Above the low layer, the camera is in the sun.
+    let cloud = cloud_seen(sky.cloud, cam.pos.y);
     let d = p.direction();
     let dir = Vec3::new(d[0] as f32, d[1] as f32, d[2] as f32);
     if let Ok((mut t, mut light, mut cascades)) = sun.single_mut() {
@@ -524,9 +514,9 @@ pub fn update_light_and_clear(
         // Never exactly vertical (looking_to needs a non-parallel up).
         *t = Transform::default().looking_to(-dir, Vec3::new(0.0, 1.0, 1e-3).normalize());
         light.illuminance =
-            (12_000.0 * light_intensity(p.visible_elevation) * (1.0 - 0.8 * sky.cloud)) as f32;
+            (12_000.0 * light_intensity(p.visible_elevation) * (1.0 - 0.8 * cloud)) as f32;
     }
-    let c = horizon_color(p.visible_elevation, sky.cloud);
+    let c = horizon_color(p.visible_elevation, cloud);
     clear.0 = Color::linear_rgb(c[0], c[1], c[2]);
 }
 
@@ -547,6 +537,8 @@ pub struct SkyUniform {
     pub aurora: Vec4,
     /// xyz: towards the north celestial pole.
     pub pole: Vec4,
+    /// xy: drift of the clouds' detail, m.
+    pub clouds: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -565,6 +557,10 @@ pub struct SkyMaterial {
     #[texture(5)]
     #[sampler(6)]
     pub aurora: Option<Handle<Image>>,
+    /// The weather over the world ([`crate::weather::WeatherMap`]): the cloud layers.
+    #[texture(7)]
+    #[sampler(8)]
+    pub weather: Option<Handle<Image>>,
 }
 
 /// Material of the aurora dome (`aurora_pass.wesl`): the sky uniforms only.
@@ -708,13 +704,24 @@ pub struct SkyDome;
 #[derive(Component)]
 pub struct StarField;
 
+#[derive(ShaderType, Clone, Copy, Debug, Default, Reflect, PartialEq)]
+pub struct StarUniform {
+    /// x: visibility; y: camera height (m); z: `k = 1 / (2 R_vis)`; w: unused.
+    pub u: Vec4,
+    /// xy: camera world x and z (m, wrapped); zw: drift of the clouds' detail (m).
+    pub cam: Vec4,
+}
+
 /// Material of the stars (`stars.wesl`): vertex colours added to the sky, hidden below the
-/// limb.
+/// limb and behind the clouds.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct StarMaterial {
-    /// x: visibility; y: camera height (m); z: `k = 1 / (2 R_vis)`; w: unused.
     #[uniform(0)]
-    pub u: Vec4,
+    pub u: StarUniform,
+    /// The weather over the world ([`crate::weather::WeatherMap`]).
+    #[texture(1)]
+    #[sampler(2)]
+    pub weather: Option<Handle<Image>>,
 }
 
 impl Material for StarMaterial {
@@ -844,6 +851,7 @@ pub fn setup_sky(
     mut star_materials: ResMut<Assets<StarMaterial>>,
     mut images: ResMut<Assets<Image>>,
     ground: Res<GroundAlbedo>,
+    weather: Res<crate::weather::WeatherMap>,
 ) {
     let moon_map = load_moon_map(&mut images);
     let dome = meshes.add(dome_mesh(DOME_RADIUS));
@@ -882,6 +890,7 @@ pub fn setup_sky(
             moon_map,
             ground: Some(ground.0.clone()),
             aurora: Some(aurora),
+            weather: Some(weather.texture.clone()),
             ..default()
         })),
         Transform::default(),
@@ -890,7 +899,10 @@ pub fn setup_sky(
         NotShadowReceiver,
         SkyDome,
     ));
-    let stars = star_materials.add(StarMaterial::default());
+    let stars = star_materials.add(StarMaterial {
+        weather: Some(weather.texture.clone()),
+        ..default()
+    });
     commands.insert_resource(StarHandle(stars.clone()));
     let catalogue = crate::stars::load();
     let limit = settings.star_mag_limit;
@@ -942,6 +954,7 @@ pub fn update_sky(
     info: Res<WorldInfo>,
     settings: Res<FlySettings>,
     cam: Res<FlyCam>,
+    weather: Res<crate::weather::WeatherMap>,
     camera: CameraQuery,
     mut dome: DomeQuery,
     mut aurora_dome: AuroraDomeQuery,
@@ -997,6 +1010,7 @@ pub fn update_sky(
             FRAC_PI_2,
         ))
         .extend(0.0),
+        clouds: Vec4::new(weather.drift[0] as f32, weather.drift[1] as f32, 0.0, 0.0),
     };
     if let Ok((mut t, m)) = dome.single_mut() {
         t.translation = cam_t.translation;
@@ -1024,11 +1038,19 @@ pub fn update_sky(
     if let Some(sm) = star_mat
         && let Some(mut m) = star_materials.get_mut(&sm.0)
     {
-        // Visible at night (§2.8) or above most of the air, never through the clouds.
+        // Visible at night (§2.8) or above most of the air; the clouds hide them per pixel.
         let night = aurora_night_factor(p.visible_elevation);
-        let vis = star_visibility(night, cam.pos.y, f64::from(k), sky.cloud) as f32;
-        let u = Vec4::new(vis, cam.pos.y as f32, k, 0.0);
-        if (m.u - u).abs().max_element() > 1e-3 {
+        let vis = star_visibility(night, cam.pos.y, f64::from(k)) as f32;
+        let u = StarUniform {
+            u: Vec4::new(vis, cam.pos.y as f32, k, 0.0),
+            cam: Vec4::new(
+                nascio_core::torus::wrap_f64(cam.pos.x) as f32,
+                nascio_core::torus::wrap_f64(cam.pos.z) as f32,
+                weather.drift[0] as f32,
+                weather.drift[1] as f32,
+            ),
+        };
+        if m.u != u {
             m.u = u;
         }
     }
@@ -1093,6 +1115,7 @@ impl Plugin for SkyPlugin {
         bevy::asset::embedded_asset!(app, "stars.wesl");
         bevy::asset::embedded_asset!(app, "aurora_pass.wesl");
         bevy::shader::load_shader_library!(app, "aurora.wesl");
+        bevy::shader::load_shader_library!(app, "clouds.wesl");
         app.add_plugins((
             MaterialPlugin::<SkyMaterial>::default(),
             MaterialPlugin::<AuroraMaterial>::default(),
@@ -1171,6 +1194,32 @@ mod tests {
         }
         for src in [include_str!("curvature.wesl"), include_str!("aurora.wesl")] {
             assert!(src.contains("import nascio_viewer::sun::"));
+        }
+    }
+
+    /// The low cloud layer is where the camera leaves the grey air, and every cell of the
+    /// clouds' noise divides the world (invariant 4: the clouds wrap on the torus).
+    #[test]
+    fn cloud_layers_match_and_wrap() {
+        let clouds = include_str!("clouds.wesl");
+        assert!(clouds.contains(&format!("const CLOUD_LOW_M: f32 = {AIR_CLOUD_LOW:.1};")));
+        let mut cells = 0;
+        for call in clouds.split("cloud_noise(q, vec2<f32>(").skip(1) {
+            let args = &call[..call.find(')').expect("cell")];
+            for c in args.split(',') {
+                let c: f64 = c.trim().parse().expect("a literal cell");
+                assert_eq!(100_000.0 % c, 0.0, "cell {c} m");
+                cells += 1;
+            }
+        }
+        assert!(cells >= 7, "{cells} cells read");
+        for src in [
+            include_str!("sky.wesl"),
+            include_str!("stars.wesl"),
+            include_str!("curvature.wesl"),
+        ] {
+            assert!(src.contains("import nascio_viewer::clouds::"));
+            assert!(!src.contains("fn cloud_noise"));
         }
     }
 
@@ -1282,7 +1331,7 @@ mod tests {
         assert!(g[1] < 0.15, "20 km: {}", g[1]);
         assert!(g[2] < 1e-4, "100 km: {}", g[2]);
         // By day: no stars on the ground nor at 5 km, fading in at 20 km, all at 100 km.
-        let day = |h: f64| star_visibility(0.0, h, k, 0.0);
+        let day = |h: f64| star_visibility(0.0, h, k);
         assert_eq!(day(0.0), 0.0);
         assert_eq!(day(5_000.0), 0.0);
         assert!(
@@ -1291,9 +1340,6 @@ mod tests {
             day(20_000.0)
         );
         assert!(day(100_000.0) > 0.99);
-        // Clouds hide them from below the deck only.
-        assert_eq!(star_visibility(1.0, 100.0, k, 1.0), 0.0);
-        assert!(star_visibility(1.0, 10_000.0, k, 1.0) > 0.99);
     }
 
     #[test]

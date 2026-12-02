@@ -398,6 +398,15 @@ impl Seed {
         self.value
     }
 
+    /// The weather key (spec §4.7): `blake3("nascio-weather" ‖ text)[..8]`. It does not give
+    /// the seed back, so it may be sent to the clients.
+    pub fn weather_key(&self) -> u64 {
+        let mut h = blake3::Hasher::new();
+        h.update(b"nascio-weather");
+        h.update(self.text.as_bytes());
+        u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().expect("8 bytes"))
+    }
+
     /// The text as a folder name part (`world-<this>`): letters, digits, `-` and `_` kept,
     /// anything else replaced by `_`.
     pub fn file_name(&self) -> String {
@@ -472,6 +481,9 @@ pub struct WorldConfig {
     pub biomes: BiomeConfig,
     #[serde(default)]
     pub geology: GeologyConfig,
+    /// Weather (spec §4.7): read at run time only, the generation ignores it.
+    #[serde(default)]
+    pub weather: nascio_weather::WeatherConfig,
 }
 
 impl WorldConfig {
@@ -490,6 +502,7 @@ impl WorldConfig {
             climate: ClimateConfig::default(),
             biomes: BiomeConfig::default(),
             geology: GeologyConfig::default(),
+            weather: nascio_weather::WeatherConfig::default(),
         }
     }
 
@@ -514,6 +527,9 @@ impl WorldConfig {
         self.geology
             .validate()
             .map_err(|e| anyhow::anyhow!("geology: {e}"))?;
+        self.weather
+            .validate()
+            .map_err(|e| anyhow::anyhow!("weather: {e}"))?;
         Ok(())
     }
 

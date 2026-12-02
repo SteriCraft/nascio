@@ -704,7 +704,7 @@ fn horizon(dir: PathBuf, sites: u64, seed: u64, quality: u8) -> anyhow::Result<(
         world.config.generator_version
     );
     let t = Instant::now();
-    let sky = nascio_server::horizon::world_sky(&world, &terrain)?;
+    let sky = nascio_server::horizon::world_sky(&world, &terrain, None)?;
     let sky_s = t.elapsed().as_secs_f64();
     let climate = nascio_server::horizon::reduced_climate(&world)?;
     let climate_z = zstd::bulk::compress(&postcard::to_stdvec(&climate)?, 9)?;

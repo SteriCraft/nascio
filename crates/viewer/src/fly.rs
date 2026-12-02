@@ -2035,6 +2035,7 @@ pub fn hud(
     climate: Option<Res<crate::sky::ClimateMaps>>,
     time: Res<Time<Real>>,
     water: Res<crate::underwater::Submersion>,
+    weather: Res<crate::weather::Weather>,
 ) -> Result {
     let ctx = contexts.ctx_mut()?;
     let p = cam.pos;
@@ -2132,6 +2133,7 @@ pub fn hud(
         &settings,
         &cam,
         climate.as_deref(),
+        weather.0.as_deref(),
         ground,
         under,
         water.depth_m,
@@ -2322,6 +2324,7 @@ fn clock(
     settings: &FlySettings,
     cam: &FlyCam,
     climate: Option<&crate::sky::ClimateMaps>,
+    weather: Option<&nascio_weather::WeatherModel>,
     ground: f64,
     under: Option<(f64, Option<f64>, String, bool)>,
     water_depth: Option<f64>,
@@ -2333,11 +2336,17 @@ fn clock(
     let p = cam.pos;
     // Under water, the air is the one at the surface above.
     let air_h = p.y + water_depth.unwrap_or(0.0);
+    // The weather at the camera (spec §4.7): its pressure anomaly scales the air's pressure.
+    let w = weather.map(|m| m.point(t_days, p.x, p.z));
+    let anomaly = w.map_or(1.0, |w| w.pressure_hpa / info.atmosphere.sea_level_hpa);
     let air = climate
         .and_then(|c| c.surface_at(p.x, p.z, day, ground, info.lapse_rate_c_per_m))
         .map(|s| {
-            info.atmosphere
-                .air(&s, air_h, local, info.lapse_rate_c_per_m)
+            let mut a = info
+                .atmosphere
+                .air(&s, air_h, local, info.lapse_rate_c_per_m);
+            a.pressure_hpa *= anomaly;
+            a
         });
     egui::Area::new(egui::Id::new("clock"))
         .anchor(egui::Align2::RIGHT_TOP, [-10.0, 10.0])
@@ -2378,6 +2387,9 @@ fn clock(
                         ui.monospace(format!("temperature {:6.1} °C", a.temperature_c));
                         ui.monospace(format!("humidity    {:6.0} %", a.humidity * 100.0));
                         ui.monospace(format!("pressure    {:6.1} hPa", a.pressure_hpa));
+                        if let Some(w) = &w {
+                            weather_lines(ui, w);
+                        }
                     }
                     None => {
                         ui.monospace(format!(
@@ -2388,6 +2400,34 @@ fn clock(
                 }
             });
         });
+}
+
+/// Wind, clouds and precipitation at the camera (spec §4.7).
+fn weather_lines(ui: &mut egui::Ui, w: &nascio_weather::Weather) {
+    let (u, v) = w.wind;
+    ui.monospace(format!(
+        "wind        {:6.1} m/s from {}",
+        u.hypot(v),
+        crate::weather::wind_from(u, v)
+    ));
+    ui.monospace(format!(
+        "clouds      {:6.0} %  (mid {:.0}, high {:.0})",
+        w.cover_low * 100.0,
+        w.cover_mid * 100.0,
+        w.cover_high * 100.0
+    ));
+    if w.precip_mm_day < 0.05 {
+        ui.monospace("precip.       none");
+    } else {
+        let kind = if w.snow_share > 0.66 {
+            "snow"
+        } else if w.snow_share > 0.33 {
+            "sleet"
+        } else {
+            "rain"
+        };
+        ui.monospace(format!("{kind:<11} {:6.1} mm/day", w.precip_mm_day));
+    }
 }
 
 /// Entering the 3D mode: every column is re-evaluated by [`column_visibility`].

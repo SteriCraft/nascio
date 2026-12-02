@@ -1,10 +1,10 @@
 // Aurorae (spec §2.7): curtains on the geographic ring around the seam band, at a few
 // kilometres of altitude. The view ray meets the displayed (lowered) shell `y = H − k·d²`, so
-// the ring is seen far away, low on the horizon. Night only (e_vis at the curtain), masked by
-// clouds. Drawn at a quarter of the screen resolution (`aurora_pass.wesl`), then blurred and
+// the ring is seen far away, low on the horizon. Night only (e_vis at the curtain); the sky
+// dome hides them behind the clouds. Drawn at a quarter of the screen resolution (`aurora_pass.wesl`), then blurred and
 // added by the sky dome (`sky.wesl`).
 
-import nascio_viewer::atmosphere::{Air, air_below_limb, air_cloud, air_density};
+import nascio_viewer::atmosphere::{Air, air_below_limb, air_density};
 import nascio_viewer::sun::local_sun;
 
 const WORLD: f32 = 100000.0;
@@ -28,6 +28,8 @@ struct Sky {
     aurora: vec4<f32>,
     // xyz: towards the north celestial pole; w: unused.
     pole: vec4<f32>,
+    // xy: drift of the clouds' detail (m, `clouds.wesl`); zw: unused.
+    clouds: vec4<f32>,
 }
 
 fn sky_air(sky: Sky) -> Air {
@@ -115,14 +117,13 @@ fn bayer4(p: vec2<f32>) -> f32 {
     return (f32(m[y * 4u + x]) + 0.5) / 16.0;
 }
 
-// Aurora light seen along `d` from pixel `pixel`: hidden below the limb and by the clouds,
-// lost in a bright sky (only twilight and night skies show it).
+// Aurora light seen along `d` from pixel `pixel`: hidden below the limb, lost in a bright sky
+// (only twilight and night skies show it).
 fn aurora_seen(sky: Sky, d: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     let air = sky_air(sky);
     if air_below_limb(air, d) {
         return vec3<f32>(0.0);
     }
     let day_k = smoothstep(-2.0 * DEG, 15.0 * DEG, sky.sun.w);
-    let clear = 1.0 - air_cloud(air);
-    return aurora(sky, d, bayer4(pixel)) * clear * (1.0 - 0.95 * day_k * air_density(air.h));
+    return aurora(sky, d, bayer4(pixel)) * (1.0 - 0.95 * day_k * air_density(air.h));
 }

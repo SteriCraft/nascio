@@ -36,6 +36,7 @@ mod textures;
 mod theme;
 mod tiles;
 mod underwater;
+mod weather;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -415,6 +416,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     .insert_resource(sea::SeaState::new(&render_cfg.sea, &wind))
     .insert_resource(shore::InitialDebug(shore_debug))
     .add_plugins(sky::SkyPlugin)
+    .init_resource::<weather::Weather>()
     .insert_resource(ClimateSource(
         local
             .as_mut()
@@ -499,7 +501,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 (fly::place_camera, underwater::detect_submersion).chain(),
                 player::field_of_view,
                 remote::draw_players,
-                sky::update_sky_state,
+                (weather::update_weather_map, sky::update_sky_state),
                 sky::update_light_and_clear,
                 sky::update_sky,
                 sky::update_aurora_camera,
@@ -646,8 +648,8 @@ impl LocalWorld {
                 )
             }
         };
-        // Cloud, snow, temperature and humidity harmonics, the diurnal range and the fine
-        // elevation (snow line, HUD weather) for the 3D mode.
+        // Cloud, snow, temperature, humidity, precipitation and wind harmonics, the diurnal
+        // range and the fine elevation (snow line, weather) for the 3D mode.
         let climate = World {
             config: world.config.clone(),
             layers: world
@@ -659,6 +661,9 @@ impl LocalWorld {
                         "snow_fraction_",
                         "temperature_",
                         "humidity_",
+                        "precipitation_",
+                        "wind_u_",
+                        "wind_v_",
                     ]
                     .iter()
                     .any(|p| l.name.starts_with(p))
@@ -718,6 +723,10 @@ fn adopt_remote(
         Ok(c) => maps.replace(sky::ClimateParts::from_sky(c), &mut images),
         Err(e) => error!("the server's climate: {e:#}"),
     }
+    match sky.weather_model() {
+        Ok(m) => commands.insert_resource(weather::Weather(Some(Arc::new(m)))),
+        Err(e) => error!("the server's weather: {e:#}"),
+    }
     ground.replace(&sky.ground, &mut images);
     horizon.set_colors(horizon::WaterColors::new(&remote.blocks));
     commands.insert_resource(tiles::TileStore::new(tiles::TileSource::Remote(
@@ -755,6 +764,19 @@ fn setup(
     }
     let block_array = images.add(array.unwrap_or_else(textures::placeholder));
     commands.insert_resource(textures::BlockArray(block_array.clone()));
+    if let Some((world, _)) = &source.0 {
+        let started = std::time::Instant::now();
+        match weather::from_world(world) {
+            Ok(m) => {
+                info!(
+                    "weather calibrated in {:.1} s",
+                    started.elapsed().as_secs_f64()
+                );
+                commands.insert_resource(weather::Weather(Some(Arc::new(m))));
+            }
+            Err(e) => error!("weather: {e:#}"),
+        }
+    }
     let (maps, ground) = match &source.0 {
         Some((world, terrain)) => (
             sky::ClimateMaps::new(sky::ClimateParts::from_world(world), &mut images),
@@ -767,7 +789,15 @@ fn setup(
     };
     let ground_handle = ground.0.clone();
     commands.insert_resource(ground);
-    let climate = maps.texture.clone();
+    let weather_map = weather::WeatherMap::new(&mut images);
+    let textures = curvature::CurvedTextures {
+        climate: maps.texture.clone(),
+        ground: ground_handle.clone(),
+        blocks: block_array.clone(),
+        shore: shore_handle.clone(),
+        weather: weather_map.texture.clone(),
+    };
+    commands.insert_resource(weather_map);
     let frame = curvature::CurvedFrame::new(&mut buffers);
     let frame_handle = frame.0.clone();
     commands.insert_resource(frame);
@@ -814,10 +844,7 @@ fn setup(
             ..default()
         },
         frame_handle.clone(),
-        climate.clone(),
-        ground_handle.clone(),
-        block_array.clone(),
-        shore_handle.clone(),
+        textures.clone(),
     ));
     let water = materials.add(curvature::material(
         StandardMaterial {
@@ -829,10 +856,7 @@ fn setup(
             ..default()
         },
         frame_handle.clone(),
-        climate.clone(),
-        ground_handle.clone(),
-        block_array.clone(),
-        shore_handle.clone(),
+        textures.clone(),
     ));
     // Foliage: cut out by the alpha of its texture (`curvature.wesl`, and its prepass for the
     // shadows), not blended: no sorting, depth written. Opaque when "Ombres alpha" is off
@@ -847,10 +871,7 @@ fn setup(
             ..default()
         },
         frame_handle.clone(),
-        climate.clone(),
-        ground_handle.clone(),
-        block_array.clone(),
-        shore_handle.clone(),
+        textures.clone(),
     ));
     commands.insert_resource(fly::TerrainMaterials {
         opaque,
@@ -868,10 +889,7 @@ fn setup(
             ..default()
         },
         frame_handle.clone(),
-        climate.clone(),
-        ground_handle.clone(),
-        block_array.clone(),
-        shore_handle.clone(),
+        textures.clone(),
     ));
     commands.insert_resource(horizon::HorizonMaterial(horizon));
 }
@@ -890,6 +908,10 @@ struct AutoScreenshot {
 const SETTLE_FRAMES: u32 = 20;
 /// Capture anyway after this many frames.
 const MAX_SCREENSHOT_FRAMES: u32 = 30_000;
+/// The capture waits at least this many frames: Bevy compiles the pipelines in the
+/// background, and a mesh whose pipeline is not ready yet is not drawn (the relief's shader,
+/// the largest, can take a few seconds).
+const MIN_SCREENSHOT_FRAMES: u32 = 600;
 
 fn auto_screenshot(
     mut commands: Commands,
@@ -906,7 +928,9 @@ fn auto_screenshot(
     };
     shot.settled = if loaded { shot.settled + 1 } else { 0 };
     match shot.shot_at {
-        None if shot.settled >= SETTLE_FRAMES || shot.frame >= MAX_SCREENSHOT_FRAMES => {
+        None if (shot.settled >= SETTLE_FRAMES && shot.frame >= MIN_SCREENSHOT_FRAMES)
+            || shot.frame >= MAX_SCREENSHOT_FRAMES =>
+        {
             // What the capture shows, for comparisons (resident memory: Linux only).
             let rss = std::fs::read_to_string("/proc/self/status")
                 .ok()

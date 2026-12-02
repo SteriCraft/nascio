@@ -8,8 +8,10 @@
 use nascio_chunk::horizon::{HorizonTile, HorizonVertex, Surface, TILE, TileKey};
 use nascio_protocol::horizon::{decode_tile, encode_tile};
 use nascio_protocol::sky::{
-    FIELDS, Field, GroundColors, HARMONIC_QUANTITIES, ReducedClimate, SkyWorld, WorldSky,
+    FIELDS, Field, GroundColors, HARMONIC_QUANTITIES, ReducedClimate, SkyWorld, WeatherSky,
+    WorldSky,
 };
+use nascio_weather::Calibration;
 
 /// Words that would reveal what lies under the surface.
 const GEOLOGY: [&str; 16] = [
@@ -32,11 +34,14 @@ const GEOLOGY: [&str; 16] = [
 ];
 
 /// The only climate quantities sent.
-const ALLOWED: [&str; 6] = [
+const ALLOWED: [&str; 9] = [
     "cloud_cover_",
     "snow_fraction_",
     "temperature_",
     "humidity_",
+    "precipitation_",
+    "wind_u_",
+    "wind_v_",
     "diurnal_range",
     "cell_height",
 ];
@@ -68,12 +73,23 @@ fn world_sky_holds_settings_climate_and_colours_only() {
         },
         climate: ReducedClimate { fields: vec![] },
         ground: GroundColors { rgb: vec![] },
+        weather: WeatherSky {
+            key: 0,
+            config: Default::default(),
+            calibration: Calibration {
+                rows: 0,
+                seasons: 0,
+                quantiles: 0,
+                table: vec![],
+            },
+        },
     };
     // Exhaustive patterns: a new field does not compile until it is listed here.
     let WorldSky {
         world,
         climate,
         ground,
+        weather,
     } = sky;
     let SkyWorld {
         clock: _,
@@ -90,6 +106,13 @@ fn world_sky_holds_settings_climate_and_colours_only() {
         } = f;
     }
     let GroundColors { rgb: _ } = ground;
+    // The weather key is derived from the seed by a one-way hash; the settings and the
+    // calibration are weather only.
+    let WeatherSky {
+        key: _,
+        config: _,
+        calibration: _,
+    } = weather;
 }
 
 #[test]

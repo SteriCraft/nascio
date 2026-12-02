@@ -12,9 +12,10 @@
 // (latitude from z, hour angle from x, δ_eff and the seam band from the seam distance), so the
 // terminator, the seam twilight band and distant sunsets show on the horizon. Direct light
 // fades in from 0° to +10° of e_vis, sky light from −6° to +10° (§2.5). Shadows come from Bevy's cascades of the
-// camera's sun (the sun barely moves over the shadow range). Clouds (max of c_min(s) and the
-// weather) dim the direct light. Seasonal snow is a thin layer on upward faces only (no sides,
-// no undersides: author's decision); the snow cover of the 160 m climate cell is
+// camera's sun (the sun barely moves over the shadow range). The cloud layers of the weather
+// (`clouds.wesl`) cast their shadows where the ray to the sun crosses them, grey the sky light
+// under their cover, and are drawn between the camera and the relief. Seasonal snow is a thin
+// layer on upward faces only (no sides, no undersides: author's decision); the snow cover of the 160 m climate cell is
 // corrected by the lapse rate between the fragment's height and the cell's mean height, so
 // the snow line follows the fine relief. Haze and the far edge of the relief use the same air
 // as the sky dome (`atmosphere.wesl`), so they match it at every height (pre-M6).
@@ -30,6 +31,7 @@ import bevy_pbr::render::{
     shadows,
 };
 import nascio_viewer::atmosphere::{Air, air_colour, air_haze, air_seam_without_band, atmosphere};
+import nascio_viewer::clouds::{cloud_cover, cloud_shadow, clouds_over};
 import nascio_viewer::sun::{LocalSun, local_sun};
 @if(PACKED_VERTEX) import nascio_viewer::packed::unpack;
 
@@ -48,8 +50,10 @@ struct Curved {
     // xyz: towards the visible sun at the camera; w: e_vis at the camera (rad).
     air: vec4<f32>,
     // x: cloud cover at the camera; y, z: horizontal distances where the relief starts and
-    // ends fading into the sky (m); w: forced weather cloud cover, < 0 when not forced.
+    // ends fading into the sky (m); w: unused.
     haze: vec4<f32>,
+    // xy: drift of the clouds' detail (m, `clouds.wesl`); zw: unused.
+    clouds: vec4<f32>,
     // The sea (`sea::SeaState::gpu`): [0] x: waves on; y, z: Jacobians of full and no foam;
     // w: slope variance of the ripples shorter than the waves; [1] x: whitecap cover.
     sea: array<vec4<f32>, 2>,
@@ -67,7 +71,8 @@ struct Curved {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> curved: Curved;
-// r: weather cloud cover, g: snow cover, b: temperature ((T + 50 °C) / 100), a: mean height of
+// r: climate cloud cover (unused: the clouds come from the weather map), g: snow cover,
+// b: temperature ((T + 50 °C) / 100), a: mean height of
 // the climate cell (/ 3 500 m), over the whole world (repeat sampler).
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var climate_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var climate_smp: sampler;
@@ -95,6 +100,9 @@ struct Curved {
 // the material channel `y` is -2 (`horizon::HORIZON_TEXTURE`); a white texel elsewhere.
 @group(constants::MATERIAL_BIND_GROUP) @binding(113) var horizon_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(114) var horizon_smp: sampler;
+// The weather map (`weather::WeatherMap`, repeat sampler): the cloud layers and their shadows.
+@group(constants::MATERIAL_BIND_GROUP) @binding(115) var weather_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(116) var weather_smp: sampler;
 
 const WORLD: f32 = 100000.0;
 const LIGHT_FADE: f32 = 0.17453292; // 10°
@@ -683,10 +691,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     let climate = textureSample(climate_tex, climate_smp, vec2<f32>(wx, wz) / WORLD);
-    let c_min = 1.0 - smoothstep(curved.seam.z, curved.seam.w, sun.s);
-    // `haze.w` >= 0 forces the weather cloud cover (captures).
-    let weather = select(climate.r, curved.haze.w, curved.haze.w >= 0.0);
-    let cloud = max(c_min, weather);
+    // Low cover over the fragment (c_min of the seam included in the map; forced by
+    // `--clouds`), for the sky light.
+    let cloud = cloud_cover(textureSampleLevel(weather_tex, weather_smp, vec2<f32>(wx, wz) / WORLD, 0.0));
 
     // Seasonal snow: a thin layer on the upward faces of land blocks (not on water), never on
     // their sides or undersides (author's decision). Foliage keeps a hint of green on top.
@@ -704,7 +711,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         albedo *= mix(1.0, 0.6, swash.wet);
     }
 
-    let direct = smoothstep(0.0, LIGHT_FADE, sun.e_vis) * curved.light.y * (1.0 - 0.8 * cloud);
+    let shade = cloud_shadow(vec2<f32>(wx, wz), hf, sun.dir, footprint, weather_tex, weather_smp, curved.clouds.xy);
+    let direct = smoothstep(0.0, LIGHT_FADE, sun.e_vis) * curved.light.y * shade;
     let sky = smoothstep(SKY_LOW, LIGHT_FADE, sun.e_vis);
     let warm = smoothstep(0.0, 0.35, sun.e_vis);
     let sun_color = mix(vec3<f32>(1.0, 0.6, 0.35), vec3<f32>(1.0, 0.96, 0.9), warm);
@@ -782,9 +790,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let dip = sqrt(4.0 * max(air.k, 0.0) * max(air.h, 0.0));
         let ground_behind = 1.0 - smoothstep(-dip - 0.002, -dip + 0.002, t);
         if ground_behind > 0.0 {
-            color = mix(color, atmosphere(air, d, ground_tex, ground_smp), edge * ground_behind);
+            color = mix(color, atmosphere(air, d, ground_tex, ground_smp, weather_tex, weather_smp), edge * ground_behind);
         }
     }
+    // The cloud layers between the camera and the relief.
+    let pix = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    color = clouds_over(air, d, length(rel), pix, color, weather_tex, weather_smp, curved.clouds.xy).rgb;
 
     if curved.shore[1].y > 0.5 && n.y > 0.5 {
         color = shore_debug(rel, max(footprint, 0.05), curved.shore[1].y);

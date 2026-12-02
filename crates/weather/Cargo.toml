@@ -1,0 +1,19 @@
+[package]
+name = "nascio-weather"
+description = "Deterministic weather of Nascio: a pure function of the reduced climate, a key and the game time"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+nascio-core.workspace = true
+serde.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

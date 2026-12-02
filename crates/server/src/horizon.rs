@@ -1,6 +1,6 @@
 //! What the server sends for the far view (spec §7, §8): horizon tiles, built on demand and
-//! shared by every client, and `WorldSky` (settings, reduced climate, far ground), built once at
-//! start.
+//! shared by every client, and `WorldSky` (settings, reduced climate, far ground, weather
+//! inputs), built once at start.
 //!
 //! Both show the generated world: the players' edits do not reach the horizon (known limit,
 //! `decisions.md`). Neither carries geology nor the seed (`crates/protocol/tests/no_geology.rs`).
@@ -9,12 +9,12 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, ensure};
+use std::path::Path;
+
+use anyhow::Context;
 use nascio_chunk::horizon::TileKey;
-use nascio_core::climate::Harmonics;
 use nascio_protocol::sky::{
-    CLIMATE_RES, Field, GROUND_RES, GroundColors, HARMONIC_QUANTITIES, ReducedClimate, SkyWorld,
-    WorldSky, components,
+    GROUND_RES, GroundColors, LayerValues, ReducedClimate, SkyWorld, WeatherSky, WorldSky,
 };
 use nascio_voxel::Terrain;
 use nascio_worldgen::world_io::{Layer, World};
@@ -90,91 +90,58 @@ impl TileCache {
     }
 }
 
-/// Values of a layer averaged (or sampled, if its side is not a multiple) on `res²` cells.
-fn reduce(layer: &Layer, res: usize, f: impl Fn(usize) -> f64) -> Vec<f64> {
-    let (w, h) = (layer.width, layer.height);
-    let mut out = Vec::with_capacity(res * res);
-    for j in 0..res {
-        for i in 0..res {
-            if w % res == 0 && h % res == 0 {
-                let (rx, rz) = (w / res, h / res);
-                let mut sum = 0.0;
-                for fj in j * rz..(j + 1) * rz {
-                    for fi in i * rx..(i + 1) * rx {
-                        sum += f(fj * w + fi);
-                    }
-                }
-                out.push(sum / (rx * rz) as f64);
-            } else {
-                let fi = ((i as f64 + 0.5) * w as f64 / res as f64) as usize;
-                let fj = ((j as f64 + 0.5) * h as f64 / res as f64) as usize;
-                out.push(f(fj.min(h - 1) * w + fi.min(w - 1)));
-            }
-        }
-    }
-    out
-}
-
 fn layer<'a>(world: &'a World, name: &str) -> anyhow::Result<&'a Layer> {
     world
         .layer(name)
         .with_context(|| format!("the world has no {name} layer (generated before M5?)"))
 }
 
-/// The reduced climate: the [`nascio_protocol::sky::FIELDS`] on [`CLIMATE_RES`]² cells.
+/// The reduced climate: the [`nascio_protocol::sky::FIELDS`] on
+/// [`nascio_protocol::sky::CLIMATE_RES`]² cells.
 pub fn reduced_climate(world: &World) -> anyhow::Result<ReducedClimate> {
-    let mut fields = Vec::new();
-    for q in HARMONIC_QUANTITIES {
-        let parts = ["x0", "a1", "p1", "a2", "p2"]
-            .map(|s| layer(world, &format!("{q}_{s}")))
-            .into_iter()
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        let w = parts[0].width;
-        ensure!(
-            parts
-                .iter()
-                .all(|l| l.width == w && l.height == parts[0].height),
-            "{q}: harmonics of different sizes"
-        );
-        let harmonic = |k: usize| Harmonics {
-            x0: parts[0].data.get_f64(k),
-            a1: parts[1].data.get_f64(k),
-            p1: parts[2].data.get_f64(k),
-            a2: parts[3].data.get_f64(k),
-            p2: parts[4].data.get_f64(k),
-        };
-        // Averaged as cartesian components: the phases wrap, their components do not.
-        for c in 0..5 {
-            let v = reduce(parts[0], CLIMATE_RES, |k| components(&harmonic(k))[c]);
-            fields.push(Field::new(&v));
-        }
-    }
-    let diurnal = layer(world, "diurnal_range")?;
-    fields.push(Field::new(&reduce(diurnal, CLIMATE_RES, |k| {
-        diurnal.data.get_f64(k)
-    })));
-    // Mean height of the cell, the sea counted as 0 m (the climate's own cell height).
-    let e = layer(world, "elevation")?;
-    fields.push(Field::new(&reduce(e, CLIMATE_RES, |k| {
-        e.data.get_f64(k).max(0.0)
-    })));
-    Ok(ReducedClimate { fields })
+    ReducedClimate::from_layers(|name| {
+        let l = layer(world, name)?;
+        Ok(LayerValues {
+            width: l.width,
+            height: l.height,
+            values: (0..l.width * l.height).map(|k| l.data.get_f64(k)).collect(),
+        })
+    })
 }
 
-/// `WorldSky` of a world, compressed.
-pub fn world_sky(world: &World, terrain: &Terrain) -> anyhow::Result<Vec<u8>> {
+/// The settings of a world the sky needs.
+fn sky_world(world: &World) -> SkyWorld {
     let c = &world.config;
+    SkyWorld {
+        clock: c.clock,
+        astro: c.astro,
+        lapse_rate_c_per_m: c.climate.lapse_rate_c_per_m,
+        atmosphere: c.atmosphere,
+    }
+}
+
+/// `WorldSky` of a world, compressed. The weather's calibration is kept in `cache_dir` (if
+/// given) while its inputs do not change.
+pub fn world_sky(
+    world: &World,
+    terrain: &Terrain,
+    cache_dir: Option<&Path>,
+) -> anyhow::Result<Vec<u8>> {
+    let c = &world.config;
+    let sky = sky_world(world);
+    let climate = reduced_climate(world)?;
+    let key = c.seed.weather_key();
+    let weather = match cache_dir {
+        Some(dir) => WeatherSky::load_or_compute(dir, &sky, &climate, key, &c.weather)?,
+        None => WeatherSky::compute(&sky, &climate, key, &c.weather)?,
+    };
     WorldSky {
-        world: SkyWorld {
-            clock: c.clock,
-            astro: c.astro,
-            lapse_rate_c_per_m: c.climate.lapse_rate_c_per_m,
-            atmosphere: c.atmosphere,
-        },
-        climate: reduced_climate(world)?,
+        world: sky,
+        climate,
         ground: GroundColors {
             rgb: nascio_voxel::horizon::ground_colors(terrain, GROUND_RES),
         },
+        weather,
     }
     .compress()
 }

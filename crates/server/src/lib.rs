@@ -221,9 +221,10 @@ impl RunningServer {
             threads_n,
         ));
         let started = std::time::Instant::now();
-        let sky: Arc<[u8]> = horizon::world_sky(world, &terrain)?.into();
+        let sky: Arc<[u8]> =
+            horizon::world_sky(world, &terrain, Some(&data_dir.join("server")))?.into();
         crate::say!(
-            "sky and far ground ready: {} KB in {:.1} s",
+            "sky, far ground and weather ready: {} KB in {:.1} s",
             sky.len() >> 10,
             started.elapsed().as_secs_f64()
         );

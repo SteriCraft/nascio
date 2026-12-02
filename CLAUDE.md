@@ -27,6 +27,7 @@ Documents de référence, à lire avant toute tâche importante :
 ```
 crates/
   core/       nascio-core      maths du tore, coordonnées, constantes, temps et astronomie
+  weather/    nascio-weather   météo : fonction pure du climat réduit, d'une clé et du temps (§4.7)
   world/      nascio-world     données d'un monde lues par la génération des chunks : config,
                                grilles, bruit, fichiers, blocs, codes des couches, gisements
   worldgen/   nascio-worldgen  simulation macro (tectonique, érosion, climat, géologie) + CLI
@@ -49,7 +50,7 @@ out/          sorties générées (PNG, mondes de test), ignorées par git
 ```
 Plus tard : `web`.
 
-Sens des dépendances : `core` ← `chunk` ← `world` ← `worldgen` et `voxel` ; `physics` dépend de `core` et `chunk` (elle ne contient aucune génération) ; `protocol` et `client` ne dépendent que de `core`, `chunk` et `physics` ; `server` dépend de `voxel` et `protocol` (et, pour sa fenêtre, fonctionnalité `gui` active par défaut, de `worldgen`, Bevy et bevy_egui) ; `tools` et `viewer` dépendent de tout ; `atelier` dépend de `core`, `chunk`, `world`, `voxel`, Bevy et bevy_egui (son rendu simple est dupliqué de celui du client, qu'il ne touche pas). `voxel` ne dépend pas de `worldgen` (sauf pour ses tests). **`core` ne dépend d'aucun moteur graphique.** **`client` ne dépend d'aucune crate de génération** (`world`, `worldgen`, `voxel`), ce que vérifie `crates/client/tests/no_generation.rs`.
+Sens des dépendances : `core` ← `weather` (aucune génération : le client pourra s'en servir) ; `core` ← `chunk` ← `world` ← `worldgen` et `voxel`, `world` dépendant aussi de `weather` ; `physics` dépend de `core` et `chunk` (elle ne contient aucune génération) ; `protocol` et `client` ne dépendent que de `core`, `chunk`, `physics` et `weather` ; `server` dépend de `voxel` et `protocol` (et, pour sa fenêtre, fonctionnalité `gui` active par défaut, de `worldgen`, Bevy et bevy_egui) ; `tools` et `viewer` dépendent de tout ; `atelier` dépend de `core`, `chunk`, `world`, `voxel`, Bevy et bevy_egui (son rendu simple est dupliqué de celui du client, qu'il ne touche pas). `voxel` ne dépend pas de `worldgen` (sauf pour ses tests). **`core` ne dépend d'aucun moteur graphique.** **`client` ne dépend d'aucune crate de génération** (`world`, `worldgen`, `voxel`), ce que vérifie `crates/client/tests/no_generation.rs`.
 
 ## Invariants à ne jamais violer
 1. **Le tore partout.** Les coordonnées horizontales (x, z) sont périodiques, de période `WORLD_SIZE = 100_000`. Toute différence, distance, voisinage ou interpolation passe par les fonctions de `nascio-core::torus` (`wrap`, `delta`, `distance`…). On ne soustrait **jamais** deux coordonnées brutes. Les tests doivent couvrir les cas qui traversent la couture.
@@ -78,6 +79,7 @@ cargo run -p nascio-server --release -- out/world-nascio_dev_2026 --data out/ser
 cargo run -p nascio-viewer --release
 cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly
 cargo run -p nascio-atelier --release           # atelier : essences et structures
+cargo run -p nascio-tools --release --bin weather -- animate out/world-nascio_dev_2026   # météo : GIF dans out/weather
 ```
 Le serveur ouvre sa fenêtre sur la boîte de démarrage (`--nogui` pour s'en passer, avec le dossier du monde) ; le client ouvre son menu et ne lit aucun monde : ciel, climat réduit et horizon viennent du serveur, gardés dans `client-cache/` (`--fly` : vol libre sur un monde local, sans serveur).
 

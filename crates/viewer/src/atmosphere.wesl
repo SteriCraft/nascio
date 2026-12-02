@@ -26,9 +26,9 @@ const AIR_GAIN: f32 = 1.6;
 const AIR_WORLD: f32 = 100000.0;
 const AIR_FAR_ALBEDO: vec3<f32> = vec3<f32>(0.05, 0.09, 0.13);
 const AIR_DEG: f32 = 0.017453292;
-// The camera leaves the cloud deck between these heights (m).
-const AIR_CLOUD_LOW: f32 = 3000.0;
-const AIR_CLOUD_HIGH: f32 = 6000.0;
+// The camera leaves the low cloud layer (`clouds.wesl`, at 2 000 m) between these heights (m).
+const AIR_CLOUD_LOW: f32 = 2000.0;
+const AIR_CLOUD_HIGH: f32 = 2600.0;
 
 struct Air {
     // Towards the visible sun at the camera.
@@ -99,10 +99,12 @@ fn air_colour_lit(a: Air, d: vec3<f32>, up: f32, e: f32, sun: vec3<f32>) -> vec3
     let lum = dot(col, vec3<f32>(0.2126, 0.7152, 0.0722));
     let saturation = mix(AIR_SATURATION, AIR_SATURATION_ZENITH, height);
     col = max(vec3<f32>(lum) + (col - vec3<f32>(lum)) * saturation, vec3<f32>(0.0)) * AIR_GAIN;
-    // Overcast: grey, lit by the diffuse light of e_vis (§2.7: grey day, black night).
+    // Under a closing deck the air itself turns grey, lit by the diffuse light of e_vis
+    // (§2.7: grey day, black night); the clouds are drawn by `clouds.wesl`, and the gaps of a
+    // broken sky stay blue.
     let sky_light = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, e);
     let grey = vec3<f32>(0.5, 0.52, 0.56) * (0.012 + 0.988 * sky_light);
-    return mix(col, grey, air_cloud(a));
+    return mix(col, grey, 0.85 * smoothstep(0.5, 1.0, air_cloud(a)));
 }
 
 // Seam distances that switch the seam's twilight band off: the band hides the flip of the
@@ -123,15 +125,17 @@ fn air_sun_at(a: Air, d: vec3<f32>, x: f32) -> vec4<f32> {
 
 // The ground seen beyond the relief meshes, `x` m away (horizontally) along `d`: the colour
 // of the world's surface (`ground_tex`, bound by each shader), lit by the sun of that point
-// (`sun`, from `air_sun_at`).
-fn air_ground(a: Air, d: vec3<f32>, x: f32, sun: vec4<f32>, ground_tex: texture_2d<f32>, ground_smp: sampler) -> vec3<f32> {
+// (`sun`, from `air_sun_at`), under the low clouds of the weather map (`weather_tex`, red:
+// a broad shadow, without the detail of `clouds.wesl`).
+fn air_ground(a: Air, d: vec3<f32>, x: f32, sun: vec4<f32>, ground_tex: texture_2d<f32>, ground_smp: sampler, weather_tex: texture_2d<f32>, weather_smp: sampler) -> vec3<f32> {
     let dir = d.xz / max(length(d.xz), 1e-5);
     let p = vec2<f32>(a.wx, a.wz) + dir * x;
     let albedo = textureSampleLevel(ground_tex, ground_smp, p / AIR_WORLD, 0.0).rgb;
     let base = mix(albedo, AIR_FAR_ALBEDO, smoothstep(0.4 * AIR_WORLD, 0.5 * AIR_WORLD, x));
     let sky = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, sun.w);
     let direct = smoothstep(0.0, 10.0 * AIR_DEG, sun.w) * max(sun.y, 0.0);
-    return base * (0.02 + 0.2 * sky + 0.9 * direct * (1.0 - 0.8 * air_cloud(a)));
+    let cover = textureSampleLevel(weather_tex, weather_smp, p / AIR_WORLD, 0.0).r;
+    return base * (0.02 + 0.2 * sky + 0.9 * direct * (1.0 - 0.8 * cover));
 }
 
 // Horizontal distance at which the ray of slope `t` (< 0) meets the displayed ground, or −1.
@@ -166,7 +170,8 @@ fn air_haze(a: Air, d: vec3<f32>, len: f32, hf: f32, sun: vec4<f32>, colour: vec
 }
 
 // Colour of the sky (or of the far ground) towards `d`, without the sun, Moon and aurorae.
-fn atmosphere(a: Air, d: vec3<f32>, ground_tex: texture_2d<f32>, ground_smp: sampler) -> vec3<f32> {
+// `weather_tex`: the weather map (`clouds.wesl`), for the clouds' shadow on the far ground.
+fn atmosphere(a: Air, d: vec3<f32>, ground_tex: texture_2d<f32>, ground_smp: sampler, weather_tex: texture_2d<f32>, weather_smp: sampler) -> vec3<f32> {
     let horiz = max(length(d.xz), 1e-5);
     let t = d.y / horiz;
     let h = max(a.h, 0.0);
@@ -174,7 +179,7 @@ fn atmosphere(a: Air, d: vec3<f32>, ground_tex: texture_2d<f32>, ground_smp: sam
     let x_hit = air_ground_hit(a, t);
     if x_hit >= 0.0 {
         let sun = air_sun_at(a, d, x_hit);
-        let ground = air_ground(a, d, x_hit, sun, ground_tex, ground_smp);
+        let ground = air_ground(a, d, x_hit, sun, ground_tex, ground_smp, weather_tex, weather_smp);
         return air_haze(a, d, x_hit * sqrt(1.0 + t * t), 0.0, sun, ground);
     }
     var tau: f32;

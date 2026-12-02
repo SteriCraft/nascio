@@ -171,6 +171,33 @@ Remplace la végétation provisoire de M6 (un sapin, un cactus). Arbres à **tai
 
 **Plus tard** : saisons du feuillage (couleurs d'automne, arbres nus en hiver), avec leur effet sur la couleur du lointain.
 
+## Météo et nuages *(validé le 2026-12-01)*
+Spec §4.7. Visuelle uniquement pour cette phase. Systèmes de 10 à 20 km qui vivent 1,5 à 3 jours de jeu ; même météo pour tous les clients.
+1. **Spec** : fait (2026-12-01).
+2. **Modèle** : crate `nascio-weather`, climat réduit complété (précipitations, vent), table de calibration. Tests :
+   - déterminisme, avec un hachage fixé identique sous Windows et Linux ;
+   - couture ;
+   - continuité dans le temps ;
+   - moyennes annuelles de la couverture et des précipitations proches du climat.
+
+   Fait le 2026-12-01 (à valider) : crate `nascio-weather` (ne dépend que de `core`), réglages `[weather]` dans `world.toml`, clé `blake3("nascio-weather" ‖ graine)`, climat réduit complété (protocole 23). Calibration en 1,1 à 1,3 s ; 0,17 µs par point.
+
+3. **Animations** : commande `nascio-tools weather` qui exporte des cartes du monde entier sur quelques jours, en GIF et en planche d'images (PNG) : pression, nuages par étage, précipitations (pluie et neige), sur le relief.
+
+   Fait le 2026-12-01 (à valider ; `verifications.md`) : `weather animate` (GIF, images, planche) et `weather climatology` (moyennes d'un an contre le climat).
+
+4. **Transmission** : clé, réglages, climat complété et calibration dans `WorldSky` (nouvelle version du protocole) ; météo au point dans le HUD (vent, pression, précipitations).
+
+   Fait le 2026-12-02 (à valider ; `verifications.md`) : `WorldSky` porte la clé, les réglages et la calibration (protocole 24, 589 Ko) ; calibration en cache côté serveur ; vol libre calibré à l'ouverture ; HUD : vent, nuages, précipitations, pression modulée. `weather sky` mesure `WorldSky`.
+
+5. **Rendu (a)** : couche nuageuse 2D en altitude, lue dans la météo au point vu, et ombres des nuages au sol. Elle remplace le gris actuel, qui dépend de la seule couverture à la caméra.
+
+   Fait le 2026-12-02 (à valider à l'écran ; `verifications.md`) : carte de la météo du monde (256², recalculée en tâche de fond), couches à 2 000 et 8 000 m dans le dôme, les étoiles et le relief, ombres portées au sol, lumière du ciel grisée au point. Captures dans `out/clouds/` ; coût GPU d'environ 0,7 ms (RTX 5060, 1080p). Corrigé au passage : le vol libre ne gardait pas les couches de précipitations et de vent, et n'avait donc pas de météo (HUD compris) ; `--screenshot` attend désormais au moins 600 images, le temps que Bevy compile le shader du relief.
+6. **Rendu (b)** : pluie et neige autour de la caméra, ciel assombri, sol mouillé ; vent de la mer pris dans la météo (L28).
+7. **Rendu (c)** : nuages volumétriques en lancer de rayons à basse résolution, avec reprojection temporelle et réglage de qualité ; la RTX 3050 du portable sert de plancher.
+
+**Validation** : sur les animations, des systèmes qui naissent, voyagent vers l'est dans les vents d'ouest et meurent en 1,5 à 3 jours ; des averses l'après-midi sous les tropiques ; des déserts presque toujours dégagés ; une bande polaire toujours couverte ; aucune couture visible. En 3D, des éclaircies et des averses visibles au loin.
+
 ## Reste à faire (phase « Monde »)
 Les limites détaillées sont dans `docs/limites.md` (numéros L…). Cocher ou retirer une ligne quand elle est faite.
 - [x] Banc complet sur le portable Linux (RTX 3050 Mobile), fait le 2026-11-28 (`reports/banc-2026-11.md`) : monde identique sous Linux et Windows, aurores acceptables (L8 levée), trajet de référence à 1 024 m tout juste sous le seuil ; la forêt à 1 024 m épuise les 4 Go de mémoire vidéo (L19).

@@ -190,5 +190,29 @@ Mêmes 7 sites et même commande que la section précédente ; `out/rivers-befor
 - [ ] Plages de galets : larges croissants de gravier dans les boucles serrées, qui sortent de l'eau d'un bloc à l'arrière ; aucun arbre dessus, ni dans l'eau de leur côté, ni juste derrière. Exemples : `--pos 74500,33000` et `--pos 62610,91190`.
 - [ ] Deltas (site 1, et `--pos 75900,31000`) : l'eau de chaque bras rejoint la mer sans bande de sable en travers ; le fond passe d'un coup du gravier au sable près de la mer, sans mouchetis.
 
+## Météo : modèle et animations (2026-12-01)
+Commandes : `cargo run -p nascio-tools --release --bin weather -- animate out/world-nascio_dev_2026 --day 100 --days 4 --step-hours 2 --out out/weather` (printemps nord) et `--day 15 --out out/weather-winter` (hiver nord). Chaque image : à gauche la vue « satellite » (nuages bas, moyens et hauts, nuit assombrie), à droite les précipitations (bleu, vert, jaune, rouge de 0,5 à 100 mm par jour ; violet pour la neige) avec les isobares tous les 4 hPa (blanches sous 1 013 hPa). `out/weather/weather.gif`, `frames/`, `sheet.png` ; `climatology.png` pour les moyennes d'un an (`weather climatology`).
+- [ ] Les dépressions naissent, avancent vers l'est d'environ 7 km par jour de jeu dans les vents d'ouest et meurent en 1,5 à 3 jours ; aucun saut d'une image à l'autre.
+- [ ] Le motif des nuages bouge avec le vent, sans écailles ni grille visibles.
+- [ ] Sous les tropiques, des averses en cellules, plus nombreuses l'après-midi sur terre ; les déserts presque toujours dégagés ; la bande polaire toujours couverte, avec de la neige.
+- [ ] En hiver nord, de la neige sur les terres du nord ; rien ne se voit à la couture (bords haut et bas, gauche et droite).
+- [ ] L'aspect général vous convient (taille des systèmes, part du ciel couvert, fréquence de la pluie) : c'est le moment de régler `[weather]` avant le rendu 3D.
+
+## Météo : transmission et HUD (2026-12-02)
+- [ ] En vol libre (`cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly`), le journal dit « weather calibrated in … s » (environ une seconde) ; sous l'horloge, après la pression : le vent (m/s et direction d'où il vient), les nuages (bas, puis moyens et hauts) et les précipitations (« none », ou pluie, neige fondue, neige en mm/jour).
+- [ ] Les valeurs changent doucement en se déplaçant ou en laissant passer le temps (`--hour` absent), sans saut ; sous une dépression, la pression baisse de quelques hPa et le vent tourne autour.
+- [ ] Connecté au serveur (`cargo run -p nascio-server --release`), le serveur annonce « sky, far ground and weather ready » ; au second démarrage, c'est plus court (calibration en cache dans `server/weather-calibration.bin`). Deux clients au même endroit affichent la même météo.
+- [ ] Un client de l'ancienne version est refusé (protocole 24).
+
+## Météo : couches nuageuses et ombres (2026-12-02)
+Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly` (`--clouds 0.5` force une couverture partout ; `--hour 12`, `--hour 19` pour le jour et le coucher).
+- [ ] Le ciel montre des nuages blancs et des trous bleus là où la couverture est partielle, un ciel gris uni sous une dépression, une bande toujours couverte près de la couture ; plus de gris uniforme qui ne dépend que de la caméra.
+- [ ] Les nuages défilent lentement avec le vent ; aucun saut toutes les quelques secondes (rafraîchissement de la carte), aucune couture en traversant le bord du monde.
+- [ ] Les ombres des nuages courent au sol et sur l'eau, décalées selon le soleil ; sous un ciel couvert, le relief est terne ; au loin, des éclaircies et des zones couvertes se distinguent.
+- [ ] Au coucher, les bases des nuages rosissent ; la nuit, les nuages sont noirs et cachent les étoiles, la Lune et les aurores là où ils passent.
+- [ ] En montant au-dessus de 2 000 m, la mer de nuages se voit d'en haut, blanche, avec le sol dans ses trous ; plus haut, les cirrus restent au-dessus jusqu'à 8 000 m.
+- [ ] Le coût reste acceptable (F3) : la carte est calculée en tâche de fond ; mesuré à environ 0,7 ms de GPU sur la RTX 5060.
+- [ ] Captures de référence dans `out/clouds/` (midi, coucher vers l'est et l'ouest, nuit, couvert, ombres, vue d'en haut) : l'aspect vous convient. Dans ce monde de 100 km, l'heure locale change vite avec x : à 30 km à l'est il est déjà le soir, d'où des nuages roses et une bande sombre à l'horizon est en plein midi.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

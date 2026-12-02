@@ -1,8 +1,9 @@
 // Sky dome (spec §2.5 – §2.8), drawn on a sphere around the camera.
 //
 // - Colour from the visible sun elevation at the camera: day, twilight glow towards the sun,
-//   night; overcast grey under the cloud cover c = max(c_min(s), weather).
-// - Sun and Moon discs (the Moon lit from the geometric sun: its phase), weighted by 1 − c.
+//   night.
+// - The cloud layers of the weather (`clouds.wesl`) over the sky and the far ground.
+// - Sun and Moon discs (the Moon lit from the geometric sun: its phase), behind the clouds.
 //   The Moon is textured (NASA SVS CGI Moon Kit): near side towards the observer, lunar north
 //   towards the celestial pole.
 // - Aurorae (`aurora.wesl`): drawn at a quarter of the resolution by their own camera, read
@@ -14,8 +15,9 @@ import bevy_pbr::render::{
 };
 // Same tone mapping as the lit materials (the relief fades into this dome).
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
-import nascio_viewer::atmosphere::{Air, air_below_limb, air_cloud, air_density, atmosphere};
+import nascio_viewer::atmosphere::{Air, air_density, air_ground_hit, atmosphere};
 import nascio_viewer::aurora::Sky;
+import nascio_viewer::clouds::clouds_over;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> sky: Sky;
 // Moon albedo map, equirectangular, longitude 0 in the middle, east to the right.
@@ -27,6 +29,9 @@ import nascio_viewer::aurora::Sky;
 // Aurora light at a quarter of the screen resolution (linear, bilinear sampler).
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var aurora_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var aurora_smp: sampler;
+// The weather map (`weather::WeatherMap`, repeat sampler), for the cloud layers.
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var weather_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var weather_smp: sampler;
 
 const WORLD: f32 = 100000.0;
 const TAU: f32 = 6.2831855;
@@ -64,12 +69,19 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let e = sky.sun.w;
     let air = Air(sky.sun.xyz, e, sky.sun_geo.w, sky.cam.z, sky.cam.w, sky.cam.x, sky.cam.y, sky.time.x, sky.time.y, sky.seam);
     let day_k = smoothstep(-2.0 * DEG, 15.0 * DEG, e);
-    var col = atmosphere(air, d, ground_tex, ground_smp);
-    // The planet hides the sun, the Moon and the aurorae below the limb.
-    if air_below_limb(air, d) {
+    var col = atmosphere(air, d, ground_tex, ground_smp, weather_tex, weather_smp);
+    let x_ground = air_ground_hit(air, d.y / max(length(d.xz), 1e-5));
+    let limit = select(1e12, x_ground, x_ground >= 0.0);
+    // Angular size of a pixel, for the filtering of the clouds' detail.
+    let pix = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    let clouds = clouds_over(air, d, limit, pix, col, weather_tex, weather_smp, sky.clouds.xy);
+    col = clouds.rgb;
+    // The planet hides the sun, the Moon and the aurorae below the limb; the clouds, what
+    // they cover.
+    if x_ground >= 0.0 {
         return finish(col);
     }
-    let clear = 1.0 - air_cloud(air);
+    let clear = clouds.a;
 
     // Sun disc and halo.
     let cs = dot(d, sky.sun.xyz);
@@ -107,7 +119,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         col = mix(col, col + moon, edge * clear);
     }
 
-    // Aurorae: already masked by the limb, the clouds and the daylight (`aurora_seen`).
-    col += aurora_light(in.position.xy);
+    // Aurorae: already masked by the limb and the daylight (`aurora_seen`).
+    col += aurora_light(in.position.xy) * clear;
     return finish(col);
 }

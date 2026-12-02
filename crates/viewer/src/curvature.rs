@@ -203,8 +203,10 @@ pub struct CurvedUniform {
     /// xyz: towards the visible sun at the camera; w: e_vis at the camera (rad).
     pub air: Vec4,
     /// x: cloud cover at the camera; y, z: horizontal distances where the relief starts and
-    /// ends fading into the sky (m); w: forced weather cloud cover, < 0 when not forced.
+    /// ends fading into the sky (m); w: unused.
     pub haze: Vec4,
+    /// xy: drift of the clouds' detail (m, [`crate::weather::WeatherMap::drift`]); zw: unused.
+    pub clouds: Vec4,
     /// The sea (`sea::SeaState::gpu`): x: waves on; y, z: Jacobians of full and no foam;
     /// w: slope variance of the ripples; then x: whitecap cover.
     pub sea: [Vec4; 2],
@@ -226,6 +228,7 @@ impl Default for CurvedUniform {
             snow: Vec4::ZERO,
             air: Vec4::ZERO,
             haze: Vec4::ZERO,
+            clouds: Vec4::ZERO,
             sea: [Vec4::ZERO; 2],
             waves: [Vec4::ZERO; 2 * crate::sea::WAVES],
             shore: [Vec4::ZERO; 4],
@@ -236,7 +239,14 @@ impl Default for CurvedUniform {
 impl CurvedUniform {
     fn floats(&self) -> Vec<f32> {
         [
-            self.drop, self.sun, self.seam, self.light, self.snow, self.air, self.haze,
+            self.drop,
+            self.sun,
+            self.seam,
+            self.light,
+            self.snow,
+            self.air,
+            self.haze,
+            self.clouds,
         ]
         .iter()
         .chain(&self.sea)
@@ -295,6 +305,10 @@ pub struct Curvature {
     #[texture(113)]
     #[sampler(114)]
     pub horizon: Option<Handle<Image>>,
+    /// The weather over the world ([`crate::weather::WeatherMap`]): cloud layers and shadows.
+    #[texture(115)]
+    #[sampler(116)]
+    pub weather: Handle<Image>,
 }
 
 impl MaterialExtension for Curvature {
@@ -364,16 +378,31 @@ impl MaterialExtension for Curvature {
     }
 }
 
-/// A curved material for `base`, reading `frame` and sampling `climate`, `ground`, the
-/// block texture array `blocks` and the shore field, window fetch and world fetch `shore`.
+/// Textures every curved material samples.
+#[derive(Clone)]
+pub struct CurvedTextures {
+    pub climate: Handle<Image>,
+    pub ground: Handle<Image>,
+    /// The block texture array.
+    pub blocks: Handle<Image>,
+    /// The shore field, window fetch and world fetch.
+    pub shore: [Handle<Image>; 3],
+    pub weather: Handle<Image>,
+}
+
+/// A curved material for `base`, reading `frame` and sampling `textures`.
 pub fn material(
     base: StandardMaterial,
     frame: Handle<ShaderBuffer>,
-    climate: Handle<Image>,
-    ground: Handle<Image>,
-    blocks: Handle<Image>,
-    shore: [Handle<Image>; 3],
+    textures: CurvedTextures,
 ) -> CurvedMaterial {
+    let CurvedTextures {
+        climate,
+        ground,
+        blocks,
+        shore,
+        weather,
+    } = textures;
     let [shore, fetch_window, fetch_world] = shore;
     CurvedMaterial {
         base,
@@ -386,6 +415,7 @@ pub fn material(
             fetch_window,
             fetch_world,
             horizon: None,
+            weather,
         },
     }
 }
@@ -466,6 +496,7 @@ pub fn sync_curved(
     sea: Res<crate::sea::SeaState>,
     sea_cfg: Res<crate::sea::SeaConfig>,
     shore: Res<crate::shore::Shore>,
+    weather: Res<crate::weather::WeatherMap>,
     frame: Res<CurvedFrame>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
@@ -517,12 +548,8 @@ pub fn sync_curved(
             d[2] as f32,
             p.visible_elevation as f32,
         ),
-        haze: Vec4::new(
-            sky.cloud as f32,
-            end * 0.8,
-            end,
-            settings.fixed_clouds.map_or(-1.0, |c| c as f32),
-        ),
+        haze: Vec4::new(sky.cloud as f32, end * 0.8, end, 0.0),
+        clouds: Vec4::new(weather.drift[0] as f32, weather.drift[1] as f32, 0.0, 0.0),
         sea,
         waves,
         shore: shore.gpu(&sea_cfg, sea_state, cam.pos.x, cam.pos.z, t_utc),

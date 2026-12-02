@@ -42,10 +42,12 @@ pub mod varint;
 /// `ClientMsg::Have`, `ServerMsg::Kept`); a column's version is the last edit of its 3 × 3
 /// columns. v21: the commands a player may write in the chat (`Chat::Commands`, `/help`).
 /// v22: horizon tile level 0 is of 4 m (it was 16 m): level `L` of before is level `L + 2`.
+/// v23: the reduced climate of `WorldSky` also carries the precipitation and the wind.
+/// v24: `WorldSky` carries the weather's key, settings and calibration.
 ///
 /// [`ClientMsg::Tiles`]: messages::ClientMsg::Tiles
 /// [`ClientMsg::Sky`]: messages::ClientMsg::Sky
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 24;
 
 /// First byte of a unidirectional stream from the server: what follows. A column or a far
 /// column is then preceded by its send number (varint), growing over the connection: the
