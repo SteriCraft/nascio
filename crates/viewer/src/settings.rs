@@ -103,6 +103,8 @@ pub struct Saved {
     pub horizon: bool,
     /// Resolution of the horizon ("Qualité de l'horizon").
     pub horizon_quality: crate::horizon::HorizonQuality,
+    /// "Qualité des nuages".
+    pub cloud_quality: crate::volumetric::CloudQuality,
     /// See-through foliage near the camera ("Transparence"), within this distance, m.
     pub transparency: bool,
     pub transparency_distance_m: f32,
@@ -142,6 +144,7 @@ impl Default for Saved {
             view_distance_m: 512.0,
             horizon: fly.horizon,
             horizon_quality: fly.horizon_quality,
+            cloud_quality: fly.cloud_quality,
             transparency: fly.foliage_cutout_chunks >= 0,
             transparency_distance_m: (fly.foliage_cutout_chunks.max(1) * CHUNK_SIZE) as f32,
             shadows: fly.shadows,
@@ -198,6 +201,7 @@ impl Saved {
         s.view_distance_m = self.view_distance_m.clamp(VIEW_MIN, VIEW_MAX);
         s.horizon = self.horizon;
         s.horizon_quality = self.horizon_quality;
+        s.cloud_quality = self.cloud_quality;
         s.foliage_cutout_chunks = if self.transparency {
             cutout_chunks(self.transparency_distance_m)
         } else {
@@ -344,6 +348,23 @@ pub fn settings_ui(ui: &mut egui::Ui, saved: &mut Saved) -> bool {
                              demandent 4 et 16 fois plus de tuiles, de mémoire et de triangles",
                         );
                 });
+                ui.end_row();
+
+                ui.label("Qualité des nuages");
+                egui::ComboBox::from_id_salt("cloud_quality")
+                    .selected_text(saved.cloud_quality.label())
+                    .show_ui(ui, |ui| {
+                        for q in crate::volumetric::CloudQuality::ALL {
+                            changed |= ui
+                                .selectable_value(&mut saved.cloud_quality, q, q.label())
+                                .changed();
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Basse : couches plates, légères ; Moyenne et Haute : nuages en volume \
+                         et leurs ombres, la Haute plus fine",
+                    );
                 ui.end_row();
 
                 ui.label("Plein écran");

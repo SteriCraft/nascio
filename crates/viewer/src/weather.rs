@@ -141,6 +141,10 @@ pub struct WeatherMap {
     pub drift: [f64; 2],
     /// The weather at the camera (none without a model).
     pub here: Option<nascio_weather::Weather>,
+    /// With the volumetric clouds, the height under which it rains at the camera: a little
+    /// above the clouds' base there (the cloud map's, as the march draws it), m; `None` with
+    /// the thin layers (`PrecipConfig::rain_top_m` then).
+    pub rain_top: Option<f64>,
     /// Some precipitation in the map within [`crate::precip::RAIN_REACH_M`] of the camera
     /// (the shaders skip the rain's haze otherwise).
     pub rain_near: bool,
@@ -188,6 +192,7 @@ impl WeatherMap {
             anchor_x: None,
             drift: [0.0; 2],
             here: None,
+            rain_top: None,
             rain_near: false,
             bytes: Vec::new(),
             cloud_bytes: Vec::new(),
@@ -287,6 +292,33 @@ impl WeatherMap {
             }
         }
         slab
+    }
+
+    /// The low clouds' base at `(x, z)`, from the cloud map (bilinear, as the GPU samples
+    /// it), m; `None` before the first map.
+    pub fn cloud_base_at(&self, x: f64, z: f64) -> Option<f64> {
+        if self.cloud_bytes.len() != MAP_RES * MAP_RES * 4 {
+            return None;
+        }
+        let cell = nascio_core::consts::WORLD_SIZE_F64 / MAP_RES as f64;
+        let (u, v) = (x / cell - 0.5, z / cell - 0.5);
+        let (i0, j0) = (u.floor(), v.floor());
+        let (fu, fv) = (u - i0, v - j0);
+        let m = MAP_RES as i64;
+        let red = |di: i64, dj: i64| {
+            let i = (i0 as i64 + di).rem_euclid(m) as usize;
+            let j = (j0 as i64 + dj).rem_euclid(m) as usize;
+            f64::from(self.cloud_bytes[(j * MAP_RES + i) * 4])
+        };
+        let r = (red(0, 0) * (1.0 - fu) + red(1, 0) * fu) * (1.0 - fv)
+            + (red(0, 1) * (1.0 - fu) + red(1, 1) * fu) * fv;
+        Some(r / 255.0 * CLOUD_BASE_SCALE_M)
+    }
+
+    /// The height under which it rains at the camera, m ([`Self::rain_top`], else the
+    /// thin layers' `fallback`).
+    pub fn rain_top_m(&self, fallback: f64) -> f64 {
+        self.rain_top.unwrap_or(fallback)
     }
 
     /// Precipitation at the camera, mm/day, and its snow share (none without a model).
@@ -437,6 +469,10 @@ fn wet_bytes(model: Option<&WeatherModel>, key: MapKey) -> Vec<u8> {
         .collect()
 }
 
+/// The rain starts this far above the volumetric clouds' base (in the cloud, hidden by it):
+/// full under the base, m.
+pub const RAIN_ABOVE_BASE_M: f64 = 200.0;
+
 /// Weather at the camera, drift of the cloud detail, and the map: started in the background
 /// when stale, swapped in once done (computed at once the first time).
 #[allow(clippy::too_many_arguments)]
@@ -446,6 +482,7 @@ pub fn update_weather_map(
     cam: Res<FlyCam>,
     weather: Res<Weather>,
     precip: Res<crate::precip::PrecipConfig>,
+    clouds: Res<crate::volumetric::CloudsConfig>,
     mut map: ResMut<WeatherMap>,
     mut images: ResMut<Assets<Image>>,
     time: Res<bevy::time::Time<bevy::time::Real>>,
@@ -468,6 +505,12 @@ pub fn update_weather_map(
         }
         w
     });
+    map.rain_top = if clouds.volumetric {
+        map.cloud_base_at(cam.pos.x, cam.pos.z)
+            .map(|b| b + RAIN_ABOVE_BASE_M)
+    } else {
+        None
+    };
     map.rain_near = map.precip_here().0 > 0.0
         || map.rain_within(cam.pos.x, cam.pos.z, crate::precip::RAIN_REACH_M);
     // The fine detail drifts with the wind at the camera, at the pace of the systems.
@@ -639,6 +682,34 @@ mod tests {
         assert_eq!(at(0, 0, 0), 100);
         assert_eq!(at(0, 0, 2), 225);
         assert_eq!(at(1, 0, 2), 100);
+    }
+
+    #[test]
+    fn cloud_base_bilinear_across_the_seam() {
+        let mut images = Assets::<Image>::default();
+        let mut map = WeatherMap::new(&mut images);
+        assert_eq!(map.cloud_base_at(0.0, 0.0), None);
+        let mut clouds = vec![0u8; MAP_RES * MAP_RES * 4];
+        // Base 1 000 m (32/255 of 8 000) in the last texel of the first row, 0 elsewhere.
+        clouds[(MAP_RES - 1) * 4] = 32;
+        map.upload(
+            &mut images,
+            MapBytes {
+                main: vec![0; MAP_RES * MAP_RES * 4],
+                wet: vec![0; MAP_RES * MAP_RES * 4],
+                clouds,
+            },
+            0.0,
+        );
+        let cell = nascio_core::consts::WORLD_SIZE_F64 / MAP_RES as f64;
+        let full = 32.0 / 255.0 * CLOUD_BASE_SCALE_M;
+        // At that texel's centre, then on the seam (half way to the first texel's centre),
+        // from both sides.
+        let at = |x: f64| map.cloud_base_at(x, 0.5 * cell).unwrap();
+        assert!((at(-0.5 * cell) - full).abs() < 1e-6);
+        assert!((at(0.0) - 0.5 * full).abs() < 1e-6);
+        assert!((at(nascio_core::consts::WORLD_SIZE_F64) - 0.5 * full).abs() < 1e-6);
+        assert!(at(1.5 * cell).abs() < 1e-6);
     }
 
     #[test]

@@ -221,10 +221,27 @@ Commandes : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 -
 - [ ] Par grand vent, la neige tombe à 60° de la verticale au plus (corrigé le 2026-12-02 : elle tombait presque à l'horizontale).
 - [ ] Sous un toit ou sous l'eau, plus de particules (en sortant, elles reviennent en un tiers de seconde).
 - [x] Vues de loin (validé le 2026-12-02), les averses font des rideaux gris sous les nuages, qui rejoignent leur base ; quelques bords verticaux légers peuvent rester (L32).
-- [ ] Après la pluie, le sol reste plus sombre et un peu brillant quelques heures de jeu, puis sèche ; la neige n'est pas « mouillée ».
+- [ ] Après la pluie, le sol reste plus sombre quelques heures de jeu, puis sèche ; la neige n'est pas « mouillée ».
+- [ ] Le sol mouillé n'a plus l'air de plastique (2026-12-03) : il reste mat tant qu'il est juste humide ; seul le dessus plat d'un sol trempé reflète un peu le ciel, surtout en regardant au loin (`wet_gloss = 0.2`, l'ancien reflet valait 0.8 ; capture `out/wet/after.png`).
 - [ ] La fenêtre « Mer » (F3) coche « vent de la météo » : la mer suit le vent du HUD, sa direction par pas de 15° ; décochée, les curseurs forcent le vent.
 - [ ] L'interrupteur « Précipitations » des Paramètres retire les particules, pas le ciel sombre ni le sol mouillé.
 - [ ] Le coût vous convient (banc `bench/rain.toml`, avec `--rain 40` puis `--rain 0`) : sur la RTX 3050 du portable, 0,6 à 0,8 ms de GPU de plus sous une forte pluie, p95 de 13,5 ms.
+
+## Météo : nuages en volume (2026-12-03)
+Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly --day 100 --hour 12` (forte pluie vers 33 500, 37 500 ; nuages épars vers 26 000, 40 000 ; `--cloud-quality low|medium|high`).
+- [x] Les nuages en volume vous conviennent : formes, dessous gradués, nuages côté nuit, ombre de la planète sur l'air (validé le 2026-12-02, « C'est parfait »).
+- [ ] Les ombres au sol ont la forme des nuages en volume, décalées selon le soleil (le soir, à l'opposé du soleil) ; leurs bords sont doux, sans marches. Elles suivent la caméra sans saut ni couture, y compris en traversant le bord du monde.
+- [ ] Au-delà d'environ 13 km de la caméra, les ombres redeviennent celles des couches 2D (formes différentes, fondu entre 13 et 16 km) : gênant ou non vu d'avion ?
+- [ ] Sous une averse, les gouttes tombent ; en montant jusqu'à la base des nuages, elles se raréfient, et il n'y en a plus au-dessus ni dans le nuage. Les rideaux de pluie partent de la base des nuages, et les nuages vus à travers la pluie sont voilés.
+- [ ] « Qualité des nuages » (Paramètres) : Basse remet les couches 2D et leurs ombres, Moyenne et Haute les nuages en volume ; le changement s'applique tout de suite, sans relancer.
+- [ ] Le coût vous convient (banc `bench/clouds.toml`, `--cloud-quality high|medium|low`) : sur la RTX 3050 du portable, 6,86 ms de GPU en Haute, 5,96 en Moyenne, 5,98 en Basse.
+- [ ] À revoir : un pavé gris aux bords verticaux sous le grand nuage, vu de 2 600 m vers le nord depuis 24 000, 40 000 à 16 h 30 (`out/shadow/b1-on.png`) ; il était déjà là avant les ombres en volume (rideau de pluie sur les texels de 390 m de la carte, L32 ?).
+
+## Vol libre : téléportation dans F3 (2026-12-03)
+Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly`.
+- [ ] Le panneau F3 montre, sous la vitesse, deux champs x et z et un bouton « Teleport » : la caméra saute à 60 m au-dessus du sol (ou de la mer) du point donné, et le paysage s'y recharge. Une valeur hors du monde est ramenée sur le tore (−10 donne 99 990) ; un champ qui n'est pas un nombre ne fait rien.
+- [ ] Pendant la saisie dans un champ, ZQSD, Espace et Maj ne déplacent pas la caméra.
+- [ ] Connecté à un serveur, ces champs n'apparaissent pas.
 
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

@@ -73,6 +73,8 @@ pub struct FlySettings {
     pub horizon: bool,
     /// Resolution of the horizon ("Qualité de l'horizon").
     pub horizon_quality: crate::horizon::HorizonQuality,
+    /// "Qualité des nuages" ([`crate::volumetric::CloudQuality`]).
+    pub cloud_quality: crate::volumetric::CloudQuality,
     /// Display curvature radius `R_vis`, m (`None`: flat). Render only.
     pub curvature_radius_m: Option<f64>,
     /// Faintest star shown (visual magnitude).
@@ -147,6 +149,7 @@ impl Default for FlySettings {
             night_floor: true,
             horizon: true,
             horizon_quality: crate::horizon::HorizonQuality::default(),
+            cloud_quality: crate::volumetric::CloudQuality::default(),
             anti_aliasing: crate::settings::AntiAliasing::default(),
             curvature_radius_m: crate::curvature::RenderConfig::default().radius(),
             star_mag_limit: crate::stars::DEFAULT_LIMIT,
@@ -288,9 +291,10 @@ pub struct FlyCamera;
 #[derive(Component)]
 pub struct Sun;
 
-/// Whether the mouse is over the UI (input goes to egui, not to the camera).
+/// Whether the mouse is over the UI (input goes to egui, not to the camera), and whether a
+/// text field of the F3 panel has the keyboard (the camera keys wait).
 #[derive(Resource, Default)]
-pub struct UiCapture(pub bool);
+pub struct UiCapture(pub bool, pub bool);
 
 // ---------------------------------------------------------------------------------------------
 // Streaming
@@ -1891,8 +1895,9 @@ pub fn fly_input(
         cam.speed = (cam.speed * 1.25f64.powf(notches)).clamp(SPEED_MIN, SPEED_MAX);
     }
 
-    if chat.open || pause.open || remote.is_some() {
-        // The keyboard writes in the chat, or the menu is open; connected, it moves the player.
+    if chat.open || pause.open || ui.1 || remote.is_some() {
+        // The keyboard writes in the chat or a field of the F3 panel, or the menu is open;
+        // connected, it moves the player.
         return;
     }
     // Physical keys: KeyW is Z on an AZERTY keyboard.
@@ -1988,6 +1993,8 @@ pub fn place_camera(
 pub struct HudState {
     /// The debug panel is shown (F3).
     pub shown: bool,
+    /// Local flight only: the teleport fields (x, z), as typed.
+    pub teleport: (String, String),
     /// Camera position at the previous frame, and the measured speed (m/s, smoothed).
     pub last_pos: Option<WorldPos>,
     pub speed: f64,
@@ -2020,6 +2027,7 @@ impl Default for HudState {
     fn default() -> Self {
         Self {
             shown: false,
+            teleport: ("50000".into(), "50000".into()),
             last_pos: None,
             speed: 0.0,
         }
@@ -2029,7 +2037,7 @@ impl Default for HudState {
 #[allow(clippy::too_many_arguments)]
 pub fn hud(
     mut contexts: EguiContexts,
-    cam: Res<FlyCam>,
+    mut cam: ResMut<FlyCam>,
     settings: Res<FlySettings>,
     mut hud: ResMut<HudState>,
     mut capture: ResMut<UiCapture>,
@@ -2086,6 +2094,22 @@ pub fn hud(
                     ));
                     ui.monospace(format!("speed {speed:7.1} m/s"));
                 }
+            }
+            // Local flight only: connected, the server places the player (and refuses a jump).
+            if remote.is_none()
+                && let Some(t) = &terrain
+            {
+                ui.horizontal(|ui| {
+                    ui.label("x");
+                    ui.add(egui::TextEdit::singleline(&mut hud.teleport.0).desired_width(60.0));
+                    ui.label("z");
+                    ui.add(egui::TextEdit::singleline(&mut hud.teleport.1).desired_width(60.0));
+                    if ui.button("Teleport").clicked()
+                        && let Some((x, z)) = parse_teleport(&hud.teleport)
+                    {
+                        cam.pos = WorldPos::new(x, t.0.height(x, z).max(0.0) + TELEPORT_ABOVE_M, z);
+                    }
+                });
             }
             ui.separator();
             ui.monospace(format!(
@@ -2147,7 +2171,31 @@ pub fn hud(
         water.depth_m,
     );
     capture.0 = ctx.egui_wants_pointer_input() || ctx.is_pointer_over_egui();
+    capture.1 = ctx.egui_wants_keyboard_input();
     Ok(())
+}
+
+/// Height of a teleport above the ground (or the sea), m.
+const TELEPORT_ABOVE_M: f64 = 60.0;
+
+/// The teleport fields as a point of the torus (wrapped), or `None` if one is not a number.
+fn parse_teleport(fields: &(String, String)) -> Option<(f64, f64)> {
+    let x = fields
+        .0
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())?;
+    let z = fields
+        .1
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())?;
+    Some((
+        nascio_core::torus::wrap_f64(x),
+        nascio_core::torus::wrap_f64(z),
+    ))
 }
 
 /// Applies the vsync and fullscreen settings to the window.
@@ -2462,6 +2510,16 @@ pub fn reset_visibility(mut streamer: ResMut<Streamer>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Teleport fields: numbers are wrapped onto the torus, anything else is refused.
+    #[test]
+    fn teleport_fields() {
+        let f = |x: &str, z: &str| parse_teleport(&(x.into(), z.into()));
+        assert_eq!(f(" 50000 ", "120"), Some((50_000.0, 120.0)));
+        assert_eq!(f("-10", "100000"), Some((99_990.0, 0.0)));
+        assert_eq!(f("abc", "0"), None);
+        assert_eq!(f("0", "inf"), None);
+    }
 
     /// Regions tile the torus without crossing the seam.
     #[test]

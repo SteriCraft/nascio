@@ -28,7 +28,7 @@
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::view::View;
 import nascio_viewer::atmosphere::{Air, air_haze, air_sun_at, air_ground_hit};
-import nascio_viewer::clouds::{cloud_low_field, cloud_high, cloud_colour, cloud_hit, cloud_footprint};
+import nascio_viewer::clouds::{cloud_low_field, cloud_high, cloud_colour, cloud_hit, cloud_footprint, rain_over};
 
 struct Clouds {
     // xyz: towards the visible sun at the camera; w: e_vis at the camera (rad).
@@ -38,7 +38,8 @@ struct Clouds {
     // x, y: camera world x and z (m, wrapped); z: camera height (m); w: k = 1 / (2 R_vis).
     cam: vec4<f32>,
     // x: hour angle at the camera; y: declination (rad); z: how far the new maps have faded
-    // in over the previous ones (`prev_*_tex`), 0 to 1.
+    // in over the previous ones (`prev_*_tex`), 0 to 1; w: bands of the shadow map (one drawn
+    // per frame).
     time: vec4<f32>,
     // s_fade, s_dark, s_light, s_clear (m).
     seam: vec4<f32>,
@@ -74,6 +75,9 @@ struct Clouds {
     // history can be used.
     prev_clip: mat4x4<f32>,
     prev_offset: vec4<f32>,
+    // The shadow map (`volumetric::CloudShadow`): x side of its ring (m, 0: none); y texels per
+    // side; z most steps towards the sun; w share of the light a thick cloud takes away.
+    shadow_map: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -490,7 +494,9 @@ fn fragment(in: FullscreenVertexOutput) -> MarchOut {
         out.depth.y = front;
         // The air in front of the clouds.
         let hf = a.h + d.y * front + qa * front * front;
-        let hazed = air_haze(a, d, front, hf, sun, light / max(opacity, 1e-4));
+        var hazed = air_haze(a, d, front, hf, sun, light / max(opacity, 1e-4));
+        // The rain between the camera and the clouds (the scene behind got it already).
+        hazed = rain_over(a, d, front * horiz, hazed, weather_tex, map_smp).rgb;
         // The far clouds fade out (their opacity, not their density: an opaque cloud would
         // barely fade). The night side's clouds stay: the sky behind them darkens too
         // (`air_lit_along`).
@@ -543,4 +549,63 @@ fn fragment(in: FullscreenVertexOutput) -> MarchOut {
         }
     }
     return out;
+}
+
+// The clouds' shadow map (`volumetric::CloudShadow`, entry point of its own pass, drawn one
+// band of rows per frame): each texel is a place of the world at height 0, the world texel
+// nearest the camera among those congruent to it modulo the ring; it keeps the share of the
+// sun's light that reaches it through the clouds. The ray climbs to the sun through the slab
+// that can hold clouds, with the same density as the march (no detail noise: its grain is
+// finer than a texel), skipping the clear air under the bases, then crosses the cirrus.
+@fragment
+fn shadow(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let ring = clouds.shadow_map.x;
+    let n = clouds.shadow_map.y;
+    let texel = ring / n;
+    let sun = clouds.sun.xyz;
+    if sun.y <= 0.0 {
+        return vec4<f32>(1.0);
+    }
+    // The world texel of this one: congruent to it, within half a ring of the camera's.
+    let i = floor(in.position.xy);
+    let lo = floor(clouds.cam.xy / texel) - 0.5 * n;
+    let m = i - lo;
+    let world = lo + m - n * floor(m / n);
+    let base = (world + 0.5) * texel;
+    // Towards the sun, per metre of height: the horizontal shift (as the relief's lookup) and
+    // the length of the ray.
+    let sy = max(sun.y, 0.05);
+    let slope = sun.xz / sy;
+    let per_m = length(vec3<f32>(slope.x, 1.0, slope.y));
+    let bottom = clouds.slab.x;
+    let top = clouds.slab.y;
+    let steps = clouds.shadow_map.z;
+    let dh = max((top - bottom) / max(steps, 1.0), 20.0);
+    var tau = 0.0;
+    var y = bottom + 0.5 * dh;
+    var k = 0.0;
+    loop {
+        if y >= top || k >= 2.0 * steps || tau > 8.0 {
+            break;
+        }
+        k += 1.0;
+        let xz = base + slope * y;
+        let col = column(xz, texel);
+        let g = clear_gap(col, y);
+        if g.x > 0.0 {
+            // Clear air: on towards the next base there, at most a kilometre up and 500 m
+            // across at once (the columns change from place to place: one without clouds
+            // says nothing of the next).
+            let cap = min(1000.0, 500.0 / max(length(slope), 1e-3));
+            y += max(min(0.9 * g.x, cap), 0.5 * dh);
+            continue;
+        }
+        tau += extinction(col, vec3<f32>(xz.x, y, xz.y), false).x * dh * per_m;
+        y += dh;
+    }
+    var light = 1.0 - clouds.shadow_map.w * (1.0 - exp(-tau));
+    // The cirrus, as the thin layers' shadows (`clouds.wesl`, CLOUD_HIGH_SHADOW).
+    let q = base + slope * HIGH_M;
+    light *= 1.0 - 0.3 * cloud_high(weather_at(q / WORLD), q, clouds.drift.xy, texel);
+    return vec4<f32>(light, 0.0, 0.0, 1.0);
 }

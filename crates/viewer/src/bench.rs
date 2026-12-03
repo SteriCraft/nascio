@@ -34,6 +34,8 @@ pub struct BenchFile {
     pub view_distance_m: Option<f32>,
     /// Horizon resolution (default: low).
     pub horizon_quality: Option<crate::horizon::HorizonQuality>,
+    /// Cloud quality (default: high).
+    pub cloud_quality: Option<crate::volumetric::CloudQuality>,
     /// Fixed local solar hour (default 10).
     pub hour: Option<f64>,
     /// Fixed day of the year, 0..365 (default: real time).

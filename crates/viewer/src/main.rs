@@ -97,6 +97,10 @@ struct Args {
     /// setting, else low).
     #[arg(long)]
     horizon_quality: Option<horizon::HorizonQuality>,
+    /// Clouds: low (flat layers), medium or high (volumetric) (default: the saved setting,
+    /// else high).
+    #[arg(long)]
+    cloud_quality: Option<volumetric::CloudQuality>,
     /// Anti-aliasing: off, fxaa, smaa, msaa2, msaa4 or msaa8 (default: the saved setting, else
     /// msaa4).
     #[arg(long)]
@@ -226,6 +230,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         if b.horizon_quality.is_some() {
             args.horizon_quality = b.horizon_quality;
         }
+        if b.cloud_quality.is_some() {
+            args.cloud_quality = b.cloud_quality;
+        }
         args.hour = Some(b.hour.unwrap_or(10.0));
         if b.day.is_some() {
             args.day = b.day;
@@ -322,6 +329,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     }
     if let Some(a) = args.anti_aliasing {
         settings.anti_aliasing = a;
+    }
+    if let Some(q) = args.cloud_quality {
+        settings.cloud_quality = q;
     }
     settings.shadows &= !args.no_shadows;
     settings.vsync &= !args.no_vsync;
@@ -427,7 +437,8 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     .insert_resource(render_cfg.sea)
     .insert_resource(render_cfg.precipitation)
     .add_plugins(precip::PrecipPlugin)
-    .insert_resource(render_cfg.clouds)
+    .insert_resource(volumetric::CloudsBase(render_cfg.clouds))
+    .insert_resource(settings.cloud_quality.apply(&render_cfg.clouds))
     .add_plugins(volumetric::VolumetricPlugin)
     .insert_resource(wind)
     .insert_resource(sea::SeaState::new(&render_cfg.sea, &wind))
@@ -513,6 +524,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             settings::toggle_fullscreen.before(fly::apply_window),
             fly::apply_window,
             fly::apply_anti_aliasing,
+            volumetric::apply_cloud_quality,
             (
                 pause::pause_input,
                 fly::fly_input,
@@ -581,9 +593,10 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     if let Some(file) = bench_file {
         let opt = |v: Option<f64>| v.map_or_else(|| "real".to_owned(), |v| format!("{v}"));
         let settings = format!(
-            "view {} m, horizon {:?}, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m, lod {:?} m or {:?} of the view, cells of 8 from {} m, regions from {} m",
+            "view {} m, horizon {:?}, clouds quality {:?}, hour {}, day {}, clouds {}, shadows {}, foliage cutout {} chunks, curvature {} m, shadow distance {} m, lod {:?} m or {:?} of the view, cells of 8 from {} m, regions from {} m",
             args.view_distance.unwrap_or(fly::VIEW_MAX),
             args.horizon_quality.unwrap_or_default(),
+            args.cloud_quality.unwrap_or_default(),
             opt(args.hour),
             opt(args.day),
             args.clouds
@@ -777,6 +790,7 @@ fn setup(
     texture_dir: Res<textures::TextureDir>,
     terrain: Option<Res<fly::SharedTerrain>>,
     shore_debug: Res<shore::InitialDebug>,
+    clouds_cfg: Res<volumetric::CloudsConfig>,
 ) {
     let shore = shore::Shore::new(&mut images, shore_debug.0);
     let shore_handle = [
@@ -821,6 +835,7 @@ fn setup(
     let ground_handle = ground.0.clone();
     commands.insert_resource(ground);
     let weather_map = weather::WeatherMap::new(&mut images);
+    let cloud_shadow = volumetric::CloudShadow::new(&clouds_cfg, &mut images);
     let textures = curvature::CurvedTextures {
         climate: maps.texture.clone(),
         ground: ground_handle.clone(),
@@ -828,7 +843,9 @@ fn setup(
         shore: shore_handle.clone(),
         weather: weather_map.texture.clone(),
         wet: weather_map.wet.clone(),
+        cloud_shadow: cloud_shadow.image.clone(),
     };
+    commands.insert_resource(cloud_shadow);
     commands.insert_resource(weather_map);
     let frame = curvature::CurvedFrame::new(&mut buffers);
     let frame_handle = frame.0.clone();

@@ -302,7 +302,9 @@ fn rain_over(a: Air, d: vec3<f32>, limit: f32, back: vec3<f32>, tex: texture_2d<
         let xm = 0.5 * (x0 + x1);
         // World height of the ray there (the display lowers the ground by k x²).
         let h = a.h + t * xm + a.k * xm * xm;
-        let inside = 1.0 - smoothstep(a.rain.w - 600.0, a.rain.w, h);
+        // Thinning out over the last 600 m under the top (less under low bases).
+        let thin = min(600.0, 0.5 * a.rain.w);
+        let inside = 1.0 - smoothstep(a.rain.w - thin, a.rain.w, h);
         let rate = cloud_map(tex, smp, cam + dir * xm).a * CLOUD_MAP_PRECIP / 24.0;
         let far = a.rain.z * pow(max(rate, 1e-6), RAIN_FOG_EXP);
         let sigma = mix(a.rain.x, far, smoothstep(300.0, 1500.0, xm));

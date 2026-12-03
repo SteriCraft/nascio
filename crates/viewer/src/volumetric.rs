@@ -37,10 +37,10 @@ use bevy::render::{
     render_resource::{
         AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
         CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState,
-        Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
+        LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
         RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-        ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, TextureDescriptor,
-        TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+        ShaderType, SpecializedRenderPipeline, SpecializedRenderPipelines, StoreOp,
+        TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
         binding_types::{
             sampler, texture_2d, texture_3d, texture_depth_2d, texture_depth_2d_multisampled,
             uniform_buffer,
@@ -54,7 +54,7 @@ use bevy::render::{
     },
 };
 use nascio_core::consts::WORLD_SIZE_F64;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cloud_noise::{ATLAS_RES, DETAIL_RES, atlas, detail_volume};
 use crate::fly::{FlyCam, FlyCamera, FlySettings, WorldInfo};
@@ -70,7 +70,7 @@ const DEPTH_FORMAT: TextureFormat = TextureFormat::Rg32Float;
 
 /// Look and cost of the volumetric clouds (`--render-config`, `[render.clouds]`). The look's
 /// defaults are bevy-volumetric-clouds' (`CloudsConfig::default` there).
-#[derive(Resource, Clone, Copy, Debug, Deserialize)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CloudsConfig {
     /// Volumetric clouds; off, the thin layers of `clouds.wesl` (cheap).
@@ -121,6 +121,17 @@ pub struct CloudsConfig {
     pub narrowing: f32,
     /// Scale of the clouds' thickness from the weather's base and top.
     pub thickness_scale: f32,
+    /// The clouds' shadow map ([`CloudShadow`]): texels per side (0: the thin layers' shadows
+    /// instead), and the half side it should reach around the camera, m (rounded so the ring
+    /// divides the world).
+    pub shadow_map_res: u32,
+    pub shadow_map_reach_m: f64,
+    /// Most steps along a ray to the sun in the map; the map is refreshed in this many bands,
+    /// one per frame.
+    pub shadow_map_steps: u32,
+    pub shadow_map_slices: u32,
+    /// Share of the direct light a thick cloud takes away (the thin layers' is 0.85).
+    pub shadow_strength: f32,
 }
 
 impl Default for CloudsConfig {
@@ -156,6 +167,11 @@ impl Default for CloudsConfig {
             cover_max: 0.7,
             narrowing: 0.2,
             thickness_scale: 0.35,
+            shadow_map_res: 1024,
+            shadow_map_reach_m: 16_000.0,
+            shadow_map_steps: 32,
+            shadow_map_slices: 4,
+            shadow_strength: 0.85,
         }
     }
 }
@@ -178,6 +194,135 @@ impl CloudsConfig {
 
     pub fn detail_tile(&self) -> f64 {
         dividing(self.detail_tile_m)
+    }
+
+    /// Side of the shadow map's ring, m (0: no map): the nearest to twice the reach that
+    /// divides the world, so a texel stays on the same world place across the seam.
+    pub fn shadow_ring(&self) -> f64 {
+        if !self.volumetric || self.shadow_map_res == 0 {
+            return 0.0;
+        }
+        dividing(2.0 * self.shadow_map_reach_m)
+    }
+}
+
+/// "Qualité des nuages": what [`CloudQuality::apply`] makes of the render configuration's
+/// clouds ([`CloudsBase`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CloudQuality {
+    /// The thin layers of `clouds.wesl` (no volume): for integrated GPUs ("Basse").
+    Low,
+    /// The volume, coarser: a third of the resolution per side, fewer steps, the shadow map
+    /// refreshed half as often ("Moyenne").
+    Medium,
+    /// The configuration as it is ("Haute").
+    #[default]
+    High,
+}
+
+impl CloudQuality {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+
+    /// Name in the settings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Basse",
+            Self::Medium => "Moyenne",
+            Self::High => "Haute",
+        }
+    }
+
+    /// The clouds of `base` at this quality.
+    pub fn apply(self, base: &CloudsConfig) -> CloudsConfig {
+        let mut c = *base;
+        match self {
+            Self::Low => c.volumetric = false,
+            Self::Medium => {
+                c.scale = c.scale.max(3);
+                c.max_steps = c.max_steps.min(64);
+                c.shadow_steps = c.shadow_steps.min(4);
+                c.detail_reach_m = c.detail_reach_m.min(8_000.0);
+                c.shadow_map_steps = c.shadow_map_steps.min(20);
+                c.shadow_map_slices = c.shadow_map_slices.max(8);
+            }
+            Self::High => {}
+        }
+        c
+    }
+}
+
+impl std::str::FromStr for CloudQuality {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            _ => Err(format!("cloud quality {s:?}: low, medium or high")),
+        }
+    }
+}
+
+/// The clouds of the render configuration (`[render.clouds]`), before the quality.
+#[derive(Resource, Clone, Copy)]
+pub struct CloudsBase(pub CloudsConfig);
+
+/// Puts the clouds of the chosen quality in [`CloudsConfig`] when it changes.
+pub fn apply_cloud_quality(
+    settings: Res<FlySettings>,
+    base: Res<CloudsBase>,
+    mut cfg: ResMut<CloudsConfig>,
+) {
+    let want = settings.cloud_quality.apply(&base.0);
+    if *cfg != want {
+        *cfg = want;
+    }
+}
+
+/// Format of the clouds' shadow map: the share of the direct light left.
+const SHADOW_FORMAT: TextureFormat = TextureFormat::R16Float;
+
+/// The clouds' shadow on the ground (volumetric clouds only): a square texture of
+/// [`CloudsConfig::shadow_map_res`] texels, each the share of the sun's light that reaches
+/// height 0 at a place of the world, through the same clouds as the march. The texture is a
+/// ring: texel `i` holds the world texel `I ≡ i (mod res)` nearest the camera (its side
+/// divides the world, so `uv = x / ring` with a repeat sampler, across the seam too); it is
+/// rewritten one band of rows per frame, so it follows the camera without being recentred.
+/// The relief reads it where the ray from its fragment to the sun crosses height 0.
+#[derive(Resource, Clone)]
+pub struct CloudShadow {
+    pub image: Handle<Image>,
+}
+
+impl CloudShadow {
+    pub fn new(cfg: &CloudsConfig, images: &mut Assets<Image>) -> Self {
+        let res = cfg.shadow_map_res.max(1);
+        // 1.0 as a little-endian f16: full light until the first bands are drawn.
+        let one = [0x00, 0x3c];
+        let mut image = Image::new_fill(
+            Extent3d {
+                width: res,
+                height: res,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &one,
+            SHADOW_FORMAT,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            image: images.add(image),
+        }
     }
 }
 
@@ -209,6 +354,9 @@ pub struct CloudsView {
     /// xyz: where the previous camera saw today's point: the camera's move (on the torus) and
     /// the clouds' drift since, m; w: 1 when the history can be used.
     pub prev_offset: Vec4,
+    /// The shadow map ([`CloudShadow`]): x side of its ring (m, 0: none); y texels per side;
+    /// z most steps towards the sun; w share of the light a thick cloud takes away.
+    pub shadow_map: Vec4,
 }
 
 /// The previous frame of the main camera, for the clouds' temporal reprojection.
@@ -259,6 +407,8 @@ pub struct CloudsImages {
     pub prev_clouds: Handle<Image>,
     pub shape: Handle<Image>,
     pub detail: Handle<Image>,
+    /// The shadow map, drawn into ([`CloudShadow`]).
+    pub shadow: Handle<Image>,
 }
 
 /// A periodic RGBA8 noise texture of side `res`, 2D or 3D, filtered.
@@ -295,6 +445,7 @@ pub fn setup_clouds(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     weather: Res<crate::weather::WeatherMap>,
+    shadow: Res<CloudShadow>,
     camera: Query<Entity, With<FlyCamera>>,
 ) {
     let t0 = std::time::Instant::now();
@@ -318,6 +469,7 @@ pub fn setup_clouds(
                 prev_clouds: weather.prev_clouds.clone(),
                 shape: shape.clone(),
                 detail: detail.clone(),
+                shadow: shadow.image.clone(),
             },
         ));
     }
@@ -381,6 +533,12 @@ pub fn sync_clouds(
         let u = CloudsView {
             prev_clip,
             prev_offset,
+            shadow_map: Vec4::new(
+                cfg.shadow_ring() as f32,
+                cfg.shadow_map_res as f32,
+                cfg.shadow_map_steps as f32,
+                cfg.shadow_strength,
+            ),
             sun: Vec4::new(
                 d[0] as f32,
                 d[1] as f32,
@@ -404,7 +562,7 @@ pub fn sync_clouds(
                 sky.hour_angle as f32,
                 sky.declination as f32,
                 weather.blend(time.elapsed_secs_f64()),
-                0.0,
+                cfg.shadow_map_slices.max(1) as f32,
             ),
             seam: Vec4::new(
                 astro.s_fade as f32,
@@ -477,6 +635,7 @@ impl Plugin for VolumetricPlugin {
         render_app
             .init_gpu_resource::<SpecializedRenderPipelines<MarchPipeline>>()
             .init_gpu_resource::<SpecializedRenderPipelines<CompositePipeline>>()
+            .init_gpu_resource::<SpecializedRenderPipelines<ShadowPipeline>>()
             .add_systems(RenderStartup, init_pipelines)
             .add_systems(
                 Render,
@@ -484,6 +643,12 @@ impl Plugin for VolumetricPlugin {
                     prepare_pipelines.in_set(RenderSystems::Prepare),
                     prepare_targets.in_set(RenderSystems::PrepareResources),
                 ),
+            )
+            .add_systems(
+                Core3d,
+                shadow_pass
+                    .in_set(Core3dSystems::Prepass)
+                    .before(Core3dSystems::MainPass),
             )
             .add_systems(
                 Core3d,
@@ -514,6 +679,14 @@ pub struct MarchPipeline {
     layouts: [BindGroupLayoutDescriptor; 2],
     map_sampler: Sampler,
     history_sampler: Sampler,
+    shader: Handle<Shader>,
+    fullscreen: FullscreenShader,
+}
+
+/// The shadow map's pipeline: the march's bindings, the `shadow` entry point.
+#[derive(Resource)]
+pub struct ShadowPipeline {
+    layouts: [BindGroupLayoutDescriptor; 2],
     shader: Handle<Shader>,
     fullscreen: FullscreenShader,
 }
@@ -590,6 +763,11 @@ fn init_pipelines(
         shader: assets.load(SHADER),
         fullscreen: fullscreen.clone(),
     });
+    commands.insert_resource(ShadowPipeline {
+        layouts: [march_layout(false), march_layout(true)],
+        shader: assets.load(SHADER),
+        fullscreen: fullscreen.clone(),
+    });
     commands.insert_resource(CompositePipeline {
         layouts: [composite_layout(false), composite_layout(true)],
         shader: assets.load(COMPOSITE),
@@ -623,7 +801,33 @@ impl SpecializedRenderPipeline for MarchPipeline {
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 shader_defs: shader_defs(key),
+                // The module also holds the shadow map's entry point.
+                entry_point: Some("fragment".into()),
                 targets: vec![target(COLOUR_FORMAT), target(DEPTH_FORMAT)],
+                ..default()
+            }),
+            ..default()
+        }
+    }
+}
+
+impl SpecializedRenderPipeline for ShadowPipeline {
+    type Key = PassKey;
+
+    fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
+        RenderPipelineDescriptor {
+            label: Some("clouds shadow pipeline".into()),
+            layout: vec![self.layouts[usize::from(key.multisample)].clone()],
+            vertex: self.fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                shader: self.shader.clone(),
+                shader_defs: shader_defs(key),
+                entry_point: Some("shadow".into()),
+                targets: vec![Some(ColorTargetState {
+                    format: SHADOW_FORMAT,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
                 ..default()
             }),
             ..default()
@@ -658,18 +862,22 @@ impl SpecializedRenderPipeline for CompositePipeline {
 pub struct CloudsPipelineIds {
     march: CachedRenderPipelineId,
     composite: CachedRenderPipelineId,
+    shadow: CachedRenderPipelineId,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_pipelines(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     march: Option<Res<MarchPipeline>>,
     composite: Option<Res<CompositePipeline>>,
+    shadow: Option<Res<ShadowPipeline>>,
     mut marches: ResMut<SpecializedRenderPipelines<MarchPipeline>>,
     mut composites: ResMut<SpecializedRenderPipelines<CompositePipeline>>,
+    mut shadows: ResMut<SpecializedRenderPipelines<ShadowPipeline>>,
     views: Query<(Entity, &ExtractedView, &Msaa), With<CloudsView>>,
 ) {
-    let (Some(march), Some(composite)) = (march, composite) else {
+    let (Some(march), Some(composite), Some(shadow)) = (march, composite, shadow) else {
         return;
     };
     for (entity, view, msaa) in &views {
@@ -680,6 +888,7 @@ fn prepare_pipelines(
         commands.entity(entity).insert(CloudsPipelineIds {
             march: marches.specialize(&cache, &march, key),
             composite: composites.specialize(&cache, &composite, key),
+            shadow: shadows.specialize(&cache, &shadow, key),
         });
     }
 }
@@ -741,6 +950,129 @@ fn prepare_targets(
     }
 }
 
+/// The march's bind group (the shadow map's too).
+#[allow(clippy::too_many_arguments)]
+fn march_bind_group(
+    device: &RenderDevice,
+    cache: &PipelineCache,
+    march: &MarchPipeline,
+    images: &RenderAssets<GpuImage>,
+    textures: &CloudsImages,
+    targets: &CloudsTargets,
+    [view_binding, clouds_binding]: [bevy::render::render_resource::BindingResource; 2],
+    depth_view: &bevy::render::render_resource::TextureView,
+    ms: usize,
+) -> Option<bevy::render::render_resource::BindGroup> {
+    let weather = images.get(&textures.weather)?;
+    let cloud_map = images.get(&textures.clouds)?;
+    let prev_weather = images.get(&textures.prev_weather)?;
+    let prev_clouds = images.get(&textures.prev_clouds)?;
+    let shape = images.get(&textures.shape)?;
+    let detail = images.get(&textures.detail)?;
+    Some(device.create_bind_group(
+        Some("clouds march bind group"),
+        &cache.get_bind_group_layout(&march.layouts[ms]),
+        &BindGroupEntries::sequential((
+            view_binding,
+            depth_view,
+            &weather.texture_view,
+            &cloud_map.texture_view,
+            &march.map_sampler,
+            &shape.texture_view,
+            &detail.texture_view,
+            &shape.sampler,
+            clouds_binding,
+            &targets.history_colour.default_view,
+            &targets.history_depth.default_view,
+            &march.history_sampler,
+            &prev_weather.texture_view,
+            &prev_clouds.texture_view,
+        )),
+    ))
+}
+
+/// Draws a band of the clouds' shadow map ([`CloudShadow`]), before the main pass reads it.
+#[allow(clippy::type_complexity)]
+fn shadow_pass(
+    view: ViewQuery<(
+        &ViewUniformOffset,
+        &ViewDepthStencilTexture,
+        &CloudsView,
+        &DynamicUniformIndex<CloudsView>,
+        &CloudsPipelineIds,
+        &CloudsTargets,
+        &CloudsImages,
+        &Msaa,
+    )>,
+    cache: Res<PipelineCache>,
+    march: Option<Res<MarchPipeline>>,
+    view_uniforms: Res<ViewUniforms>,
+    uniforms: Res<ComponentUniforms<CloudsView>>,
+    images: Res<RenderAssets<GpuImage>>,
+    mut ctx: RenderContext,
+) {
+    let (view_offset, depth, clouds, index, ids, targets, textures, msaa) = view.into_inner();
+    if clouds.drift.w < 0.5 || clouds.shadow_map.x <= 0.0 {
+        return;
+    }
+    let (Some(march), Some(pipeline), Some(view_binding), Some(clouds_binding), Some(map)) = (
+        march,
+        cache.get_render_pipeline(ids.shadow),
+        view_uniforms.uniforms.binding(),
+        uniforms.uniforms().binding(),
+        images.get(&textures.shadow),
+    ) else {
+        return;
+    };
+    let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
+        return;
+    };
+    let ms = usize::from(*msaa != Msaa::Off);
+    let Some(group) = march_bind_group(
+        ctx.render_device(),
+        &cache,
+        &march,
+        &images,
+        textures,
+        targets,
+        [view_binding, clouds_binding],
+        depth_view,
+        ms,
+    ) else {
+        return;
+    };
+    // This frame's band of rows (the rest keeps what it had).
+    let res = (clouds.shadow_map.y as u32).max(1);
+    let slices = (clouds.time.w as u32).clamp(1, res);
+    let band = res.div_ceil(slices);
+    let slice = (clouds.drift.z as u32) % slices;
+    let y0 = (slice * band).min(res - 1);
+    let rows = band.min(res - y0);
+    let diagnostics = ctx.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let mut pass = ctx
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("clouds shadow pass"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &map.texture_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                },
+            })],
+            ..default()
+        });
+    let span = diagnostics.pass_span(&mut pass, "clouds shadow");
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &group, &[view_offset.offset, index.index()]);
+    pass.set_scissor_rect(0, y0, res, rows);
+    pass.draw(0..3, 0..1);
+    span.end(&mut pass);
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn clouds_pass(
     view: ViewQuery<(
@@ -785,48 +1117,23 @@ fn clouds_pass(
     else {
         return;
     };
-    let (
-        Some(weather),
-        Some(cloud_map),
-        Some(prev_weather),
-        Some(prev_clouds),
-        Some(shape),
-        Some(detail),
-    ) = (
-        images.get(&textures.weather),
-        images.get(&textures.clouds),
-        images.get(&textures.prev_weather),
-        images.get(&textures.prev_clouds),
-        images.get(&textures.shape),
-        images.get(&textures.detail),
-    )
-    else {
-        return;
-    };
     let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
         return;
     };
     let ms = usize::from(*msaa != Msaa::Off);
-    let march_group = ctx.render_device().create_bind_group(
-        Some("clouds march bind group"),
-        &cache.get_bind_group_layout(&march.layouts[ms]),
-        &BindGroupEntries::sequential((
-            view_binding.clone(),
-            depth_view,
-            &weather.texture_view,
-            &cloud_map.texture_view,
-            &march.map_sampler,
-            &shape.texture_view,
-            &detail.texture_view,
-            &shape.sampler,
-            clouds_binding,
-            &targets.history_colour.default_view,
-            &targets.history_depth.default_view,
-            &march.history_sampler,
-            &prev_weather.texture_view,
-            &prev_clouds.texture_view,
-        )),
-    );
+    let Some(march_group) = march_bind_group(
+        ctx.render_device(),
+        &cache,
+        &march,
+        &images,
+        textures,
+        targets,
+        [view_binding.clone(), clouds_binding],
+        depth_view,
+        ms,
+    ) else {
+        return;
+    };
     let post = target.post_process_write();
     let composite_group = ctx.render_device().create_bind_group(
         Some("clouds composite bind group"),
@@ -959,8 +1266,36 @@ mod tests {
                 "ambient_bottom",
                 "form",
                 "prev_clip",
-                "prev_offset"
+                "prev_offset",
+                "shadow_map"
             ]
+        );
+    }
+
+    #[test]
+    fn qualities() {
+        let base = CloudsConfig::default();
+        assert_eq!(CloudQuality::High.apply(&base), base);
+        let low = CloudQuality::Low.apply(&base);
+        assert!(!low.volumetric && low.shadow_ring() == 0.0 && low.layers() == 1.0);
+        let mid = CloudQuality::Medium.apply(&base);
+        assert!(mid.volumetric && mid.scale == 3 && mid.max_steps == 64);
+        // The map keeps its size (its texture is made once), refreshed half as often.
+        assert_eq!(mid.shadow_map_res, base.shadow_map_res);
+        assert_eq!(mid.shadow_map_slices, 8);
+        for q in CloudQuality::ALL {
+            let name = format!("{q:?}").to_lowercase();
+            assert_eq!(name.parse::<CloudQuality>(), Ok(q));
+        }
+    }
+
+    #[test]
+    fn shadow_ring_divides_the_world() {
+        let ring = CloudsConfig::default().shadow_ring();
+        let n = WORLD_SIZE_F64 / ring;
+        assert!(
+            (n - n.round()).abs() < 1e-9 && (ring - 33_333.3).abs() < 1.0,
+            "{ring}"
         );
     }
 

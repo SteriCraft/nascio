@@ -53,7 +53,8 @@ struct Curved {
     // ends fading into the sky (m); w: unused.
     haze: vec4<f32>,
     // xy: drift of the clouds' detail (m, `clouds.wesl`); z: 1 when the thin layers are drawn
-    // here (not the volumetric clouds, `volumetric.rs`); w: unused.
+    // here (not the volumetric clouds, `volumetric.rs`); w: side of the clouds' shadow map's
+    // ring (m, 0: none, `volumetric::CloudShadow`).
     clouds: vec4<f32>,
     // The rain (`precip::rain_gpu`): [0] x extinction at the camera (1/m); y light lost at the
     // camera; z extinction coefficient for the weather map; w wet ground strength; [1] x
@@ -113,6 +114,10 @@ struct Curved {
 // rain, g snow share of the precipitation now.
 @group(constants::MATERIAL_BIND_GROUP) @binding(117) var wet_tex: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(118) var wet_smp: sampler;
+// The volumetric clouds' shadow map (`volumetric::CloudShadow`, repeat sampler, a ring of side
+// `curved.clouds.w` m): r, the share of the sun's light reaching height 0 there.
+@group(constants::MATERIAL_BIND_GROUP) @binding(119) var cloud_shadow_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(120) var cloud_shadow_smp: sampler;
 
 const WORLD: f32 = 100000.0;
 const LIGHT_FADE: f32 = 0.17453292; // 10°
@@ -731,7 +736,29 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         albedo *= mix(1.0, 0.6, swash.wet);
     }
 
-    let shade = cloud_shadow(vec2<f32>(wx, wz), hf, sun.dir, footprint, weather_tex, weather_smp, curved.clouds.xy);
+    var shade = cloud_shadow(vec2<f32>(wx, wz), hf, sun.dir, footprint, weather_tex, weather_smp, curved.clouds.xy);
+    let ring = curved.clouds.w;
+    if ring > 0.0 {
+        // The volumetric clouds' map, where the ray to the camera's sun (the map's) crosses
+        // height 0; the thin layers' shadows beyond its ring.
+        let sd = curved.air.xyz;
+        let q = vec2<f32>(wx, wz) - sd.xz / max(sd.y, 0.05) * hf;
+        var off = q - curved.sun.xy;
+        off -= WORLD * round(off / WORLD);
+        let r = max(abs(off.x), abs(off.y)) / (0.5 * ring);
+        let inside = 1.0 - smoothstep(0.8, 0.95, r);
+        if inside > 0.0 {
+            // Four taps on a rotated grid, ±0.6 texel: a penumbra of about two texels, no
+            // bilinear stairs.
+            let uv = q / ring;
+            let t = 0.6 / vec2<f32>(textureDimensions(cloud_shadow_tex));
+            let v = 0.25 * (textureSampleLevel(cloud_shadow_tex, cloud_shadow_smp, uv + vec2<f32>(t.x, 0.5 * t.y), 0.0).r
+                + textureSampleLevel(cloud_shadow_tex, cloud_shadow_smp, uv + vec2<f32>(-t.x, -0.5 * t.y), 0.0).r
+                + textureSampleLevel(cloud_shadow_tex, cloud_shadow_smp, uv + vec2<f32>(-0.5 * t.x, t.y), 0.0).r
+                + textureSampleLevel(cloud_shadow_tex, cloud_shadow_smp, uv + vec2<f32>(0.5 * t.x, -t.y), 0.0).r);
+            shade = mix(shade, v, inside);
+        }
+    }
     let direct = smoothstep(0.0, LIGHT_FADE, sun.e_vis) * curved.light.y * shade * (1.0 - 0.5 * rain_dark);
     let sky = smoothstep(SKY_LOW, LIGHT_FADE, sun.e_vis);
     let warm = smoothstep(0.0, 0.35, sun.e_vis);
@@ -752,14 +779,16 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lambert = max(dot(n, sun.dir), 0.0);
     var color = albedo * (ambient + sun_color * direct * lambert * shadow);
 
-    if wet > 0.0 && !is_foliage && n.y > 0.5 {
-        // A wet top mirrors a little of the sky.
+    if wet > 0.0 && !is_foliage && n.y > 0.9 {
+        // A soaked flat top mirrors a little of the sky: only once the water stays on it
+        // (damp soil is matt), and weakly (rough soil, `[render.precipitation] wet_gloss`).
         let v = pbr_input.V;
         let up_n = vec3<f32>(0.0, 1.0, 0.0);
         var r = reflect(-v, up_n);
         r.y = abs(r.y);
         let f = water_fresnel(dot(up_n, v));
-        color = mix(color, air_colour(air, r, r.y) * (1.0 - rain_dark), f * wet * 0.8);
+        let film = smoothstep(0.5, 1.0, wet / max(curved.rain[0].w, 1e-3));
+        color = mix(color, air_colour(air, r, r.y) * (1.0 - rain_dark), f * film * curved.rain[1].w);
     }
     if swash.film > 0.0 || swash.foam > 0.0 {
         // A sheet of water on the sand: the sky it mirrors, then its foam.

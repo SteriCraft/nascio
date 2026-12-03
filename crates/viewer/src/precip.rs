@@ -85,8 +85,11 @@ pub struct PrecipConfig {
     /// Rain is looked for this far back, game hours, at `wet_samples` instants.
     pub wet_window_hours: f64,
     pub wet_samples: u32,
-    /// How dark and glossy a wet ground gets, 0 (off) to 1.
+    /// How dark a wet ground gets, 0 (off) to 1.
     pub wet_strength: f64,
+    /// How much of the sky a soaked flat top mirrors at most, 0 (matt) to 1 (a mirror at
+    /// grazing angles): wet soil is rough, only its film of water shines.
+    pub wet_gloss: f64,
     /// The sea follows the weather's wind direction by steps of this, degrees (a change of
     /// direction redraws the waves: `sea.rs`).
     pub sea_wind_step_deg: f64,
@@ -119,6 +122,7 @@ impl Default for PrecipConfig {
             wet_window_hours: 8.0,
             wet_samples: 4,
             wet_strength: 1.0,
+            wet_gloss: 0.2,
             sea_wind_step_deg: 15.0,
             sea_wind_speed_step_m_s: 0.5,
         }
@@ -179,7 +183,7 @@ impl PrecipConfig {
 /// The rain for the shaders (`Air.rain`, `Curved.rain`, `Sky.rain`): x the extinction at the
 /// camera (1/m), y the light lost, z the extinction coefficient for the weather map (1/m per
 /// (mm/h)^0.63, with the camera's snow share), w the wet ground's strength; and the rain's
-/// top height (m), in the next vector's x.
+/// top height (m, [`WeatherMap::rain_top_m`]), in the next vector's x.
 pub fn rain_gpu(cfg: &PrecipConfig, map: &WeatherMap) -> [Vec4; 2] {
     let (p, snow) = map.precip_here();
     // No rain within reach: z = 0 tells the shaders to skip it.
@@ -195,7 +199,12 @@ pub fn rain_gpu(cfg: &PrecipConfig, map: &WeatherMap) -> [Vec4; 2] {
             coefficient as f32,
             cfg.wet_strength.clamp(0.0, 1.0) as f32,
         ),
-        Vec4::new(cfg.rain_top_m as f32, 0.0, 0.0, 0.0),
+        Vec4::new(
+            map.rain_top_m(cfg.rain_top_m) as f32,
+            0.0,
+            0.0,
+            cfg.wet_gloss.clamp(0.0, 1.0) as f32,
+        ),
     ]
 }
 
@@ -407,7 +416,10 @@ pub fn update_precip(
         state.open = 0.0;
     }
 
-    let density = cfg.density(p) * state.open;
+    // No drops above the clouds' base: they fade out over the last 200 m under the rain's top.
+    let top = map.rain_top_m(cfg.rain_top_m);
+    let below = 1.0 - ((cam.pos.y - (top - 200.0)) / 200.0).clamp(0.0, 1.0);
+    let density = cfg.density(p) * state.open * below;
     let show = settings.precipitation && density > 1e-3;
     let want = if show {
         Visibility::Inherited

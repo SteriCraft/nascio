@@ -211,12 +211,14 @@ pub struct CurvedUniform {
     /// x: cloud cover at the camera; y, z: horizontal distances where the relief starts and
     /// ends fading into the sky (m); w: unused.
     pub haze: Vec4,
-    /// xy: drift of the clouds' detail (m, [`crate::weather::WeatherMap::drift`]); zw: unused.
+    /// xy: drift of the clouds' detail (m, [`crate::weather::WeatherMap::drift`]); z: 1 when
+    /// the thin layers are drawn; w: side of the clouds' shadow map's ring (m, 0: none,
+    /// [`crate::volumetric::CloudShadow`]).
     pub clouds: Vec4,
     /// The rain ([`crate::precip::rain_gpu`]): x extinction at the camera (1/m), y light lost
     /// at the camera, z extinction coefficient for the map, w wet ground strength; then x the
     /// height under which it rains (m), y the light lost under the heaviest rain, z the map
-    /// alpha of that rain.
+    /// alpha of that rain, w the wet ground's gloss.
     pub rain: [Vec4; 2],
     /// The sea (`sea::SeaState::gpu`): x: waves on; y, z: Jacobians of full and no foam;
     /// w: slope variance of the ripples; then x: whitecap cover.
@@ -326,6 +328,10 @@ pub struct Curvature {
     #[texture(117)]
     #[sampler(118)]
     pub wet: Handle<Image>,
+    /// The volumetric clouds' shadow map ([`crate::volumetric::CloudShadow`]).
+    #[texture(119)]
+    #[sampler(120)]
+    pub cloud_shadow: Handle<Image>,
 }
 
 impl MaterialExtension for Curvature {
@@ -406,6 +412,7 @@ pub struct CurvedTextures {
     pub shore: [Handle<Image>; 3],
     pub weather: Handle<Image>,
     pub wet: Handle<Image>,
+    pub cloud_shadow: Handle<Image>,
 }
 
 /// A curved material for `base`, reading `frame` and sampling `textures`.
@@ -421,6 +428,7 @@ pub fn material(
         shore,
         weather,
         wet,
+        cloud_shadow,
     } = textures;
     let [shore, fetch_window, fetch_world] = shore;
     CurvedMaterial {
@@ -436,6 +444,7 @@ pub fn material(
             horizon: None,
             weather,
             wet,
+            cloud_shadow,
         },
     }
 }
@@ -576,7 +585,7 @@ pub fn sync_curved(
             weather.drift[0] as f32,
             weather.drift[1] as f32,
             volumetric.layers(),
-            0.0,
+            volumetric.shadow_ring() as f32,
         ),
         rain: {
             let [r, mut top] = crate::precip::rain_gpu(&precip, &weather);
