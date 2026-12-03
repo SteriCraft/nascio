@@ -3,6 +3,7 @@
 //! ```text
 //! cargo run -p nascio-tools --release --bin weather -- animate out/world-nascio_dev_2026 --day 100 --days 4 --step-hours 2
 //! cargo run -p nascio-tools --release --bin weather -- climatology out/world-nascio_dev_2026
+//! cargo run -p nascio-tools --release --bin weather -- probe out/world-nascio_dev_2026 --x 33500 --z 37500
 //! ```
 //!
 //! The weather is computed from the reduced climate of `WorldSky`, exactly as a client would.
@@ -63,6 +64,26 @@ enum Command {
         #[arg(long, default_value = "out/weather")]
         out: PathBuf,
     },
+    /// The weather on a grid around a point, as the viewer sees it at `--day` and `--hour`
+    /// this game year: cover, cloud base and top, convective share, precipitation.
+    Probe {
+        world: PathBuf,
+        #[arg(long)]
+        x: f64,
+        #[arg(long)]
+        z: f64,
+        #[arg(long, default_value_t = 100.0)]
+        day: f64,
+        /// Local solar hour at the point.
+        #[arg(long, default_value_t = 12.0)]
+        hour: f64,
+        /// Points per side of the grid.
+        #[arg(long, default_value_t = 5)]
+        n: usize,
+        /// Spacing of the grid, m.
+        #[arg(long, default_value_t = 2000.0)]
+        step: f64,
+    },
     /// Size and build time of `WorldSky` (weather calibration included), without then with the
     /// calibration cache of `cache`.
     Sky {
@@ -85,7 +106,54 @@ fn main() -> anyhow::Result<()> {
         } => animate(&world, day, days, step_hours, size, sheet, &out),
         Command::Climatology { world, times, out } => climatology(&world, times, &out),
         Command::Sky { world, cache } => sky(&world, &cache),
+        Command::Probe {
+            world,
+            x,
+            z,
+            day,
+            hour,
+            n,
+            step,
+        } => probe(&world, x, z, day, hour, n, step),
     }
+}
+
+/// Prints the weather on an `n` × `n` grid centred on (x, z): the instant is the viewer's for
+/// a fixed day and hour (`sky::instant`), in the current game year.
+fn probe(
+    dir: &Path,
+    x: f64,
+    z: f64,
+    day: f64,
+    hour: f64,
+    n: usize,
+    step: f64,
+) -> anyhow::Result<()> {
+    let (world, model) = load(dir)?;
+    let year = world.config.clock.now().year() as f64;
+    let frac = (hour / 24.0 - x.rem_euclid(WORLD_SIZE_F64) / WORLD_SIZE_F64).rem_euclid(1.0);
+    let t = year * 365.0 + day.floor() + frac;
+    let st = model.state_at_days(t);
+    println!("t = {t:.4} days; low/mid/high cover, base–top (m), convective, mm/day, snow");
+    let half = (n as f64 - 1.0) / 2.0;
+    for j in 0..n {
+        for i in 0..n {
+            let (px, pz) = (x + (i as f64 - half) * step, z + (j as f64 - half) * step);
+            let w = st.sample(px.rem_euclid(WORLD_SIZE_F64), pz.rem_euclid(WORLD_SIZE_F64));
+            println!(
+                "{px:>8.0} {pz:>8.0}  {:.2} {:.2} {:.2}  {:>5.0}–{:<5.0} {:.2}  {:>5.1} {:.2}",
+                w.cover_low,
+                w.cover_mid,
+                w.cover_high,
+                w.cloud_base_m,
+                w.cloud_top_m,
+                w.convective,
+                w.precip_mm_day,
+                w.snow_share
+            );
+        }
+    }
+    Ok(())
 }
 
 fn sky(dir: &Path, cache: &Path) -> anyhow::Result<()> {

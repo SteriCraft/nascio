@@ -29,6 +29,10 @@ const AIR_DEG: f32 = 0.017453292;
 // The camera leaves the low cloud layer (`clouds.wesl`, at 2 000 m) between these heights (m).
 const AIR_CLOUD_LOW: f32 = 2000.0;
 const AIR_CLOUD_HIGH: f32 = 2600.0;
+// Stretches of a ray lit each by its own sun (`air_lit_along`): their far ends, m
+// (horizontal).
+const AIR_SAMPLES: i32 = 6;
+const AIR_SAMPLE_EDGES: array<f32, 6> = array<f32, 6>(2000.0, 5000.0, 10000.0, 20000.0, 40000.0, 80000.0);
 
 struct Air {
     // Towards the visible sun at the camera.
@@ -104,8 +108,8 @@ fn air_colour_lit(a: Air, d: vec3<f32>, up: f32, e: f32, sun: vec3<f32>) -> vec3
     let saturation = mix(AIR_SATURATION, AIR_SATURATION_ZENITH, height);
     col = max(vec3<f32>(lum) + (col - vec3<f32>(lum)) * saturation, vec3<f32>(0.0)) * AIR_GAIN;
     // Under a closing deck the air itself turns grey, lit by the diffuse light of e_vis
-    // (§2.7: grey day, black night); the clouds are drawn by `clouds.wesl`, and the gaps of a
-    // broken sky stay blue.
+    // (§2.7: grey day, black night), with the thin cloud layers only (`a.cloud` is 0 with the
+    // volumetric clouds: the sky stays blue, the clouds show the overcast).
     let sky_light = smoothstep(-6.0 * AIR_DEG, 10.0 * AIR_DEG, e);
     // Under rain, the deck is darker.
     let grey = vec3<f32>(0.5, 0.52, 0.56) * (0.012 + 0.988 * sky_light) * (1.0 - a.rain.y);
@@ -201,5 +205,33 @@ fn atmosphere(a: Air, d: vec3<f32>, ground_tex: texture_2d<f32>, ground_smp: sam
     }
     // Relative to the same direction seen from sea level (the sky of the ground is unchanged).
     let glow = min((1.0 - exp(-tau)) / (1.0 - exp(-tau_ref)), 1.2);
-    return air_colour(a, d, max(d.y, 0.0)) * glow;
+    return air_lit_along(a, d, t) * glow;
+}
+
+// Colour of the air along `d` (slope `t`), each stretch lit by its own sun: the light a ray
+// gathers, averaged over AIR_SAMPLES stretches weighted by the air in them and the air in
+// front (most of a horizontal ray's air lies tens of kilometres away). On this world a day
+// spans 100 km, so the night side is only some 25 to 50 km east or west: towards it, the
+// horizon darkens, the planet's shadow on its own air; up high, the camera's sun decides.
+fn air_lit_along(a: Air, d: vec3<f32>, t: f32) -> vec3<f32> {
+    let stretch = sqrt(1.0 + t * t);
+    let up = max(d.y, 0.0);
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    var tau = 0.0;
+    var x0 = 0.0;
+    var edges = AIR_SAMPLE_EDGES;
+    for (var i = 0; i < AIR_SAMPLES; i++) {
+        let x1 = edges[i];
+        let xm = 0.5 * (x0 + x1);
+        let len = (x1 - x0) * stretch;
+        let rho = air_density(a.h + t * xm + a.k * xm * xm);
+        let w = rho * len * exp(-tau);
+        let sun = air_sun_at(a, d, xm);
+        sum += w * air_colour_lit(a, d, up, sun.w, sun.xyz);
+        total += w;
+        tau += AIR_TAU * rho * len / AIR_H;
+        x0 = x1;
+    }
+    return sum / max(total, 1e-12);
 }

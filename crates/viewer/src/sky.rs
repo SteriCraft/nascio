@@ -537,7 +537,8 @@ pub struct SkyUniform {
     pub aurora: Vec4,
     /// xyz: towards the north celestial pole.
     pub pole: Vec4,
-    /// xy: drift of the clouds' detail, m.
+    /// xy: drift of the clouds' detail, m; z: 1 when the thin cloud layers are drawn (not the
+    /// volumetric clouds, `volumetric.rs`).
     pub clouds: Vec4,
     /// The rain, as `Air.rain` in the shaders ([`crate::precip::rain_gpu`]).
     pub rain: Vec4,
@@ -708,7 +709,8 @@ pub struct StarField;
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, Reflect, PartialEq)]
 pub struct StarUniform {
-    /// x: visibility; y: camera height (m); z: `k = 1 / (2 R_vis)`; w: unused.
+    /// x: visibility; y: camera height (m); z: `k = 1 / (2 R_vis)`; w: 1 when the thin cloud
+    /// layers hide the stars (not the volumetric clouds).
     pub u: Vec4,
     /// xy: camera world x and z (m, wrapped); zw: drift of the clouds' detail (m).
     pub cam: Vec4,
@@ -958,6 +960,7 @@ pub fn update_sky(
     cam: Res<FlyCam>,
     weather: Res<crate::weather::WeatherMap>,
     precip: Res<crate::precip::PrecipConfig>,
+    volumetric: Res<crate::volumetric::CloudsConfig>,
     camera: CameraQuery,
     mut dome: DomeQuery,
     mut aurora_dome: AuroraDomeQuery,
@@ -981,7 +984,9 @@ pub fn update_sky(
     let u = SkyUniform {
         sun: v(p.direction()).extend(p.visible_elevation as f32),
         moon: v(sky.moon_dir).extend(sky.moon_lit as f32),
-        sun_geo: v(sun_geo).extend(sky.cloud as f32),
+        // The air greys under the deck only with the thin layers, which have no volume to
+        // show it (author's decision: with the volumetric clouds the sky stays blue).
+        sun_geo: v(sun_geo).extend(sky.cloud as f32 * volumetric.layers()),
         cam: Vec4::new(
             nascio_core::torus::wrap_f64(cam.pos.x) as f32,
             nascio_core::torus::wrap_f64(cam.pos.z) as f32,
@@ -1013,7 +1018,12 @@ pub fn update_sky(
             FRAC_PI_2,
         ))
         .extend(0.0),
-        clouds: Vec4::new(weather.drift[0] as f32, weather.drift[1] as f32, 0.0, 0.0),
+        clouds: Vec4::new(
+            weather.drift[0] as f32,
+            weather.drift[1] as f32,
+            volumetric.layers(),
+            0.0,
+        ),
         rain: {
             let [r, top] = crate::precip::rain_gpu(&precip, &weather);
             r.truncate().extend(top.x)
@@ -1049,7 +1059,7 @@ pub fn update_sky(
         let night = aurora_night_factor(p.visible_elevation);
         let vis = star_visibility(night, cam.pos.y, f64::from(k)) as f32;
         let u = StarUniform {
-            u: Vec4::new(vis, cam.pos.y as f32, k, 0.0),
+            u: Vec4::new(vis, cam.pos.y as f32, k, volumetric.layers()),
             cam: Vec4::new(
                 nascio_core::torus::wrap_f64(cam.pos.x) as f32,
                 nascio_core::torus::wrap_f64(cam.pos.z) as f32,

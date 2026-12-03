@@ -88,13 +88,32 @@ fn cloud_edge(edge: f32, slope: f32, fp: f32) -> f32 {
 // and thickness (0 thin and white, 1 a dark rainy base).
 fn cloud_low(w: vec4<f32>, p: vec2<f32>, drift: vec2<f32>, fp: f32, edge: f32) -> vec2<f32> {
     let cover = cloud_cover(w);
+    let dens = cloud_low_field(w, p, drift, fp, edge);
+    let alpha = dens * mix(0.75, 0.97, cover);
+    let thick = clamp(dens * cover + w.a, 0.0, 1.0);
+    return vec2<f32>(alpha, thick);
+}
+
+// Where the low clouds are, seen from above, 0 to 1: the noise cut by the cover, a full deck
+// at high cover and where it rains. Shared by the thin layer (`cloud_low`), its shadows and
+// the volumetric clouds (`volumetric.wesl`), so they all put the clouds at the same places.
+fn cloud_low_field(w: vec4<f32>, p: vec2<f32>, drift: vec2<f32>, fp: f32, edge: f32) -> f32 {
+    let cover = cloud_cover(w);
     let q = p + drift;
     let coarse = cloud_keep(fp, 2500.0);
     let mid = cloud_keep(fp, 1000.0);
     let fine = cloud_keep(fp, 400.0);
-    let n = 0.5 * mix(0.5, cloud_noise(q, vec2<f32>(2500.0), 1u), coarse)
-        + 0.3 * mix(0.5, cloud_noise(q, vec2<f32>(1000.0), 2u), mid)
-        + 0.2 * mix(0.5, cloud_noise(q, vec2<f32>(400.0), 3u), fine);
+    // An octave wider than the pixel is skipped (its mean, 0.5).
+    var n = 0.5;
+    if coarse > 0.0 {
+        n = 0.5 * mix(0.5, cloud_noise(q, vec2<f32>(2500.0), 1u), coarse) + 0.25;
+        if mid > 0.0 {
+            n += 0.3 * (mix(0.5, cloud_noise(q, vec2<f32>(1000.0), 2u), mid) - 0.5);
+            if fine > 0.0 {
+                n += 0.2 * (mix(0.5, cloud_noise(q, vec2<f32>(400.0), 3u), fine) - 0.5);
+            }
+        }
+    }
     // Mean slope of the octaves kept (value noise: about 0.6 per cell).
     let slope = 0.6 * (0.5 * coarse / 2500.0 + 0.3 * mid / 1000.0 + 0.2 * fine / 400.0);
     let e = cloud_edge(edge, slope, fp);
@@ -102,10 +121,7 @@ fn cloud_low(w: vec4<f32>, p: vec2<f32>, drift: vec2<f32>, fp: f32, edge: f32) -
     var dens = smoothstep(thr - e, thr + e, n);
     // A full deck, and an unbroken one where it rains.
     dens = max(dens, max(smoothstep(0.85, 0.97, cover), smoothstep(0.1, 0.5, w.a)));
-    dens *= smoothstep(0.02, 0.12, cover);
-    let alpha = dens * mix(0.75, 0.97, cover);
-    let thick = clamp(dens * cover + w.a, 0.0, 1.0);
-    return vec2<f32>(alpha, thick);
+    return dens * smoothstep(0.02, 0.12, cover);
 }
 
 // Cirrus at `p` for a pixel covering `fp` m: streaks along the parallels (the jet), thin.

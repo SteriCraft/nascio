@@ -15,6 +15,7 @@
 
 mod bench;
 mod chat;
+mod cloud_noise;
 mod curvature;
 mod fetch;
 mod fly;
@@ -37,6 +38,7 @@ mod textures;
 mod theme;
 mod tiles;
 mod underwater;
+mod volumetric;
 mod weather;
 
 use std::path::PathBuf;
@@ -425,6 +427,8 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     .insert_resource(render_cfg.sea)
     .insert_resource(render_cfg.precipitation)
     .add_plugins(precip::PrecipPlugin)
+    .insert_resource(render_cfg.clouds)
+    .add_plugins(volumetric::VolumetricPlugin)
     .insert_resource(wind)
     .insert_resource(sea::SeaState::new(&render_cfg.sea, &wind))
     .insert_resource(shore::InitialDebug(shore_debug))
@@ -476,7 +480,13 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     .init_resource::<loading::Loading>()
     .add_systems(
         Startup,
-        (setup, sky::setup_sky, precip::setup_precip).chain(),
+        (
+            setup,
+            sky::setup_sky,
+            precip::setup_precip,
+            volumetric::setup_clouds,
+        )
+            .chain(),
     )
     .add_systems(
         EguiPrimaryContextPass,
@@ -529,6 +539,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 (
                     (sea::update_sea, shore::update_shore, curvature::sync_curved).chain(),
                     underwater::sync_underwater,
+                    volumetric::sync_clouds,
                 ),
                 curvature::sync_foliage_shadows,
             )

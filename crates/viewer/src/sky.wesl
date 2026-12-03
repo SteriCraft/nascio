@@ -74,7 +74,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let limit = select(1e12, x_ground, x_ground >= 0.0);
     // Angular size of a pixel, for the filtering of the clouds' detail.
     let pix = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
-    let clouds = clouds_over(air, d, limit, pix, col, weather_tex, weather_smp, sky.clouds.xy);
+    // The thin layers, unless the volumetric clouds (`volumetric.rs`) draw them.
+    var clouds = vec4<f32>(col, 1.0);
+    if sky.clouds.z > 0.5 {
+        clouds = clouds_over(air, d, limit, pix, col, weather_tex, weather_smp, sky.clouds.xy);
+    }
     // The rain in front of both.
     let rain = rain_over(air, d, limit, clouds.rgb, weather_tex, weather_smp);
     col = rain.rgb;

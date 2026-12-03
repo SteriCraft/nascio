@@ -51,11 +51,28 @@ pub const MAP_RES: usize = 256;
 const MAP_REFRESH_DAYS: f64 = 0.001;
 /// Precipitation of a full alpha in the map, mm/day.
 pub const MAP_PRECIP_MM_DAY: f64 = 20.0;
+/// Heights of a full red (cloud base) and green (cloud top) in the cloud map, m above sea
+/// level (`volumetric.wesl` has the same constants).
+pub const CLOUD_BASE_SCALE_M: f64 = 8000.0;
+pub const CLOUD_TOP_SCALE_M: f64 = 12000.0;
+/// Low clouds where no weather says otherwise (no model, `--clouds`): base, top (m), and
+/// convective share.
+const DEFAULT_LOW_CLOUD: (f64, f64, f64) = (1000.0, 2500.0, 0.2);
+/// A new map fades in over the previous one in the volumetric clouds over this time, real
+/// seconds (about the time between two maps): no clouds popping in or out.
+pub const MAP_BLEND_S: f64 = 3.0;
 /// A drift step longer than this (a time jump) is not integrated, days.
 const DRIFT_MAX_STEP_DAYS: f64 = 0.05;
 
 /// Where a background computation leaves the map's texels.
-type MapSlot = Arc<Mutex<Option<(Vec<u8>, Vec<u8>)>>>;
+type MapSlot = Arc<Mutex<Option<MapBytes>>>;
+
+/// The texels of the three maps ([`WeatherMap`]), RGBA8 each.
+pub struct MapBytes {
+    pub main: Vec<u8>,
+    pub wet: Vec<u8>,
+    pub clouds: Vec<u8>,
+}
 
 /// What a weather map was computed for.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -101,10 +118,25 @@ impl WetParams {
 /// (cloud layers, their shadows); refreshed in the background every few real seconds.
 /// A second texture, [`WeatherMap::wet`], holds the wet ground (red: the rain of the last
 /// hours, dried with time, [`WetParams`]) and the snow share of the precipitation (green).
+/// A third, [`WeatherMap::clouds`], the low clouds' shape for the volumetric clouds
+/// (`volumetric.rs`): red the base over [`CLOUD_BASE_SCALE_M`], green the top over
+/// [`CLOUD_TOP_SCALE_M`], blue the convective share, alpha the low cover; all but blue
+/// smoothed over about 2 km.
 #[derive(Resource)]
 pub struct WeatherMap {
     pub texture: Handle<Image>,
     pub wet: Handle<Image>,
+    pub clouds: Handle<Image>,
+    /// The weather map and the cloud map before the last upload, that the volumetric clouds
+    /// fade out of ([`Self::blend`]).
+    pub prev_texture: Handle<Image>,
+    pub prev_clouds: Handle<Image>,
+    /// Real time of the last upload, s.
+    uploaded_at: Option<f64>,
+    /// With a fixed hour (`--hour`, captures), the weather's instant is that of this
+    /// longitude, the camera's first: the hour is local, so moving east or west would change
+    /// the weather's instant (and recompute the map every hundred metres).
+    anchor_x: Option<f64>,
     /// Offset of the clouds' fine detail, carried by the wind at the camera, m (wrapped).
     pub drift: [f64; 2],
     /// The weather at the camera (none without a model).
@@ -112,8 +144,10 @@ pub struct WeatherMap {
     /// Some precipitation in the map within [`crate::precip::RAIN_REACH_M`] of the camera
     /// (the shaders skip the rain's haze otherwise).
     pub rain_near: bool,
-    /// The map's bytes last uploaded (for [`Self::rain_near`]).
+    /// The map's bytes last uploaded (for [`Self::rain_near`]), and the cloud map's (for
+    /// [`Self::cloud_slab`]).
     bytes: Vec<u8>,
+    cloud_bytes: Vec<u8>,
     done: Option<MapKey>,
     pending: Option<(MapKey, MapSlot)>,
     last_t: Option<f64>,
@@ -147,25 +181,57 @@ impl WeatherMap {
         Self {
             texture: images.add(map_image()),
             wet: images.add(map_image()),
+            clouds: images.add(map_image()),
+            prev_texture: images.add(map_image()),
+            prev_clouds: images.add(map_image()),
+            uploaded_at: None,
+            anchor_x: None,
             drift: [0.0; 2],
             here: None,
             rain_near: false,
             bytes: Vec::new(),
+            cloud_bytes: Vec::new(),
             done: None,
             pending: None,
             last_t: None,
         }
     }
 
-    /// Puts the bytes of [`map_bytes`] in the textures.
-    fn upload(&mut self, images: &mut Assets<Image>, (main, wet): (Vec<u8>, Vec<u8>)) {
-        self.bytes.clone_from(&main);
-        if let Some(mut img) = images.get_mut(&self.texture) {
-            img.data = Some(main);
+    /// Puts the bytes of [`map_bytes`] in the textures, at real time `now_s` (the maps they
+    /// replace are kept to fade from; the first ones replace nothing).
+    fn upload(&mut self, images: &mut Assets<Image>, bytes: MapBytes, now_s: f64) {
+        let first = self.uploaded_at.is_none();
+        for (from, to, new) in [
+            (&self.texture, &self.prev_texture, &bytes.main),
+            (&self.clouds, &self.prev_clouds, &bytes.clouds),
+        ] {
+            let old = if first {
+                Some(new.clone())
+            } else {
+                images.get(from).and_then(|i| i.data.clone())
+            };
+            if let (Some(old), Some(mut img)) = (old, images.get_mut(to)) {
+                img.data = Some(old);
+            }
         }
-        if let Some(mut img) = images.get_mut(&self.wet) {
-            img.data = Some(wet);
+        self.uploaded_at = Some(now_s);
+        self.bytes.clone_from(&bytes.main);
+        self.cloud_bytes.clone_from(&bytes.clouds);
+        for (handle, data) in [
+            (&self.texture, bytes.main),
+            (&self.wet, bytes.wet),
+            (&self.clouds, bytes.clouds),
+        ] {
+            if let Some(mut img) = images.get_mut(handle) {
+                img.data = Some(data);
+            }
         }
+    }
+
+    /// How far the new maps have faded in over the previous ones at real time `now_s`, 0 to 1.
+    pub fn blend(&self, now_s: f64) -> f32 {
+        self.uploaded_at
+            .map_or(1.0, |t| ((now_s - t) / MAP_BLEND_S).clamp(0.0, 1.0) as f32)
     }
 
     /// Whether a texel of the map within `reach` m of `(x, z)` has precipitation (a square
@@ -187,6 +253,42 @@ impl WeatherMap {
         })
     }
 
+    /// Heights between which clouds can lie within `reach` m of `(x, z)` (a square around
+    /// the point, on the torus): the lowest base and the highest top of the low clouds where
+    /// they cover something, widened to the mid clouds' slab `mid` where those do. `None`
+    /// without clouds.
+    pub fn cloud_slab(&self, x: f64, z: f64, reach: f64, mid: (f64, f64)) -> Option<(f64, f64)> {
+        let n = MAP_RES * MAP_RES * 4;
+        if self.bytes.len() != n || self.cloud_bytes.len() != n {
+            return None;
+        }
+        let cell = nascio_core::consts::WORLD_SIZE_F64 / MAP_RES as f64;
+        let r = ((reach / cell).ceil() as i64 + 1).min(MAP_RES as i64 / 2);
+        let (ci, cj) = ((x / cell).floor() as i64, (z / cell).floor() as i64);
+        let m = MAP_RES as i64;
+        let mut slab: Option<(f64, f64)> = None;
+        let mut widen = |lo: f64, hi: f64| {
+            slab = Some(slab.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+        };
+        for dj in -r..r {
+            let j = (cj + dj).rem_euclid(m) as usize;
+            for di in -r..r {
+                let i = (ci + di).rem_euclid(m) as usize;
+                let k = (j * MAP_RES + i) * 4;
+                let low = self.bytes[k];
+                if low > 0 {
+                    let base = f64::from(self.cloud_bytes[k]) / 255.0 * CLOUD_BASE_SCALE_M;
+                    let top = f64::from(self.cloud_bytes[k + 1]) / 255.0 * CLOUD_TOP_SCALE_M;
+                    widen(base, top.max(base + 100.0));
+                }
+                if self.bytes[k + 1] > 0 {
+                    widen(mid.0, mid.1);
+                }
+            }
+        }
+        slab
+    }
+
     /// Precipitation at the camera, mm/day, and its snow share (none without a model).
     pub fn precip_here(&self) -> (f64, f64) {
         self.here
@@ -205,9 +307,9 @@ impl WeatherMap {
     }
 }
 
-/// The maps' texels at `t_days`: the weather map, and the wet ground map (rows in parallel;
-/// the same bytes whatever the threads).
-fn map_bytes(model: Option<&WeatherModel>, astro: &AstroConfig, key: MapKey) -> (Vec<u8>, Vec<u8>) {
+/// The maps' texels at `t_days`: the weather map, the wet ground map and the cloud map (rows
+/// in parallel; the same bytes whatever the threads).
+fn map_bytes(model: Option<&WeatherModel>, astro: &AstroConfig, key: MapKey) -> MapBytes {
     let cell = nascio_core::consts::WORLD_SIZE_F64 / MAP_RES as f64;
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let wet = wet_bytes(model, key);
@@ -215,36 +317,87 @@ fn map_bytes(model: Option<&WeatherModel>, astro: &AstroConfig, key: MapKey) -> 
         Some(_) => None,
         None => model.map(|m| m.state_at_days(key.t_days)),
     };
-    let main = (0..MAP_RES)
+    let shape = |(base, top, conv): (f64, f64, f64), cover: f64| {
+        [
+            byte(base / CLOUD_BASE_SCALE_M),
+            byte(top / CLOUD_TOP_SCALE_M),
+            byte(conv),
+            byte(cover),
+        ]
+    };
+    let texels = (0..MAP_RES)
         .into_par_iter()
         .flat_map_iter(|j| {
             let z = (j as f64 + 0.5) * cell;
             let s = seam_distance(z);
             let state = state.as_ref();
-            (0..MAP_RES).flat_map(move |i| {
+            (0..MAP_RES).map(move |i| {
                 let x = (i as f64 + 0.5) * cell;
                 match (key.forced, state) {
-                    (Some(f), _) => [byte(astro.cloud_cover(s, f)), 0, 0, 0],
+                    (Some(f), _) => {
+                        let c = astro.cloud_cover(s, f);
+                        ([byte(c), 0, 0, 0], shape(DEFAULT_LOW_CLOUD, c))
+                    }
                     (None, Some(st)) => {
                         let w = st.sample(x, z);
-                        [
-                            byte(w.cover_low),
-                            byte(w.cover_mid),
-                            byte(w.cover_high),
-                            byte(w.precip_mm_day / MAP_PRECIP_MM_DAY),
-                        ]
+                        (
+                            [
+                                byte(w.cover_low),
+                                byte(w.cover_mid),
+                                byte(w.cover_high),
+                                byte(w.precip_mm_day / MAP_PRECIP_MM_DAY),
+                            ],
+                            shape(
+                                (w.cloud_base_m, w.cloud_top_m, w.convective),
+                                w.cover_low.max(0.85 * w.cover_mid),
+                            ),
+                        )
                     }
-                    (None, None) => [byte(astro.min_cloud_cover(s)), 0, 0, 0],
+                    (None, None) => {
+                        let c = astro.min_cloud_cover(s);
+                        ([byte(c), 0, 0, 0], shape(DEFAULT_LOW_CLOUD, c))
+                    }
                 }
             })
         })
-        .collect::<Vec<u8>>();
-    let mut main = main;
+        .collect::<Vec<([u8; 4], [u8; 4])>>();
+    let mut main: Vec<u8> = texels.iter().flat_map(|t| t.0).collect();
+    let mut clouds: Vec<u8> = texels.iter().flat_map(|t| t.1).collect();
+    smooth_heights(&mut clouds);
     if let Some((p, _)) = key.forced_precip {
         let a = byte(p / MAP_PRECIP_MM_DAY);
         main.chunks_mut(4).for_each(|t| t[3] = a);
     }
-    (main, wet)
+    MapBytes { main, wet, clouds }
+}
+
+/// Half width of the box that smooths the clouds' base, top and cover in the cloud map, texels
+/// (2: about 2 km): a top jumping from 2 to 6 km between two texels would make a cloud a
+/// smooth wall, and so would the edge of the cover (the volumetric clouds narrow upwards on
+/// the smoothed cover).
+const HEIGHT_SMOOTHING: i64 = 2;
+
+/// Smooths the base (red), the top (green) and the cover (alpha) of the cloud map over a box
+/// of `2 HEIGHT_SMOOTHING + 1` texels, on the torus (rows, then columns).
+fn smooth_heights(clouds: &mut [u8]) {
+    let n = MAP_RES as i64;
+    let r = HEIGHT_SMOOTHING;
+    let w = (2 * r + 1) as u32;
+    for channel in [0, 1, 3] {
+        let at = |c: &[u8], i: i64, j: i64| {
+            u32::from(c[((j.rem_euclid(n) * n + i.rem_euclid(n)) * 4) as usize + channel])
+        };
+        let rows: Vec<u32> = (0..n * n)
+            .map(|k| (-r..=r).map(|d| at(clouds, k % n + d, k / n)).sum())
+            .collect();
+        for k in 0..n * n {
+            let (i, j) = (k % n, k / n);
+            let sum: u32 = (-r..=r)
+                .map(|d| rows[((j + d).rem_euclid(n) * n + i) as usize])
+                .sum();
+            clouds[(k * 4) as usize + channel] = ((sum + w * w / 2) / (w * w)) as u8;
+        }
+    }
 }
 
 /// The wet ground map: red the wetness left by the rain of now and of the past instants of
@@ -286,6 +439,7 @@ fn wet_bytes(model: Option<&WeatherModel>, key: MapKey) -> Vec<u8> {
 
 /// Weather at the camera, drift of the cloud detail, and the map: started in the background
 /// when stale, swapped in once done (computed at once the first time).
+#[allow(clippy::too_many_arguments)]
 pub fn update_weather_map(
     info: Res<WorldInfo>,
     settings: Res<FlySettings>,
@@ -294,8 +448,17 @@ pub fn update_weather_map(
     precip: Res<crate::precip::PrecipConfig>,
     mut map: ResMut<WeatherMap>,
     mut images: ResMut<Assets<Image>>,
+    time: Res<bevy::time::Time<bevy::time::Real>>,
 ) {
-    let (_, t_days, _) = crate::sky::instant(&info, &settings, cam.pos.x);
+    let now_s = time.elapsed_secs_f64();
+    let x_time = match settings.fixed_hour {
+        Some(_) => *map.anchor_x.get_or_insert(cam.pos.x),
+        None => {
+            map.anchor_x = None;
+            cam.pos.x
+        }
+    };
+    let (_, t_days, _) = crate::sky::instant(&info, &settings, x_time);
     let model = weather.0.clone();
     map.here = model.as_ref().map(|m| {
         let mut w = m.point(t_days, cam.pos.x, cam.pos.z);
@@ -336,7 +499,7 @@ pub fn update_weather_map(
             let k = *k;
             map.pending = None;
             map.done = Some(k);
-            map.upload(&mut images, bytes);
+            map.upload(&mut images, bytes, now_s);
         }
     }
     let stale = map.done.is_none_or(|d| {
@@ -353,7 +516,7 @@ pub fn update_weather_map(
         // The first map at once: no clear sky for a few seconds.
         let bytes = map_bytes(model.as_deref(), &astro, key);
         map.done = Some(key);
-        map.upload(&mut images, bytes);
+        map.upload(&mut images, bytes, now_s);
         return;
     }
     let slot = Arc::new(Mutex::new(None));
@@ -390,8 +553,16 @@ mod tests {
             wet: crate::precip::PrecipConfig::default().wet_params(),
         };
         // No model: only the permanent deck of the seam.
-        let (clear, wet) = map_bytes(None, &astro, key(None));
+        let MapBytes {
+            main: clear,
+            wet,
+            clouds,
+        } = map_bytes(None, &astro, key(None));
         assert!(wet.iter().all(|&b| b == 0));
+        // Default low clouds: base 1 000 m, top 2 500 m; the cover of the map.
+        assert!(clouds.chunks(4).all(|t| t[..3] == [32, 53, 51]));
+        assert_eq!(clouds[(MAP_RES / 2 * MAP_RES) * 4 + 3], 0);
+        assert_eq!(clouds[3], 255);
         assert_eq!(clear.len(), MAP_RES * MAP_RES * 4);
         let row = |m: &[u8], j: usize| m[j * MAP_RES * 4];
         assert_eq!(row(&clear, 0), 255);
@@ -399,7 +570,7 @@ mod tests {
         assert_eq!(row(&clear, MAP_RES / 2), 0);
         assert!(clear.chunks(4).all(|t| t[1] == 0 && t[2] == 0 && t[3] == 0));
         // Forced: the same cover everywhere off the seam.
-        let (forced, _) = map_bytes(None, &astro, key(Some(0.5)));
+        let forced = map_bytes(None, &astro, key(Some(0.5))).main;
         assert_eq!(row(&forced, MAP_RES / 2), 128);
         assert_eq!(row(&forced, 0), 255);
     }
@@ -415,7 +586,9 @@ mod tests {
             model: 0,
             wet,
         };
-        let (main, wet_map) = map_bytes(None, &astro, key);
+        let MapBytes {
+            main, wet: wet_map, ..
+        } = map_bytes(None, &astro, key);
         assert!(main.chunks(4).all(|t| t[3] == 128));
         assert!(wet_map.chunks(4).all(|t| t[0] > 200 && t[1] == 0));
         // Snow does not wet the ground.
@@ -423,7 +596,7 @@ mod tests {
             forced_precip: Some((10.0, 1.0)),
             ..key
         };
-        let (_, wet_map) = map_bytes(None, &astro, snow);
+        let wet_map = map_bytes(None, &astro, snow).wet;
         assert!(wet_map.chunks(4).all(|t| t[0] == 0 && t[1] == 255));
     }
 
@@ -435,9 +608,85 @@ mod tests {
         let mut bytes = vec![0u8; MAP_RES * MAP_RES * 4];
         // Rain in the last texel of the last row: near a camera at the origin, across both seams.
         bytes[((MAP_RES - 1) * MAP_RES + MAP_RES - 1) * 4 + 3] = 10;
-        map.upload(&mut images, (bytes, vec![0; MAP_RES * MAP_RES * 4]));
+        let zero = vec![0; MAP_RES * MAP_RES * 4];
+        map.upload(
+            &mut images,
+            MapBytes {
+                main: bytes,
+                wet: zero.clone(),
+                clouds: zero,
+            },
+            0.0,
+        );
         assert!(map.rain_within(200.0, 300.0, 1_000.0));
         assert!(!map.rain_within(50_000.0, 50_000.0, 21_000.0));
+    }
+
+    #[test]
+    fn heights_are_smoothed_across_the_seam() {
+        let mut c = vec![100u8; MAP_RES * MAP_RES * 4];
+        // A tall top and a cover in the first texel: spread over the 5 × 5 texels around it,
+        // across both seams; the base and the convective share are untouched elsewhere.
+        c[1] = 225;
+        c[3] = 225;
+        c[2] = 225;
+        smooth_heights(&mut c);
+        let at = |i: usize, j: usize, ch: usize| c[(j * MAP_RES + i) * 4 + ch];
+        assert_eq!(at(0, 0, 1), 105);
+        assert_eq!(at(MAP_RES - 2, MAP_RES - 2, 1), 105);
+        assert_eq!(at(MAP_RES - 1, 1, 3), 105);
+        assert_eq!(at(3, 0, 1), 100);
+        assert_eq!(at(0, 0, 0), 100);
+        assert_eq!(at(0, 0, 2), 225);
+        assert_eq!(at(1, 0, 2), 100);
+    }
+
+    #[test]
+    fn cloud_slab_across_the_seam() {
+        let mut images = Assets::<Image>::default();
+        let mut map = WeatherMap::new(&mut images);
+        let mut main = vec![0u8; MAP_RES * MAP_RES * 4];
+        let mut clouds = vec![0u8; MAP_RES * MAP_RES * 4];
+        // Low clouds in the last texel of the last row, base 1 000 m and top 3 000 m.
+        let k = ((MAP_RES - 1) * MAP_RES + MAP_RES - 1) * 4;
+        main[k] = 200;
+        clouds[k] = 32;
+        clouds[k + 1] = 64;
+        map.upload(
+            &mut images,
+            MapBytes {
+                main: main.clone(),
+                wet: vec![0; MAP_RES * MAP_RES * 4],
+                clouds: clouds.clone(),
+            },
+            0.0,
+        );
+        let (lo, hi) = map
+            .cloud_slab(200.0, 300.0, 2_000.0, (4200.0, 5400.0))
+            .unwrap();
+        assert!(
+            (lo - 1003.9).abs() < 1.0 && (hi - 3011.8).abs() < 1.0,
+            "{lo} {hi}"
+        );
+        assert_eq!(
+            map.cloud_slab(50_000.0, 50_000.0, 20_000.0, (4200.0, 5400.0)),
+            None
+        );
+        // Mid clouds widen the slab to theirs.
+        main[k + 1] = 100;
+        map.upload(
+            &mut images,
+            MapBytes {
+                main,
+                wet: vec![0; MAP_RES * MAP_RES * 4],
+                clouds,
+            },
+            0.0,
+        );
+        let (lo, hi) = map
+            .cloud_slab(99_900.0, 99_900.0, 1_000.0, (4200.0, 5400.0))
+            .unwrap();
+        assert!((lo - 1003.9).abs() < 1.0 && hi == 5400.0);
     }
 
     #[test]

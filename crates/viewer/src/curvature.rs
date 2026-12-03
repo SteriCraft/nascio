@@ -93,6 +93,8 @@ pub struct RenderConfig {
     pub sea: crate::sea::SeaConfig,
     /// Rain, snow and wet ground (`[render.precipitation]`).
     pub precipitation: crate::precip::PrecipConfig,
+    /// Volumetric clouds (`[render.clouds]`).
+    pub clouds: crate::volumetric::CloudsConfig,
 }
 
 /// Default of [`RenderConfig::lod_distances_m`] (author's choice).
@@ -149,6 +151,7 @@ impl Default for RenderConfig {
             underwater: crate::underwater::UnderwaterConfig::default(),
             sea: crate::sea::SeaConfig::default(),
             precipitation: crate::precip::PrecipConfig::default(),
+            clouds: crate::volumetric::CloudsConfig::default(),
         }
     }
 }
@@ -515,6 +518,7 @@ pub fn sync_curved(
     shore: Res<crate::shore::Shore>,
     weather: Res<crate::weather::WeatherMap>,
     precip: Res<crate::precip::PrecipConfig>,
+    volumetric: Res<crate::volumetric::CloudsConfig>,
     frame: Res<CurvedFrame>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
@@ -566,8 +570,14 @@ pub fn sync_curved(
             d[2] as f32,
             p.visible_elevation as f32,
         ),
-        haze: Vec4::new(sky.cloud as f32, end * 0.8, end, 0.0),
-        clouds: Vec4::new(weather.drift[0] as f32, weather.drift[1] as f32, 0.0, 0.0),
+        // The air greys under the deck only with the thin layers (see `sky::update_sky`).
+        haze: Vec4::new(sky.cloud as f32 * volumetric.layers(), end * 0.8, end, 0.0),
+        clouds: Vec4::new(
+            weather.drift[0] as f32,
+            weather.drift[1] as f32,
+            volumetric.layers(),
+            0.0,
+        ),
         rain: {
             let [r, mut top] = crate::precip::rain_gpu(&precip, &weather);
             top.y = precip.darken as f32;

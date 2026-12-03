@@ -174,12 +174,14 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let depth = textureLoad(depth_texture, vec2<i32>(in.position.xy), 0);
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     // Direction through the near plane (reverse Z: depth 1), distance from the depth (0: sky).
-    let near = view.world_from_clip * vec4<f32>(ndc, 1.0, 1.0);
-    let dir = normalize(near.xyz / near.w - view.world_position);
+    // From the view space: a point of the near plane minus the camera's position loses most
+    // of its precision far from the render origin.
+    let near = view.view_from_clip * vec4<f32>(ndc, 1.0, 1.0);
+    let dir = normalize((view.world_from_view * vec4<f32>(near.xyz / near.w, 0.0)).xyz);
     var dist = FAR;
     if depth > 0.0 {
-        let p = view.world_from_clip * vec4<f32>(ndc, depth, 1.0);
-        dist = min(length(p.xyz / p.w - view.world_position), FAR);
+        let p = view.view_from_clip * vec4<f32>(ndc, depth, 1.0);
+        dist = min(length(p.xyz / p.w), FAR);
     }
 
     let sigma = water.extinction.rgb;

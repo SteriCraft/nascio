@@ -438,7 +438,7 @@ fn prepare_pipelines(
 }
 
 #[allow(clippy::type_complexity)]
-fn underwater_pass(
+pub(crate) fn underwater_pass(
     view: ViewQuery<(
         &ViewUniformOffset,
         &ViewTarget,

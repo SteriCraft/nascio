@@ -52,7 +52,8 @@ struct Curved {
     // x: cloud cover at the camera; y, z: horizontal distances where the relief starts and
     // ends fading into the sky (m); w: unused.
     haze: vec4<f32>,
-    // xy: drift of the clouds' detail (m, `clouds.wesl`); zw: unused.
+    // xy: drift of the clouds' detail (m, `clouds.wesl`); z: 1 when the thin layers are drawn
+    // here (not the volumetric clouds, `volumetric.rs`); w: unused.
     clouds: vec4<f32>,
     // The rain (`precip::rain_gpu`): [0] x extinction at the camera (1/m); y light lost at the
     // camera; z extinction coefficient for the weather map; w wet ground strength; [1] x
@@ -823,7 +824,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     // The cloud layers between the camera and the relief.
     let pix = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
-    color = clouds_over(air, d, length(rel), pix, color, weather_tex, weather_smp, curved.clouds.xy).rgb;
+    if curved.clouds.z > 0.5 {
+        color = clouds_over(air, d, length(rel), pix, color, weather_tex, weather_smp, curved.clouds.xy).rgb;
+    }
     // The rain in front of all.
     color = rain_over(air, d, length(rel), color, weather_tex, weather_smp).rgb;
 

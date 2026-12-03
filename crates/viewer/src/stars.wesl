@@ -44,7 +44,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     c *= 2.2 * exp(-5.0 * r2) * (1.0 - smoothstep(0.6, 1.0, r2));
     let pix = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
-    c *= 1.0 - clouds_alpha(h, stars.u.z, stars.cam.xy, d, 1e12, pix, weather_tex, weather_smp, stars.cam.zw);
+    // The volumetric clouds (`volumetric.rs`) hide the stars themselves.
+    c *= 1.0 - select(0.0, 1.0, stars.u.w > 0.5) * clouds_alpha(h, stars.u.z, stars.cam.xy, d, 1e12, pix, weather_tex, weather_smp, stars.cam.zw);
     // Additive (premultiplied blending with a zero alpha), tone mapped like the sky.
     var out = vec4<f32>(c * stars.u.x, 0.0);
 @if(TONEMAP_IN_SHADER) {

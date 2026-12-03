@@ -1,0 +1,47 @@
+# Clouds (spec §4.7, rendering step c): low flight under broken clouds and showers, a climb
+# through a thick deck, then a level flight above the sea of clouds. Weather of day 100 at
+# noon (`weather probe` shows it: cells of 1 to 3 km, bases from 500 to 1 100 m, tops up to
+# 6 km under the heavy showers).
+#   cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --bench bench/clouds.toml --bench-out out/clouds.csv --fullscreen
+view_distance_m = 1024.0
+hour = 12.0
+day = 100.0
+
+[[waypoint]]
+x = 26000.0
+z = 40000.0
+agl = 30.0
+pitch = 8.0
+yaw = 90.0
+shot = "out/clouds-under.png"
+
+[[waypoint]]
+x = 29000.0
+z = 40000.0
+agl = 60.0
+speed = 100.0
+pitch = 8.0
+yaw = 90.0
+
+[[waypoint]]
+x = 31000.0
+z = 39000.0
+y = 2500.0
+speed = 100.0
+pitch = 10.0
+shot = "out/clouds-inside.png"
+
+[[waypoint]]
+x = 33000.0
+z = 38000.0
+y = 6500.0
+speed = 120.0
+pitch = 5.0
+
+[[waypoint]]
+x = 36000.0
+z = 36500.0
+y = 6500.0
+speed = 120.0
+pitch = -15.0
+shot = "out/clouds-above.png"
