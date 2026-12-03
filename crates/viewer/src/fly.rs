@@ -1834,14 +1834,13 @@ pub fn column_visibility(
 // ---------------------------------------------------------------------------------------------
 // Camera
 
-/// Mouse look (right button held; captured for good in god mode, and connected while alive),
+/// Mouse look (captured in local flight, in god mode, and connected while alive),
 /// WASD/ZQSD + Space/Shift, wheel for speed. Connected, the keys move the player instead
 /// ([`crate::player::walk`]) and the wheel does nothing (fixed flight speed).
 #[allow(clippy::too_many_arguments)]
 pub fn fly_input(
     time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     ui: Res<UiCapture>,
@@ -1862,14 +1861,11 @@ pub fn fly_input(
     if cam.scripted || !loading.done {
         return;
     }
-    // God mode captures the mouse (cross at the centre, right click places), and so does
-    // playing connected; the in-game menu, the chat and every dialog (death, disconnection…)
-    // free it in both modes.
+    // The mouse is captured in local flight, in god mode (cross at the centre, right click
+    // places) and playing connected; the in-game menu, the chat and every dialog (death,
+    // disconnection…) free it in every mode.
     let playing = remote.is_some() && life.playing();
-    let looking = !pause.open
-        && !chat.open
-        && !dialog
-        && (god.on || playing || (buttons.pressed(MouseButton::Right) && !ui.0));
+    let looking = !pause.open && !chat.open && !dialog && (god.on || playing || remote.is_none());
     if let Ok(mut c) = cursor.single_mut() {
         let (grab, visible) = if looking {
             (CursorGrabMode::Locked, false)
@@ -2147,7 +2143,7 @@ pub fn hud(
                 "ZQSD: walk · Z twice: run · Space: jump · Shift: crouch · Left click: break · right click: place · wheel: slot · /god: god mode (administrators) · Space twice: fly (god mode) · F3: this panel · Esc: menu".to_owned()
             } else {
                 format!(
-                    "Right drag: look · WASD/ZQSD: move · Space/Shift: up/down · F3: this panel · Esc: menu{}",
+                    "Mouse: look · WASD/ZQSD: move · Space/Shift: up/down · F3: this panel · Esc: menu{}",
                     info.seed.as_ref().map_or(String::new(), |s| format!(" · seed {s}"))
                 )
             });

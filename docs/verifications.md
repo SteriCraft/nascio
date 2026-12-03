@@ -243,5 +243,11 @@ Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --
 - [x] Pendant la saisie dans un champ, ZQSD, Espace et Maj ne déplacent pas la caméra. (validé le 2026-12-03, « Impeccable »)
 - [x] Connecté à un serveur, ces champs n'apparaissent pas. (validé le 2026-12-03, « Impeccable »)
 
+## Vol libre : souris capturée (2026-12-03)
+Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly`.
+- [ ] Dès la fin du chargement, la souris est capturée : on regarde autour sans bouton, le curseur est caché.
+- [ ] Échap ouvre le menu et libère la souris : les champs de téléportation du panneau F3 et la fenêtre « Mer » sont alors cliquables. En fermant le menu, la souris est de nouveau capturée ; de même avec le chat et les dialogues.
+- [ ] En mode dieu, rien ne change : Échap quitte le mode dieu, la souris reste capturée.
+
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.

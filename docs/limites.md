@@ -18,7 +18,7 @@ Quand une limite est levée, on retire son entrée et on note la levée dans `de
 
 **L4. `DeviceLost` (Vulkan)** : vu une fois sur quatre lancements du visualiseur connecté, puis dans l'atelier (2026-11-21), suivi d'une panique de wgpu (swapchain, tampons). Relancer suffit. Cause non établie (pilote ou GPU) ; essai possible sous DX12 (`$env:WGPU_BACKEND = 'dx12'`). Source : `reports/chantier-5.md` §5.5.
 
-**L5. Le panneau F3 n'a pas la souris pendant le jeu connecté**, puisque la souris est capturée. Échap la libère.
+**L5. Le panneau F3 n'a pas la souris pendant le jeu**, connecté comme en vol local (depuis le 2026-12-03), puisque la souris est capturée. Échap la libère (menu ouvert, les fenêtres F3 et « Mer » restent utilisables).
 
 **L6. La vitesse de vol affichée (molette) n'est pas plafonnée** à `fly_max_speed` ; la physique, elle, la plafonne à 120 m/s.
 
