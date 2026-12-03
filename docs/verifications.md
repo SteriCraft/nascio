@@ -230,18 +230,18 @@ Commandes : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 -
 ## Météo : nuages en volume (2026-12-03)
 Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly --day 100 --hour 12` (forte pluie vers 33 500, 37 500 ; nuages épars vers 26 000, 40 000 ; `--cloud-quality low|medium|high`).
 - [x] Les nuages en volume vous conviennent : formes, dessous gradués, nuages côté nuit, ombre de la planète sur l'air (validé le 2026-12-02, « C'est parfait »).
-- [ ] Les ombres au sol ont la forme des nuages en volume, décalées selon le soleil (le soir, à l'opposé du soleil) ; leurs bords sont doux, sans marches. Elles suivent la caméra sans saut ni couture, y compris en traversant le bord du monde.
-- [ ] Au-delà d'environ 13 km de la caméra, les ombres redeviennent celles des couches 2D (formes différentes, fondu entre 13 et 16 km) : gênant ou non vu d'avion ?
-- [ ] Sous une averse, les gouttes tombent ; en montant jusqu'à la base des nuages, elles se raréfient, et il n'y en a plus au-dessus ni dans le nuage. Les rideaux de pluie partent de la base des nuages, et les nuages vus à travers la pluie sont voilés.
-- [ ] « Qualité des nuages » (Paramètres) : Basse remet les couches 2D et leurs ombres, Moyenne et Haute les nuages en volume ; le changement s'applique tout de suite, sans relancer.
-- [ ] Le coût vous convient (banc `bench/clouds.toml`, `--cloud-quality high|medium|low`) : sur la RTX 3050 du portable, 6,86 ms de GPU en Haute, 5,96 en Moyenne, 5,98 en Basse.
+- [x] Les ombres au sol ont la forme des nuages en volume, décalées selon le soleil (le soir, à l'opposé du soleil) ; leurs bords sont doux, sans marches. Elles suivent la caméra sans saut ni couture, y compris en traversant le bord du monde. (validé le 2026-12-03)
+- [x] Au-delà d'environ 13 km de la caméra, les ombres redeviennent celles des couches 2D (formes différentes, fondu entre 13 et 16 km) : gênant ou non vu d'avion ? (validé le 2026-12-03)
+- [x] Sous une averse, les gouttes tombent ; en montant jusqu'à la base des nuages, elles se raréfient, et il n'y en a plus au-dessus ni dans le nuage. Les rideaux de pluie partent de la base des nuages, et les nuages vus à travers la pluie sont voilés. (validé le 2026-12-03)
+- [x] « Qualité des nuages » (Paramètres) : Basse remet les couches 2D et leurs ombres, Moyenne et Haute les nuages en volume ; le changement s'applique tout de suite, sans relancer. (validé le 2026-12-03)
+- [x] Le coût vous convient (banc `bench/clouds.toml`, `--cloud-quality high|medium|low`) : sur la RTX 3050 du portable, 6,86 ms de GPU en Haute, 5,96 en Moyenne, 5,98 en Basse. (validé le 2026-12-03)
 - [ ] À revoir : un pavé gris aux bords verticaux sous le grand nuage, vu de 2 600 m vers le nord depuis 24 000, 40 000 à 16 h 30 (`out/shadow/b1-on.png`) ; il était déjà là avant les ombres en volume (rideau de pluie sur les texels de 390 m de la carte, L32 ?).
 
 ## Vol libre : téléportation dans F3 (2026-12-03)
 Commande : `cargo run -p nascio-viewer --release -- out/world-nascio_dev_2026 --fly`.
-- [ ] Le panneau F3 montre, sous la vitesse, deux champs x et z et un bouton « Teleport » : la caméra saute à 60 m au-dessus du sol (ou de la mer) du point donné, et le paysage s'y recharge. Une valeur hors du monde est ramenée sur le tore (−10 donne 99 990) ; un champ qui n'est pas un nombre ne fait rien.
-- [ ] Pendant la saisie dans un champ, ZQSD, Espace et Maj ne déplacent pas la caméra.
-- [ ] Connecté à un serveur, ces champs n'apparaissent pas.
+- [x] Le panneau F3 montre, sous la vitesse, deux champs x et z et un bouton « Teleport » : la caméra saute à 60 m au-dessus du sol (ou de la mer) du point donné, et le paysage s'y recharge. Une valeur hors du monde est ramenée sur le tore (−10 donne 99 990) ; un champ qui n'est pas un nombre ne fait rien. (validé le 2026-12-03, « Impeccable »)
+- [x] Pendant la saisie dans un champ, ZQSD, Espace et Maj ne déplacent pas la caméra. (validé le 2026-12-03, « Impeccable »)
+- [x] Connecté à un serveur, ces champs n'apparaissent pas. (validé le 2026-12-03, « Impeccable »)
 
 ## Vérifications plus anciennes encore ouvertes
 - [ ] Chantier 4 (`roadmap-serveur.md`, « Reste à faire ») : en `--fly` puis en réseau, horizon identique à l'ancien et sans couture, ciel en 125², sol lointain ; un client lancé hors du dépôt (`.exe` copié ailleurs) se connecte sans dossier de monde.
